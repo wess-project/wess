@@ -1,0 +1,118 @@
+"""End-to-end integration tests against a real headless Chromium.
+
+These tests launch an actual browser (installed via
+``uv run playwright install chromium``) and scan pages served by a local
+fixture server. Deselect with ``-m "not integration"`` when the browser
+binary is unavailable.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from wess.cli.config import ScanConfig
+from wess.core.browser import BrowserController
+from wess.core.orchestrator import run_scan
+
+pytestmark = pytest.mark.integration
+
+
+def make_console() -> Console:
+    return Console(record=True, file=None)
+
+
+class TestBrowserIntegration:
+    async def test_title_of_fixture_page(self, fixture_server: Any) -> None:
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/index.html")
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)
+            assert await ctrl.title() == "Wess Fixture Home"
+
+    async def test_user_agent_is_set(self, fixture_server: Any) -> None:
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/index.html")
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)
+            ua = await ctrl.page.evaluate("() => navigator.userAgent")
+            assert ua == cfg.user_agent
+
+    async def test_404_page_loads_error_document(self, fixture_server: Any) -> None:
+        # Playwright does not raise on HTTP 404; the browser renders the
+        # error page. (The orchestrator still returns 2 for unreachable
+        # hosts, which is what the acceptance criteria require.)
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/missing.html")
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)
+            assert "Error" in await ctrl.title()
+
+
+class TestOrchestratorIntegration:
+    async def test_scan_prints_title_and_returns_0(self, fixture_server: Any) -> None:
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/index.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        assert "Wess Fixture Home" in output
+        assert "Scan complete" in output
+
+    async def test_scan_unreachable_returns_2(self) -> None:
+        cfg = ScanConfig(target_url="http://127.0.0.1:1/", timeout_seconds=3)
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 2
+        assert "error" in console.export_text()
+
+    async def test_scan_404_completes(self, fixture_server: Any) -> None:
+        # HTTP 404 is a reachable page (browser renders the error doc);
+        # only unreachable hosts/timeout yield exit 2 in v0.0.
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/missing.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+
+    async def test_scan_browser_start_failure_returns_2(self, monkeypatch: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        from wess.core import browser as browser_mod
+
+        async def boom() -> Any:
+            raise PlaywrightError("browser not installed")
+
+        monkeypatch.setattr(browser_mod, "async_playwright", lambda: _BoomFactory(boom))
+        cfg = ScanConfig(target_url="https://example.com")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 2
+        assert "failed to start browser" in console.export_text()
+
+
+class _BoomFactory:
+    def __init__(self, start_fn: Any) -> None:
+        self._start_fn = start_fn
+
+    def start(self) -> Any:
+        return self._start_fn()
+
+
+class TestFixturePages:
+    """Pages used by later versions' acceptance tests exist and load."""
+
+    async def test_secret_page_loads(self, fixture_server: Any) -> None:
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/secret.html")
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)
+            assert await ctrl.title() == "Secret Fixture Page"
+
+    async def test_circular_page_loads_without_hanging(self, fixture_server: Any) -> None:
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/circular.html")
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)
+            assert await ctrl.title() == "Circular Refs Fixture"

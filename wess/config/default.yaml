@@ -1,0 +1,50 @@
+# Wess default configuration.
+#
+# All fields shown here are the defaults; this file is loaded only when
+# passed via --config. CLI flags override individual fields.
+
+target_url: ""            # required; usually passed as the scan <url> argument
+timeout_seconds: 30
+request_delay_ms: 500
+headless: true
+active: false
+output_dir: ./reports
+user_agent: "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
+
+secrets:
+  key_patterns:
+    - "(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"
+  value_patterns:
+    - "-----BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY-----"
+    - "(?i)aws_access_key_id\\s*[:=]\\s*['\"]?[A-Z0-9]{20}"
+    - "(?i)aws_secret_access_key\\s*[:=]\\s*['\"]?[A-Za-z0-9/+=]{40}"
+    - "sk-[A-Za-z0-9]{32,}"
+    - "ghp_[A-Za-z0-9]{36}"
+    - "AKIA[A-Z0-9]{16}"
+  entropy_threshold: 4.0
+  entropy_min_length: 16
+  exclusions: []
+
+network:
+  fingerprint_headers:
+    - Server
+    - X-Powered-By
+    - X-AspNet-Version
+  suspicious_paths:
+    - "/\\.env"
+    - "/\\.git"
+    - "/admin"
+    - "/wp-admin"
+    - "/config\\.php"
+    - "/phpmyadmin"
+    - "/actuator"
+    - "/swagger"
+    - "/debug"
+  capture_body_preview_bytes: 4096
+
+walker:
+  max_depth: 8
+  max_properties_per_level: 500
+  skip_prototypes: true
+  follow_iframes: true
+  follow_shadow_dom: true

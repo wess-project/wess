@@ -1,0 +1,159 @@
+"""Typer CLI application.
+
+Commands:
+    wess scan <url> [--config PATH] [--output DIR] [--headless] [--active]
+                [--timeout SECS] [--request-delay MS] [--max-depth N]
+                [--confirm-authorization TEXT_OR_FILE] [-v] [-vv]
+    wess show-config [--config PATH]
+    wess sync-cache [--source nvd|github-advisory|all]
+
+Exit codes: 0 = ok, 2 = error (bad config, unreachable target, internal).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+
+from wess.cli.config import ConfigError, ScanConfig, config_to_yaml, load_config
+from wess.core.orchestrator import run_scan
+from wess.utils.logging import setup_logging
+
+app = typer.Typer(
+    name="wess",
+    help="Webpage Security Scanner: in-browser JS introspection + network analysis.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+# Typer renders -v/-vv as repeated flags; count=True makes each occurrence
+# increment the value (0, 1, or 2).
+VerboseOption = Annotated[
+    int,
+    typer.Option(
+        "--verbose",
+        "-v",
+        count=True,
+        help="Increase log verbosity (-v: INFO, -vv: DEBUG).",
+    ),
+]
+
+
+def _load_or_exit(config_path: Path | None, overrides: dict[str, object]) -> ScanConfig:
+    """Load config or print a clear error and exit 2."""
+    console = Console()
+    try:
+        return load_config(config_path, overrides)
+    except ConfigError as e:
+        console.print(f"[bold red]config error:[/bold red] {e}")
+        raise typer.Exit(code=2) from None
+
+
+def _read_authorization(text_or_file: str, console: Console) -> None:
+    """Enforce the --confirm-authorization requirement.
+
+    Accepts inline text or a path to an authorization document. Missing or
+    empty authorization is a hard error (exit 2).
+    """
+    candidate = Path(text_or_file)
+    content = candidate.read_text(encoding="utf-8").strip() if candidate.is_file() else text_or_file.strip()
+    if not content:
+        console.print(
+            "[bold red]error:[/bold red] --confirm-authorization is empty. "
+            "Provide inline text or a path to a signed authorization document."
+        )
+        raise typer.Exit(code=2)
+
+
+@app.command()
+def scan(
+    url: Annotated[str, typer.Argument(help="Target URL to scan.")],
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config file.")] = None,
+    output: Annotated[Path | None, typer.Option("--output", help="Report output directory.")] = None,
+    headless: Annotated[bool | None, typer.Option("--headless/--no-headless", help="Run browser headless.")] = None,
+    active: Annotated[bool, typer.Option("--active", help="Enable interaction mode (v0.3).")] = False,
+    timeout: Annotated[int | None, typer.Option("--timeout", help="Page load timeout in seconds.")] = None,
+    request_delay: Annotated[int | None, typer.Option("--request-delay", help="Delay between requests (ms).")] = None,
+    max_depth: Annotated[int | None, typer.Option("--max-depth", help="Max JS object graph depth.")] = None,
+    confirm_authorization: Annotated[
+        str | None,
+        typer.Option(
+            "--confirm-authorization",
+            help="Inline authorization text or path to a signed authorization file.",
+            show_default=False,
+        ),
+    ] = None,
+    verbose: VerboseOption = 0,
+) -> None:
+    """Scan a single page (plus its iframes/shadow roots)."""
+    console = setup_logging(verbose)
+    if confirm_authorization is None:
+        console.print(
+            "[bold red]error:[/bold red] --confirm-authorization is required. "
+            "Provide inline text or a path to a signed authorization document."
+        )
+        raise typer.Exit(code=2)
+    _read_authorization(confirm_authorization, console)
+
+    # Only include explicitly-set flags so config-file values win over
+    # defaults; `active` is a bool flag (default False) so it's always set.
+    overrides: dict[str, object] = {"target_url": url, "active": active}
+    if output is not None:
+        overrides["output_dir"] = output
+    if headless is not None:
+        overrides["headless"] = headless
+    if timeout is not None:
+        overrides["timeout_seconds"] = timeout
+    if request_delay is not None:
+        overrides["request_delay_ms"] = request_delay
+    cfg = _load_or_exit(config, overrides)
+    if max_depth is not None:
+        cfg.walker.max_depth = max_depth
+
+    code = asyncio.run(run_scan(cfg, console))
+    raise typer.Exit(code=code)
+
+
+@app.command("show-config")
+def show_config(
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config file.")] = None,
+) -> None:
+    """Print the merged configuration as YAML."""
+    console = setup_logging(0)
+    # Placeholder only: show-config has no URL argument, so the required
+    # target_url is synthesized unless the config file provides one.
+    overrides: dict[str, object] = {}
+    cfg = _load_or_exit(config, overrides)
+    console.print(config_to_yaml(cfg))
+
+
+@app.command("sync-cache")
+def sync_cache(
+    source: Annotated[
+        str,
+        typer.Option(
+            "--source",
+            help="CVE data source: nvd, github-advisory, or all.",
+            show_default=False,
+        ),
+    ] = "all",
+) -> None:
+    """Sync the local CVE cache (placeholder; implemented in v0.2)."""
+    console = setup_logging(0)
+    if source not in ("nvd", "github-advisory", "all"):
+        console.print(f"[bold red]error:[/bold red] unknown source: {source}")
+        raise typer.Exit(code=2)
+    console.print(f"[yellow]sync-cache is a placeholder in v0.0 (source={source}); implemented in v0.2.[/yellow]")
+
+
+def main() -> None:
+    """Console-script entry point (``wess``)."""
+    app()
+
+
+if __name__ == "__main__":
+    main()

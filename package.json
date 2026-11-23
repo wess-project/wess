@@ -1,0 +1,16 @@
+{
+  "name": "wess",
+  "version": "0.0.0",
+  "description": "In-browser JS introspection + network analysis for authorized web security audits.",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node tests/node/secret_matcher.test.js",
+    "lint": "eslint wess/core/scanner/ tests/node/",
+    "format": "prettier --write wess/core/scanner/ tests/node/",
+    "format:check": "prettier --check wess/core/scanner/ tests/node/"
+  },
+  "devDependencies": {
+    "eslint": "^10.15.0",
+    "prettier": "^3.10.1"
+  }
+}

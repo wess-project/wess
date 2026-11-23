@@ -1,0 +1,37 @@
+.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean
+
+test: test-python test-js
+
+test-python:
+	@echo "\n==== Running python tests\n"
+	uv run pytest -q
+
+test-js:
+	@echo "\n==== Running javascript tests\n"
+	node tests/node/secret_matcher.test.js
+
+lint: lint-python lint-js
+
+lint-python:
+	@echo "\n=== Linting python code\n"
+	uv run ruff check .
+	uv run mypy wess
+
+lint-js:
+	@echo "\n=== Linting javascript code\n"
+	npx eslint wess/core/scanner/ tests/node/
+	npx prettier --check wess/core/scanner/ tests/node/
+
+format: format-python format-js
+
+format-python:
+	@echo "\n=== Formatting python code\n"
+	uv run ruff format .
+
+format-js:
+	@echo "\n=== Formatting javascript code\n"
+	npx prettier --write wess/core/scanner/ tests/node/
+
+clean:
+	@echo "\n=== Clean\n"
+	rm -rf .pytest_cache node_modules/.cache

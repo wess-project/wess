@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Circular Refs Fixture</title>
+  <script>
+    window.a = { b: {} };
+    window.a.b.a = window.a; // circular reference
+    window.big = {};
+    for (let i = 0; i < 10000; i++) window.big["k" + i] = "v" + i;
+  </script>
+</head>
+<body>
+  <h1>Circular</h1>
+</body>
+</html>
