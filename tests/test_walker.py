@@ -1,0 +1,106 @@
+"""Unit tests for the walker bridge (core/walker.py) with a mocked Playwright page.
+
+No browser is launched: page.evaluate is an AsyncMock that records the
+script string and returns canned findings.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+from wess.cli.config import SecretPatterns, WalkerConfig
+from wess.core.walker import build_walker_script, walk_and_match
+
+
+def make_page(findings: list[dict[str, Any]] | None = None) -> AsyncMock:
+    page = AsyncMock()
+    page.evaluate = AsyncMock(return_value=findings if findings is not None else [])
+    return page
+
+
+class TestBuildWalkerScript:
+    def test_script_contains_matcher_body(self) -> None:
+        script = build_walker_script()
+        # The matcher's buildMatcher function must be inlined
+        assert "function buildMatcher" in script
+        # The module.exports line must be stripped
+        assert "module.exports" not in script
+
+    def test_script_is_valid_function_expression(self) -> None:
+        script = build_walker_script()
+        # The script is an IIFE-style function expression: ({...}) => {...}
+        assert script.startswith("({ maxDepth, maxProps")
+        assert "const matcher = buildMatcher(patterns)" in script
+
+    def test_script_contains_walker_logic(self) -> None:
+        script = build_walker_script()
+        assert "WeakSet" in script
+        assert "instanceof Node" in script
+        assert "shadowRoot" in script
+        assert "querySelectorAll('iframe')" in script
+
+    def test_script_contains_entropy_function(self) -> None:
+        script = build_walker_script()
+        assert "function entropy" in script
+
+
+class TestWalkAndMatch:
+    async def test_passes_config_to_evaluate(self) -> None:
+        page = make_page()
+        walker_cfg = WalkerConfig(max_depth=5, max_properties_per_level=100)
+        secret_cfg = SecretPatterns()
+        await walk_and_match(page, walker_cfg, secret_cfg)
+
+        assert page.evaluate.call_count == 1
+        call_arg = page.evaluate.call_args.args[0]
+        # The script contains the serialized config
+        assert '"maxDepth": 5' in call_arg
+        assert '"maxProps": 100' in call_arg
+        assert '"followIframes": true' in call_arg
+        assert '"followShadowDom": true' in call_arg
+        assert '"keyPatterns"' in call_arg
+        assert '"valuePatterns"' in call_arg
+
+    async def test_returns_findings_list(self) -> None:
+        findings = [
+            {
+                "finding_type": "secret_value",
+                "severity": "high",
+                "confidence": 0.9,
+                "location": "window.apiKey",
+                "detail": "Value matches known secret format",
+                "value_preview": "AKIAIOSFODNN7EXAMPLE",
+                "matched_pattern": "AKIA[A-Z0-9]{16}",
+                "source": "js_walk",
+            }
+        ]
+        page = make_page(findings)
+        result = await walk_and_match(page, WalkerConfig(), SecretPatterns())
+        assert result == findings
+
+    async def test_returns_empty_list_when_no_findings(self) -> None:
+        page = make_page([])
+        result = await walk_and_match(page, WalkerConfig(), SecretPatterns())
+        assert result == []
+
+    async def test_returns_empty_list_on_non_list_result(self) -> None:
+        page = make_page()
+        page.evaluate = AsyncMock(return_value="unexpected string")
+        result = await walk_and_match(page, WalkerConfig(), SecretPatterns())
+        assert result == []
+
+    async def test_custom_exclusions_passed_through(self) -> None:
+        page = make_page()
+        secret_cfg = SecretPatterns(exclusions=["placeholder"])
+        await walk_and_match(page, WalkerConfig(), secret_cfg)
+        call_arg = page.evaluate.call_args.args[0]
+        assert '"exclusions": ["placeholder"]' in call_arg
+
+    async def test_entropy_threshold_passed_through(self) -> None:
+        page = make_page()
+        secret_cfg = SecretPatterns(entropy_threshold=5.0, entropy_min_length=20)
+        await walk_and_match(page, WalkerConfig(), secret_cfg)
+        call_arg = page.evaluate.call_args.args[0]
+        assert '"entropyThreshold": 5.0' in call_arg
+        assert '"entropyMinLength": 20' in call_arg

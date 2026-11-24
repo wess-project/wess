@@ -15,7 +15,7 @@ secrets:
   key_patterns:
     - "(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"
   value_patterns:
-    - "-----BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY-----"
+    - "-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----"
     - "(?i)aws_access_key_id\\s*[:=]\\s*['\"]?[A-Z0-9]{20}"
     - "(?i)aws_secret_access_key\\s*[:=]\\s*['\"]?[A-Za-z0-9/+=]{40}"
     - "sk-[A-Za-z0-9]{32,}"

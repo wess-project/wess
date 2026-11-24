@@ -1,0 +1,85 @@
+"""Unit tests for the SecretScanner adapter (core/scanner/secret.py)."""
+
+from __future__ import annotations
+
+from wess.core.scanner.secret import Finding, SecretScanner
+
+
+def make_raw(
+    finding_type: str = "secret_value",
+    severity: str = "high",
+    confidence: float = 0.9,
+    location: str = "window.apiKey",
+    detail: str = "Value matches known secret format",
+    value_preview: str = "AKIAIOSFODNN7EXAMPLE",
+    matched_pattern: str = "AKIA[A-Z0-9]{16}",
+    source: str = "js_walk",
+) -> dict[str, object]:
+    return {
+        "finding_type": finding_type,
+        "severity": severity,
+        "confidence": confidence,
+        "location": location,
+        "detail": detail,
+        "value_preview": value_preview,
+        "matched_pattern": matched_pattern,
+        "source": source,
+    }
+
+
+class TestSecretScanner:
+    def test_converts_valid_finding(self) -> None:
+        raw = make_raw()
+        findings = SecretScanner().scan([raw])
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.finding_type == "secret_value"
+        assert f.severity == "high"
+        assert f.confidence == 0.9
+        assert f.location == "window.apiKey"
+        assert f.detail == "Value matches known secret format"
+        assert f.value_preview == "AKIAIOSFODNN7EXAMPLE"
+        assert f.matched_pattern == "AKIA[A-Z0-9]{16}"
+        assert f.source == "js_walk"
+
+    def test_converts_multiple_findings(self) -> None:
+        raws = [make_raw(), make_raw(finding_type="secret_key", severity="medium", confidence=0.5)]
+        findings = SecretScanner().scan(raws)
+        assert len(findings) == 2
+        assert findings[0].finding_type == "secret_value"
+        assert findings[1].finding_type == "secret_key"
+
+    def test_empty_list_returns_empty(self) -> None:
+        assert SecretScanner().scan([]) == []
+
+    def test_malformed_entry_is_skipped(self) -> None:
+        good = make_raw()
+        bad = {"finding_type": "secret_value"}  # missing keys
+        findings = SecretScanner().scan([good, bad])
+        assert len(findings) == 1
+
+    def test_wrong_type_confidence_is_skipped(self) -> None:
+        bad = make_raw()
+        bad["confidence"] = "not-a-number"  # type: ignore[assignment]
+        findings = SecretScanner().scan([bad])
+        assert len(findings) == 0
+
+    def test_finding_is_frozen(self) -> None:
+        f = Finding(
+            finding_type="secret_value",
+            severity="high",
+            confidence=0.9,
+            location="x",
+            detail="d",
+            value_preview="v",
+            matched_pattern="p",
+            source="js_walk",
+        )
+        import dataclasses
+
+        try:
+            f.severity = "low"  # type: ignore[misc]
+        except dataclasses.FrozenInstanceError:
+            pass
+        else:
+            raise AssertionError("expected FrozenInstanceError")

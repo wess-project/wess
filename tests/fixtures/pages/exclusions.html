@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Exclusion Fixture</title>
+  <script>
+    // Key matches the default key pattern (api_key), but the value is a
+    // placeholder that should be suppressed by the exclusion pattern.
+    window.api_key = "not-a-real-secret-just-a-placeholder";
+    // This key does NOT match the key pattern; its high-entropy value must
+    // NOT produce a finding (entropy only fires under secret-like keys).
+    window.buildId = "x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAe";
+  </script>
+</head>
+<body>
+  <h1>Exclusions</h1>
+</body>
+</html>

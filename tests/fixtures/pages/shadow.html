@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Shadow DOM Fixture</title>
+</head>
+<body>
+  <h1>Shadow DOM</h1>
+  <script>
+    const host = document.createElement('div');
+    host.id = 'shadow-host';
+    const root = host.attachShadow({ mode: 'open' });
+    const pre = document.createElement('pre');
+    pre.textContent = 'shadow content';
+    root.appendChild(pre);
+    document.body.appendChild(host);
+    // Secret inside a shadow DOM object graph
+    window.__secret = "ghp_" + "a".repeat(36);
+  </script>
+</body>
+</html>

@@ -72,7 +72,7 @@ class SecretPatterns(BaseModel):
 
     key_patterns: list[str] = [r"(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
     value_patterns: list[str] = [
-        r"-----BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY-----",
+        r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",
         r"(?i)aws_access_key_id\s*[:=]\s*['\"]?[A-Z0-9]{20}",
         r"(?i)aws_secret_access_key\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{40}",
         r"sk-[A-Za-z0-9]{32,}",  # OpenAI-style

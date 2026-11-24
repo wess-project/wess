@@ -10,7 +10,7 @@ wess/
 ├── uv.lock
 ├── package.json            # npm: eslint, prettier
 ├── eslint.config.js        # ESLint flat config (JS source + tests)
-├── .prettierrc.json        # Prettier config (printWidth 100, tabWidth 4)
+├── .prettierrc.json        # Prettier config (printWidth 120, tabWidth 4)
 ├── Makefile                # make test / lint / format
 ├── PLAN.md                 # Full implementation plan (v0.0 → v0.5)
 ├── README.md
@@ -26,10 +26,12 @@ wess/
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/stop)
-│   │   ├── orchestrator.py # run_scan: browser lifecycle → exit code
+│   │   ├── orchestrator.py # run_scan: browser lifecycle → walk → match → report
+│   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
-│   │       └── secret_matcher.js  # JS: entropy + regex matching (v0.1)
+│   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
+│   │       └── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   └── utils/
 │       ├── __init__.py
 │       └── logging.py      # Rich console + logging setup
@@ -38,14 +40,18 @@ wess/
     ├── conftest.py         # FixtureServer (ThreadingHTTPServer), run_async
     ├── fixtures/
     │   └── pages/
-    │       ├── index.html  # Basic page
-    │       ├── secret.html # Page with a fake API key
-    │       └── circular.html  # Circular JS object graph
+    │       ├── index.html      # Basic page
+    │       ├── secret.html     # Page with fake AWS keys
+    │       ├── circular.html   # Circular JS object graph
+    │       ├── shadow.html     # Shadow DOM + ghp_ secret
+    │       └── exclusions.html # Exclusion pattern + high-entropy non-secret
     ├── node/
-    │   └── secret_matcher.test.js  # Node tests for JS matcher
+    │   └── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     ├── test_config.py      # Config model + validation tests
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
+    ├── test_secret.py      # SecretScanner adapter tests
+    ├── test_walker.py      # Walker bridge tests (mocked page)
     └── test_integration.py # Real Chromium tests (@pytest.mark.integration)
 ```
 
@@ -76,11 +82,31 @@ without activating the venv.
 
 ### `wess scan <url>`
 
-Scan a single page (plus its iframes/shadow roots).
+Scan a single page (plus its iframes/shadow roots). Walks the in-browser JS
+object graph, matches values against secret patterns (regex + Shannon
+entropy), and prints findings.
 
 ```bash
 uv run wess scan https://example.com \
   --confirm-authorization "I have written permission from the owner of example.com"
+```
+
+Example output:
+
+```
+Wess scanning https://example.com
+  headless=True  active=False  timeout=30s
+  ✓ Page loaded: Example Domain
+
+4 finding(s)
+  MEDIUM   secret_key at apiKey (confidence 0.5)
+      Key 'apiKey' matches secret pattern
+      value: AKIAIOSFODNN7EXAMPLE
+  HIGH     secret_value at apiKey (confidence 0.9)
+      Value matches known secret format
+      value: AKIAIOSFODNN7EXAMPLE
+
+Scan complete
 ```
 
 | Option | Description |
@@ -95,7 +121,7 @@ uv run wess scan https://example.com \
 | `--confirm-authorization TEXT_OR_FILE` | **Required.** Inline text or path to a signed authorization file |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
-Exit codes: `0` = ok, `2` = error (missing auth, bad config, unreachable target, timeout).
+Exit codes: `0` = ok, `2` = error (missing auth, bad config, unreachable target, timeout, browser start failure).
 
 ### `wess show-config`
 
@@ -128,15 +154,49 @@ request_delay_ms: 1000
 headless: false
 output_dir: /tmp/wess-reports
 secrets:
-  entropyMinLength: 12
-  patterns:
-    - name: AWS-Access-Key
-      pattern: "(?i)AKIA[0-9A-Z]{16}"
-      severity: high
+  entropy_threshold: 4.5
+  entropy_min_length: 12
+  key_patterns:
+    - "(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"
+  value_patterns:
+    - "ghp_[A-Za-z0-9]{36}"
+    - "AKIA[A-Z0-9]{16}"
+  exclusions:
+    - "placeholder"
+walker:
+  max_depth: 8
+  max_properties_per_level: 1000
 ```
 
 CLI flags override config-file values. Config-file values override built-in
 defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"`).
+
+## How It Works (v0.1)
+
+1. **Browser launch** — Playwright launches headless Chromium with a fixed
+   User-Agent and no cookies.
+2. **Page load** — Navigate to the target URL, wait for `load` event.
+3. **JS object graph walk** — A single `page.evaluate()` call runs a JS
+   function in the page context that:
+   - Traverses `window` properties up to `max_depth` levels.
+   - Skips DOM nodes (`instanceof Node`) but descends into `shadowRoot`.
+   - Follows same-origin iframes (cross-origin iframes are skipped).
+   - Uses a `WeakSet` to detect circular references.
+   - Caps properties per level at `max_properties_per_level`.
+   - For each string/number/boolean value, runs the matcher:
+     - **Key patterns** — if the property name matches a key regex →
+       `secret_key` finding (medium, confidence 0.5).
+     - **Value patterns** — if the value matches a known secret format
+       (AWS keys, GitHub tokens, private keys, etc.) → `secret_value`
+       finding (high, confidence 0.9).
+     - **Entropy** — if the value is a string ≥ `entropy_min_length` chars
+       with Shannon entropy ≥ `entropy_threshold` **and** the key matches a
+       key pattern → `secret_value` finding (high, confidence 0.7).
+       Note: Assuming that private-keys/API-keys are strings with random characters, Shannon entropy is useful as it helps measure that randomness. Higher values indicate more randomness and lower values indicate more structure or predictability.
+     - **Exclusions** — if the key or value matches an exclusion pattern,
+       no finding is produced.
+4. **Report** — Findings are printed to the console with severity, type,
+   location, confidence, and a truncated value preview (≤ 80 chars).
 
 ## Running Tests
 
@@ -146,12 +206,12 @@ defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"
 make test
 ```
 
-Runs `uv run pytest -q` (66 tests) and `node tests/node/secret_matcher.test.js` (7 tests).
+Runs `uv run pytest -q` (89 tests) and `node tests/node/secret_matcher.test.js` (11 tests).
 
 ### Python tests (pytest)
 
 ```bash
-# All tests (unit + integration, ~10s)
+# All tests (unit + integration, ~18s)
 uv run pytest -q
 
 # Unit tests only (skip real Chromium, ~2s)
@@ -219,5 +279,5 @@ make format-js  # prettier --write
 
 | Code | Meaning |
 |---|---|
-| `0` | Scan completed (page loaded, title printed) |
-| `2` | Error: missing/empty `--confirm-authorization`, bad config, unreachable host, timeout, unknown `sync-cache` source |
+| `0` | Scan completed (page loaded, findings printed or clean) |
+| `2` | Error: missing/empty `--confirm-authorization`, bad config, unreachable host, timeout, browser start failure, unknown `sync-cache` source |

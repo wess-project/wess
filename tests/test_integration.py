@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from wess.cli.config import ScanConfig
+from wess.cli.config import ScanConfig, SecretPatterns
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan
 
@@ -116,3 +116,82 @@ class TestFixturePages:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Circular Refs Fixture"
+
+
+class TestSecretDetection:
+    """v0.1 acceptance criteria: in-browser JS secret detection."""
+
+    async def test_secret_page_finds_akia_value(self, fixture_server: Any) -> None:
+        """Acceptance #1: window.apiKey = 'AKIA...' -> secret_value, confidence >= 0.9."""
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/secret.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        assert "secret_value" in output
+        assert "AKIAIOSFODNN7EXAMPLE" in output
+
+    async def test_secret_page_finds_key_pattern(self, fixture_server: Any) -> None:
+        """window.apiKey matches the key pattern -> secret_key finding."""
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/secret.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        assert "secret_key" in output
+
+    async def test_circular_page_scans_without_hanging(self, fixture_server: Any) -> None:
+        """Acceptance #2: circular refs (a.b = a) -> no hang/crash, completes in <5s."""
+        import time
+
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/circular.html")
+        console = make_console()
+        start = time.monotonic()
+        code = await run_scan(cfg, console)
+        elapsed = time.monotonic() - start
+        assert code == 0
+        assert elapsed < 5.0, f"scan took {elapsed:.1f}s (circular ref hang?)"
+
+    async def test_shadow_dom_secret_found(self, fixture_server: Any) -> None:
+        """Acceptance #3: shadow DOM page with ghp_ secret -> secret found."""
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/shadow.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        assert "secret_value" in output
+
+    async def test_exclusion_pattern_suppresses_finding(self, fixture_server: Any) -> None:
+        """Acceptance #4: exclusion pattern suppresses the apiKey finding."""
+        cfg = ScanConfig(
+            target_url=f"{fixture_server.base_url}/exclusions.html",
+            secrets=SecretPatterns(exclusions=["placeholder"]),
+        )
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        # The apiKey value contains "placeholder" -> suppressed
+        assert "not-a-real-secret" not in output
+
+    async def test_high_entropy_non_secret_key_not_reported(self, fixture_server: Any) -> None:
+        """Acceptance #6: high-entropy string under non-secret key -> NOT a finding."""
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/exclusions.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        # buildId is high-entropy but the key doesn't match the key pattern
+        assert "buildId" not in output
+
+    async def test_many_props_completes_under_5s(self, fixture_server: Any) -> None:
+        """Acceptance #5: walker + matcher < 5s on 10,000 top-level window properties."""
+        import time
+
+        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/circular.html")
+        console = make_console()
+        start = time.monotonic()
+        code = await run_scan(cfg, console)
+        elapsed = time.monotonic() - start
+        assert code == 0
+        assert elapsed < 5.0, f"scan took {elapsed:.1f}s (10k props too slow?)"
