@@ -1,9 +1,13 @@
 """Configuration models and loading.
 
-Pydantic v2 models for the scan configuration, YAML loading with
-sensible defaults, and JS-constructibility validation of secret
-patterns (patterns run in the browser's JS engine, so Python-only
-regex syntax must be rejected at config-load time).
+Pydantic v2 models for the scan configuration, YAML loading, and
+JS-constructibility validation of secret patterns (patterns run in the
+browser's JS engine, so Python-only regex syntax must be rejected at
+config-load time).
+
+``wess/config/default.yaml`` is the single source of truth for all
+default values. It is loaded at startup and validated: a missing file
+or a missing/unknown field (top-level or nested) is a hard error.
 """
 
 from __future__ import annotations
@@ -70,18 +74,11 @@ class SecretPatterns(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    key_patterns: list[str] = [r"(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
-    value_patterns: list[str] = [
-        r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",
-        r"(?i)aws_access_key_id\s*[:=]\s*['\"]?[A-Z0-9]{20}",
-        r"(?i)aws_secret_access_key\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{40}",
-        r"sk-[A-Za-z0-9]{32,}",  # OpenAI-style
-        r"ghp_[A-Za-z0-9]{36}",  # GitHub PAT
-        r"AKIA[A-Z0-9]{16}",  # AWS access key ID
-    ]
-    entropy_threshold: float = Field(default=4.0, gt=0.0, le=8.0)
-    entropy_min_length: int = Field(default=16, gt=0)
-    exclusions: list[str] = []
+    key_patterns: list[str] = Field(default_factory=list)  # sentinel: real value in default.yaml
+    value_patterns: list[str] = Field(default_factory=list)  # sentinel: real value in default.yaml
+    entropy_threshold: float = Field(default=0.1, gt=0.0, le=8.0)  # sentinel: real value in default.yaml
+    entropy_min_length: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
+    exclusions: list[str] = Field(default_factory=list)  # sentinel: real value in default.yaml
 
     @field_validator("key_patterns", "value_patterns", "exclusions")
     @classmethod
@@ -94,29 +91,19 @@ class SecretPatterns(BaseModel):
 class NetworkConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    fingerprint_headers: list[str] = ["Server", "X-Powered-By", "X-AspNet-Version"]
-    suspicious_paths: list[str] = [
-        r"/\.env",
-        r"/\.git",
-        r"/admin",
-        r"/wp-admin",
-        r"/config\.php",
-        r"/phpmyadmin",
-        r"/actuator",
-        r"/swagger",
-        r"/debug",
-    ]
-    capture_body_preview_bytes: int = Field(default=4096, gt=0)
+    fingerprint_headers: list[str] = Field(default_factory=list)  # sentinel: real value in default.yaml
+    suspicious_paths: list[str] = Field(default_factory=list)  # sentinel: real value in default.yaml
+    capture_body_preview_bytes: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
 
 
 class WalkerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    max_depth: int = Field(default=8, gt=0, le=32)
-    max_properties_per_level: int = Field(default=500, gt=0)
-    skip_prototypes: bool = True
-    follow_iframes: bool = True
-    follow_shadow_dom: bool = True
+    max_depth: int = Field(default=1, gt=0, le=32)  # sentinel: real value in default.yaml
+    max_properties_per_level: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
+    skip_prototypes: bool = False  # sentinel: real value in default.yaml
+    follow_iframes: bool = False  # sentinel: real value in default.yaml
+    follow_shadow_dom: bool = False  # sentinel: real value in default.yaml
 
 
 class ScanConfig(BaseModel):
@@ -125,15 +112,15 @@ class ScanConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_url: str
-    timeout_seconds: int = Field(default=30, gt=0)
-    request_delay_ms: int = Field(default=500, ge=0)
-    headless: bool = True
-    active: bool = False
-    output_dir: Path = Path("./reports")
-    user_agent: str = "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
-    secrets: SecretPatterns = SecretPatterns()
-    network: NetworkConfig = NetworkConfig()
-    walker: WalkerConfig = WalkerConfig()
+    timeout_seconds: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
+    request_delay_ms: int = Field(default=1, ge=0)  # sentinel: real value in default.yaml
+    headless: bool = False  # sentinel: real value in default.yaml
+    active: bool = True  # sentinel: real value in default.yaml
+    output_dir: Path = Path("./DO_NOT_USE")  # sentinel: real value in default.yaml
+    user_agent: str = "DO_NOT_USE"  # sentinel: real value in default.yaml
+    secrets: SecretPatterns = SecretPatterns()  # sentinel: real value in default.yaml
+    network: NetworkConfig = NetworkConfig()  # sentinel: real value in default.yaml
+    walker: WalkerConfig = WalkerConfig()  # sentinel: real value in default.yaml
 
 
 # ---------------------------------------------------------------------------
@@ -145,13 +132,66 @@ class ConfigError(Exception):
     """Raised for any configuration problem (missing file, bad YAML, validation)."""
 
 
-def load_config(path: Path | None, overrides: dict[str, Any] | None = None) -> ScanConfig:
-    """Load config from a YAML file (if given) and merge CLI overrides.
+#: Shipped default configuration; this file is the single source of truth
+#: for default values.
+DEFAULT_CONFIG_PATH = Path(__file__).parent.parent / "config" / "default.yaml"
 
-    A missing file is a hard error only when a path was explicitly given;
-    with ``path=None`` the built-in defaults are used.
+
+def _check_section(yaml_section: dict[str, Any], model_cls: type[BaseModel], name: str) -> None:
+    """Verify a nested section has exactly the model's fields (no drift)."""
+    model_fields = set(model_cls.model_fields)
+    yaml_fields = set(yaml_section)
+    unknown = sorted(yaml_fields - model_fields)
+    missing = sorted(model_fields - yaml_fields)
+    if unknown:
+        raise ConfigError(f"Default config section '{name}' has unknown fields: {', '.join(unknown)}")
+    if missing:
+        raise ConfigError(f"Default config section '{name}' is missing mandatory fields: {', '.join(missing)}")
+
+
+def _load_default_config() -> dict[str, Any]:
+    """Parse the shipped default config file and verify all mandatory fields.
+
+    Every field present in ``default.yaml`` (including nested ones) is
+    mandatory: a missing file, a missing field, or a field that no longer
+    exists in the model is a startup error.
     """
-    data: dict[str, Any] = {}
+    try:
+        raw = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ConfigError(f"Default config file not found: {DEFAULT_CONFIG_PATH}") from None
+    except yaml.YAMLError as e:
+        raise ConfigError(f"Invalid YAML in {DEFAULT_CONFIG_PATH}: {e}") from e
+    if not isinstance(raw, dict):
+        raise ConfigError(f"Default config root must be a mapping, got {type(raw).__name__}")
+
+    # Top-level field check.
+    _check_section(raw, ScanConfig, "root")
+
+    # Nested section field checks.
+    for section, model_cls in (("secrets", SecretPatterns), ("network", NetworkConfig), ("walker", WalkerConfig)):
+        yaml_section = raw.get(section)
+        if not isinstance(yaml_section, dict):
+            raise ConfigError(f"Default config section '{section}' must be a mapping, got {type(yaml_section).__name__}")
+        _check_section(yaml_section, model_cls, section)
+
+    # Full validation (types, ranges, JS pattern syntax).
+    try:
+        ScanConfig.model_validate(raw)
+    except Exception as e:  # pydantic.ValidationError
+        raise ConfigError(f"Default config {DEFAULT_CONFIG_PATH} failed validation: {e}") from e
+
+    return raw
+
+
+def load_config(path: Path | None, overrides: dict[str, Any] | None = None) -> ScanConfig:
+    """Load config from the shipped defaults, an optional YAML file, and CLI overrides.
+
+    Precedence (low to high): ``wess/config/default.yaml`` < file at
+    ``path`` (when given) < ``overrides`` (CLI flags). A missing file is a
+    hard error only when a path was explicitly given.
+    """
+    data = _load_default_config()
     if path is not None:
         if not path.is_file():
             raise ConfigError(f"Config file not found: {path}")
@@ -163,12 +203,12 @@ def load_config(path: Path | None, overrides: dict[str, Any] | None = None) -> S
             raw = {}
         if not isinstance(raw, dict):
             raise ConfigError(f"Config root must be a mapping, got {type(raw).__name__}")
-        data = raw
+        data = {**data, **raw}
     if overrides:
         for key, value in overrides.items():
             if value is not None:
                 data[key] = value
-    if "target_url" not in data:
+    if not data.get("target_url"):
         # Placeholder for show-config (which has no URL argument); scan always
         # supplies target_url via overrides.
         data["target_url"] = "https://example.com"

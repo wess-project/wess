@@ -1,17 +1,21 @@
 # Wess default configuration.
 #
-# All fields shown here are the defaults; this file is loaded only when
-# passed via --config. CLI flags override individual fields.
+# All fields shown here are mandatory defaults. This file is loaded at
+# startup; a missing file or a missing field is a hard error. CLI flags
+# and --config files override individual fields.
 
 target_url: ""            # required; usually passed as the scan <url> argument
-timeout_seconds: 30
-request_delay_ms: 500
+timeout_seconds: 30       # must be > 0
+request_delay_ms: 500     # must be >= 0
 headless: true
 active: false
 output_dir: ./reports
 user_agent: "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
 
 secrets:
+  # All patterns must be JS-compatible regex (evaluated in-browser via JS RegExp).
+  # Use the `i` flag for case-insensitivity, not `(?i)`. Avoid Python-only syntax
+  # like `(?P<name>)`; use JS named groups `(?<name>...)` instead.
   key_patterns:
     - "(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"
   value_patterns:
@@ -21,8 +25,8 @@ secrets:
     - "sk-[A-Za-z0-9]{32,}"
     - "ghp_[A-Za-z0-9]{36}"
     - "AKIA[A-Z0-9]{16}"
-  entropy_threshold: 4.0
-  entropy_min_length: 16
+  entropy_threshold: 4.0  # must be > 0 and <= 8
+  entropy_min_length: 16  # must be > 0
   exclusions: []
 
 network:
@@ -40,11 +44,11 @@ network:
     - "/actuator"
     - "/swagger"
     - "/debug"
-  capture_body_preview_bytes: 4096
+  capture_body_preview_bytes: 4096  # must be > 0
 
 walker:
-  max_depth: 8
-  max_properties_per_level: 500
+  max_depth: 8                      # must be > 0 and <= 32
+  max_properties_per_level: 500     # must be > 0
   skip_prototypes: true
   follow_iframes: true
   follow_shadow_dom: true

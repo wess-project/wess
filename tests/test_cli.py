@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
+import wess.cli.config as config_mod
 from wess.cli.app import app
 
 runner = CliRunner()
@@ -47,6 +49,12 @@ class TestShowConfig:
         result = runner.invoke(app, ["show-config", "--config", "/nonexistent/cfg.yaml"])
         assert result.exit_code == 2
         assert "not found" in result.output
+
+    def test_missing_default_yaml_exits_2(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", tmp_path / "nonexistent.yaml")
+        result = runner.invoke(app, ["show-config"])
+        assert result.exit_code == 2
+        assert "Default config file not found" in result.output
 
 
 class TestScanAuthorization:

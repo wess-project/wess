@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock
 
-from wess.cli.config import SecretPatterns, WalkerConfig
+from wess.cli.config import SecretPatterns, WalkerConfig, load_config
 from wess.core.walker import build_walker_script, walk_and_match
 
 
@@ -49,7 +49,7 @@ class TestWalkAndMatch:
     async def test_passes_config_to_evaluate(self) -> None:
         page = make_page()
         walker_cfg = WalkerConfig(max_depth=5, max_properties_per_level=100)
-        secret_cfg = SecretPatterns()
+        secret_cfg = load_config(None, {"target_url": "https://example.com"}).secrets
         await walk_and_match(page, walker_cfg, secret_cfg)
 
         assert page.evaluate.call_count == 1
@@ -57,8 +57,8 @@ class TestWalkAndMatch:
         # The script contains the serialized config
         assert '"maxDepth": 5' in call_arg
         assert '"maxProps": 100' in call_arg
-        assert '"followIframes": true' in call_arg
-        assert '"followShadowDom": true' in call_arg
+        assert '"followIframes": false' in call_arg
+        assert '"followShadowDom": false' in call_arg
         assert '"keyPatterns"' in call_arg
         assert '"valuePatterns"' in call_arg
 

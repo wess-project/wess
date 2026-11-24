@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from wess.cli.config import ScanConfig, SecretPatterns
+from wess.cli.config import SecretPatterns, load_config
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan
 
@@ -24,16 +24,21 @@ def make_console() -> Console:
     return Console(record=True, file=None)
 
 
+def make_cfg(target_url: str, **overrides: Any) -> Any:
+    """Build a ScanConfig from the shipped defaults + overrides."""
+    return load_config(None, {"target_url": target_url, **overrides})
+
+
 class TestBrowserIntegration:
     async def test_title_of_fixture_page(self, fixture_server: Any) -> None:
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/index.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Wess Fixture Home"
 
     async def test_user_agent_is_set(self, fixture_server: Any) -> None:
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/index.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
@@ -44,7 +49,7 @@ class TestBrowserIntegration:
         # Playwright does not raise on HTTP 404; the browser renders the
         # error page. (The orchestrator still returns 2 for unreachable
         # hosts, which is what the acceptance criteria require.)
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/missing.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/missing.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
@@ -53,7 +58,7 @@ class TestBrowserIntegration:
 
 class TestOrchestratorIntegration:
     async def test_scan_prints_title_and_returns_0(self, fixture_server: Any) -> None:
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/index.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -62,7 +67,7 @@ class TestOrchestratorIntegration:
         assert "Scan complete" in output
 
     async def test_scan_unreachable_returns_2(self) -> None:
-        cfg = ScanConfig(target_url="http://127.0.0.1:1/", timeout_seconds=3)
+        cfg = make_cfg("http://127.0.0.1:1/", timeout_seconds=3)
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2
@@ -71,7 +76,7 @@ class TestOrchestratorIntegration:
     async def test_scan_404_completes(self, fixture_server: Any) -> None:
         # HTTP 404 is a reachable page (browser renders the error doc);
         # only unreachable hosts/timeout yield exit 2 in v0.0.
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/missing.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/missing.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -85,7 +90,7 @@ class TestOrchestratorIntegration:
             raise PlaywrightError("browser not installed")
 
         monkeypatch.setattr(browser_mod, "async_playwright", lambda: _BoomFactory(boom))
-        cfg = ScanConfig(target_url="https://example.com")
+        cfg = make_cfg("https://example.com")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2
@@ -104,14 +109,14 @@ class TestFixturePages:
     """Pages used by later versions' acceptance tests exist and load."""
 
     async def test_secret_page_loads(self, fixture_server: Any) -> None:
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/secret.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Secret Fixture Page"
 
     async def test_circular_page_loads_without_hanging(self, fixture_server: Any) -> None:
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/circular.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/circular.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
@@ -123,7 +128,7 @@ class TestSecretDetection:
 
     async def test_secret_page_finds_akia_value(self, fixture_server: Any) -> None:
         """Acceptance #1: window.apiKey = 'AKIA...' -> secret_value, confidence >= 0.9."""
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/secret.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -133,7 +138,7 @@ class TestSecretDetection:
 
     async def test_secret_page_finds_key_pattern(self, fixture_server: Any) -> None:
         """window.apiKey matches the key pattern -> secret_key finding."""
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/secret.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -144,7 +149,7 @@ class TestSecretDetection:
         """Acceptance #2: circular refs (a.b = a) -> no hang/crash, completes in <5s."""
         import time
 
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/circular.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/circular.html")
         console = make_console()
         start = time.monotonic()
         code = await run_scan(cfg, console)
@@ -154,7 +159,7 @@ class TestSecretDetection:
 
     async def test_shadow_dom_secret_found(self, fixture_server: Any) -> None:
         """Acceptance #3: shadow DOM page with ghp_ secret -> secret found."""
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/shadow.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/shadow.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -163,8 +168,8 @@ class TestSecretDetection:
 
     async def test_exclusion_pattern_suppresses_finding(self, fixture_server: Any) -> None:
         """Acceptance #4: exclusion pattern suppresses the apiKey finding."""
-        cfg = ScanConfig(
-            target_url=f"{fixture_server.base_url}/exclusions.html",
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/exclusions.html",
             secrets=SecretPatterns(exclusions=["placeholder"]),
         )
         console = make_console()
@@ -176,7 +181,7 @@ class TestSecretDetection:
 
     async def test_high_entropy_non_secret_key_not_reported(self, fixture_server: Any) -> None:
         """Acceptance #6: high-entropy string under non-secret key -> NOT a finding."""
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/exclusions.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/exclusions.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -188,7 +193,7 @@ class TestSecretDetection:
         """Acceptance #5: walker + matcher < 5s on 10,000 top-level window properties."""
         import time
 
-        cfg = ScanConfig(target_url=f"{fixture_server.base_url}/circular.html")
+        cfg = make_cfg(f"{fixture_server.base_url}/circular.html")
         console = make_console()
         start = time.monotonic()
         code = await run_scan(cfg, console)

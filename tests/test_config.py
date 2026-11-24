@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+import wess.cli.config as config_mod
 from wess.cli.config import (
     ConfigError,
     ScanConfig,
@@ -20,12 +21,15 @@ from wess.cli.config import (
 
 class TestDefaults:
     def test_minimal_config_uses_defaults(self) -> None:
-        cfg = ScanConfig(target_url="https://example.com")
+        # Defaults come from the shipped wess/config/default.yaml, not from
+        # hard-coded model values.
+        cfg = load_config(None, {"target_url": "https://example.com"})
         assert cfg.timeout_seconds == 30
         assert cfg.request_delay_ms == 500
         assert cfg.headless is True
         assert cfg.active is False
         assert cfg.output_dir == Path("./reports")
+        assert cfg.user_agent == "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
         assert cfg.secrets.entropy_threshold == 4.0
         assert cfg.secrets.entropy_min_length == 16
         assert cfg.network.capture_body_preview_bytes == 4096
@@ -34,11 +38,31 @@ class TestDefaults:
         assert cfg.walker.skip_prototypes is True
         assert cfg.walker.follow_iframes is True
         assert cfg.walker.follow_shadow_dom is True
-        assert "Server" in cfg.network.fingerprint_headers
-        assert len(cfg.secrets.value_patterns) == 6
+        assert cfg.network.fingerprint_headers == ["Server", "X-Powered-By", "X-AspNet-Version"]
+        assert cfg.network.suspicious_paths == [
+            "/\\.env",
+            "/\\.git",
+            "/admin",
+            "/wp-admin",
+            "/config\\.php",
+            "/phpmyadmin",
+            "/actuator",
+            "/swagger",
+            "/debug",
+        ]
+        assert cfg.secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
+        assert cfg.secrets.value_patterns == [
+            "-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",
+            "(?i)aws_access_key_id\\s*[:=]\\s*['\"]?[A-Z0-9]{20}",
+            "(?i)aws_secret_access_key\\s*[:=]\\s*['\"]?[A-Za-z0-9/+=]{40}",
+            "sk-[A-Za-z0-9]{32,}",
+            "ghp_[A-Za-z0-9]{36}",
+            "AKIA[A-Z0-9]{16}",
+        ]
+        assert cfg.secrets.exclusions == []
 
     def test_default_patterns_are_js_valid(self) -> None:
-        secrets = SecretPatterns()
+        secrets = load_config(None, {"target_url": "https://example.com"}).secrets
         for field in ("key_patterns", "value_patterns", "exclusions"):
             for pattern in getattr(secrets, field):
                 validate_js_pattern(pattern, field)  # must not raise
@@ -101,10 +125,11 @@ class TestLoadConfig:
         with pytest.raises(ConfigError, match="not found"):
             load_config(tmp_path / "nope.yaml")
 
-    def test_missing_file_without_path_uses_defaults(self) -> None:
+    def test_missing_file_without_path_uses_shipped_defaults(self) -> None:
         cfg = load_config(None, {"target_url": "https://example.com"})
         assert cfg.target_url == "https://example.com"
         assert cfg.timeout_seconds == 30
+        assert len(cfg.secrets.value_patterns) == 6
 
     def test_empty_file_ok_with_override(self, tmp_path: Path) -> None:
         p = tmp_path / "empty.yaml"
@@ -159,10 +184,70 @@ class TestLoadConfig:
         assert cfg.walker.max_depth == 8
         assert len(cfg.secrets.value_patterns) == 6
 
+    def test_missing_default_yaml_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", tmp_path / "nonexistent.yaml")
+        with pytest.raises(ConfigError, match="Default config file not found"):
+            load_config(None, {"target_url": "https://example.com"})
+
+    def test_default_yaml_missing_top_level_field_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import yaml
+
+        data = yaml.safe_load(config_mod.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        del data["timeout_seconds"]
+        p = tmp_path / "partial.yaml"
+        p.write_text(yaml.safe_dump(data))
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", p)
+        with pytest.raises(ConfigError, match="timeout_seconds"):
+            load_config(None, {"target_url": "https://example.com"})
+
+    def test_default_yaml_missing_nested_field_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import yaml
+
+        data = yaml.safe_load(config_mod.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        del data["secrets"]["entropy_threshold"]
+        p = tmp_path / "partial.yaml"
+        p.write_text(yaml.safe_dump(data))
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", p)
+        with pytest.raises(ConfigError, match="entropy_threshold"):
+            load_config(None, {"target_url": "https://example.com"})
+
+    def test_default_yaml_missing_section_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import yaml
+
+        data = yaml.safe_load(config_mod.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        del data["network"]
+        p = tmp_path / "partial.yaml"
+        p.write_text(yaml.safe_dump(data))
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", p)
+        with pytest.raises(ConfigError, match="network"):
+            load_config(None, {"target_url": "https://example.com"})
+
+    def test_default_yaml_unknown_field_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import yaml
+
+        data = yaml.safe_load(config_mod.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        data["bogus_field"] = 42
+        p = tmp_path / "partial.yaml"
+        p.write_text(yaml.safe_dump(data))
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", p)
+        with pytest.raises(ConfigError, match="bogus_field"):
+            load_config(None, {"target_url": "https://example.com"})
+
+    def test_default_yaml_unknown_nested_field_raises(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import yaml
+
+        data = yaml.safe_load(config_mod.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+        data["walker"]["bogus_nested"] = True
+        p = tmp_path / "partial.yaml"
+        p.write_text(yaml.safe_dump(data))
+        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", p)
+        with pytest.raises(ConfigError, match="bogus_nested"):
+            load_config(None, {"target_url": "https://example.com"})
+
 
 class TestConfigToYaml:
     def test_round_trip(self) -> None:
-        cfg = ScanConfig(target_url="https://example.com", timeout_seconds=9)
+        cfg = load_config(None, {"target_url": "https://example.com", "timeout_seconds": 9})
         text = config_to_yaml(cfg)
         assert "target_url: https://example.com" in text
         assert "timeout_seconds: 9" in text
@@ -174,7 +259,7 @@ class TestConfigToYaml:
         assert data["walker"]["max_depth"] == 8
 
     def test_network_section_serialized(self) -> None:
-        cfg = ScanConfig(target_url="https://example.com")
+        cfg = load_config(None, {"target_url": "https://example.com"})
         text = config_to_yaml(cfg)
         assert "fingerprint_headers" in text
         assert "capture_body_preview_bytes: 4096" in text

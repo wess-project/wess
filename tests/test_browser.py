@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from wess.cli.config import ScanConfig
+from wess.cli.config import load_config
 from wess.core.browser import BrowserController
 
 
@@ -37,7 +37,7 @@ class TestStart:
         factory, _playwright, browser, context, page = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
-            cfg = ScanConfig(target_url="https://example.com", headless=True, timeout_seconds=12)
+            cfg = load_config(None, {"target_url": "https://example.com", "headless": True, "timeout_seconds": 12})
             await ctrl.start(cfg)
 
         factory.start.assert_awaited_once()
@@ -52,9 +52,9 @@ class TestStart:
         factory, *_ = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
-            await ctrl.start(ScanConfig(target_url="https://x"))
+            await ctrl.start(load_config(None, {"target_url": "https://x"}))
             with pytest.raises(RuntimeError, match="already started"):
-                await ctrl.start(ScanConfig(target_url="https://x"))
+                await ctrl.start(load_config(None, {"target_url": "https://x"}))
 
     async def test_page_before_start_raises(self) -> None:
         ctrl = BrowserController()
@@ -67,7 +67,7 @@ class TestNavigate:
         factory, *_ = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
-            await ctrl.start(ScanConfig(target_url="https://example.com"))
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
             await ctrl.navigate("https://example.com/page")
             page = ctrl.page
             page.goto.assert_awaited_once_with("https://example.com/page", wait_until="networkidle")
@@ -83,7 +83,7 @@ class TestTitle:
         factory, *_ = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
-            await ctrl.start(ScanConfig(target_url="https://example.com"))
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
             ctrl.page.title = AsyncMock(return_value="Hello")
             assert await ctrl.title() == "Hello"
 
@@ -93,7 +93,7 @@ class TestStop:
         factory, playwright, browser, context, _ = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
-            await ctrl.start(ScanConfig(target_url="https://example.com"))
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
             await ctrl.stop()
 
         context.close.assert_awaited_once()
@@ -104,7 +104,7 @@ class TestStop:
         factory, playwright, browser, context, _ = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
-            await ctrl.start(ScanConfig(target_url="https://example.com"))
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
             await ctrl.stop()
             await ctrl.stop()  # second call: nothing to close
         context.close.assert_awaited_once()
@@ -122,7 +122,7 @@ class TestStop:
             pytest.raises(ValueError),
         ):
             async with BrowserController() as ctrl:
-                await ctrl.start(ScanConfig(target_url="https://example.com"))
+                await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
                 raise ValueError("boom")
         context.close.assert_awaited_once()
         browser.close.assert_awaited_once()
