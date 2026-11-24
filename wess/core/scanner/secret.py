@@ -32,6 +32,8 @@ class SecretScanner:
         Malformed entries (missing keys, wrong types) are skipped rather
         than crashing the report — a single bad finding must not lose the
         rest of the scan.
+
+        Results are sorted by descending confidence (highest first).
         """
         findings: list[Finding] = []
         for raw in raw_findings:
@@ -50,6 +52,7 @@ class SecretScanner:
                 )
             except (KeyError, TypeError, ValueError):
                 continue
+        findings.sort(key=lambda f: f.confidence, reverse=True)
         return findings
 
 

@@ -49,6 +49,24 @@ class TestSecretScanner:
         assert findings[0].finding_type == "secret_value"
         assert findings[1].finding_type == "secret_key"
 
+    def test_results_sorted_by_descending_confidence(self) -> None:
+        raws = [
+            make_raw(finding_type="secret_key", confidence=0.3),
+            make_raw(finding_type="secret_value", confidence=0.9),
+            make_raw(finding_type="secret_key", confidence=0.7),
+        ]
+        findings = SecretScanner().scan(raws)
+        assert [f.confidence for f in findings] == [0.9, 0.7, 0.3]
+
+    def test_equal_confidence_preserves_input_order(self) -> None:
+        raws = [
+            make_raw(finding_type="secret_key", confidence=0.5),
+            make_raw(finding_type="secret_value", confidence=0.5),
+        ]
+        findings = SecretScanner().scan(raws)
+        assert findings[0].finding_type == "secret_key"
+        assert findings[1].finding_type == "secret_value"
+
     def test_empty_list_returns_empty(self) -> None:
         assert SecretScanner().scan([]) == []
 
