@@ -40,6 +40,12 @@ class TestBuildWalkerScript:
         assert "shadowRoot" in script
         assert "querySelectorAll('iframe')" in script
 
+    def test_shadow_root_access_is_guarded(self) -> None:
+        # Reading shadowRoot on a cross-origin frame throws SecurityError;
+        # every access in the walker must be wrapped in try/catch.
+        script = build_walker_script()
+        assert script.count("try { root = val.shadowRoot; } catch { root = null; }") == 2
+
     def test_script_contains_entropy_function(self) -> None:
         script = build_walker_script()
         assert "function entropy" in script

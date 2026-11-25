@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
+from playwright.async_api import Browser, BrowserContext, Page, Playwright, TimeoutError, async_playwright
 
 from wess.cli.config import ScanConfig
 from wess.utils.logging import get_logger
@@ -46,10 +46,21 @@ class BrowserController:
         log.debug("Browser started (headless=%s, ua=%s)", config.headless, config.user_agent)
 
     async def navigate(self, url: str) -> None:
-        """Navigate to ``url`` and wait for network idle."""
+        """Navigate to ``url`` and settle before the JS walk.
+
+        Waits for the ``load`` event first, then for ``networkidle`` (500 ms
+        without in-flight requests) as a best-effort settle. ``networkidle``
+        is never a hard requirement: long-lived connections (polling,
+        WebSockets, telemetry) on modern SPAs keep it from ever firing, so a
+        timeout there is swallowed rather than failing the scan.
+        """
         page = self.page
         log.info("Navigating to %s", url)
-        await page.goto(url, wait_until="networkidle")
+        await page.goto(url, wait_until="load")
+        try:
+            await page.wait_for_load_state("networkidle")
+        except TimeoutError:
+            log.warning("networkidle not reached; continuing with partial state")
 
     async def title(self) -> str:
         return await self.page.title()

@@ -9,6 +9,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from wess.cli.config import load_config
 from wess.core.browser import BrowserController
@@ -63,14 +64,28 @@ class TestStart:
 
 
 class TestNavigate:
-    async def test_navigate_goes_to_url(self) -> None:
+    async def test_navigate_goes_to_url_and_settles(self) -> None:
         factory, *_ = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
             await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
             await ctrl.navigate("https://example.com/page")
             page = ctrl.page
-            page.goto.assert_awaited_once_with("https://example.com/page", wait_until="networkidle")
+            page.goto.assert_awaited_once_with("https://example.com/page", wait_until="load")
+            page.wait_for_load_state.assert_awaited_once_with("networkidle")
+
+    async def test_navigate_tolerates_networkidle_timeout(self) -> None:
+        # SPAs with long-lived connections never reach networkidle; the scan
+        # must continue with the partial state instead of failing.
+        factory, *_ = make_mock_stack()
+        with patch("wess.core.browser.async_playwright", return_value=factory):
+            ctrl = BrowserController()
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
+            ctrl.page.wait_for_load_state = AsyncMock(
+                side_effect=PlaywrightTimeoutError("Timeout 30000ms exceeded")
+            )
+            await ctrl.navigate("https://example.com")  # must not raise
+            ctrl.page.goto.assert_awaited_once_with("https://example.com", wait_until="load")
 
     async def test_navigate_before_start_raises(self) -> None:
         ctrl = BrowserController()

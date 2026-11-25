@@ -45,6 +45,16 @@ class TestBrowserIntegration:
             ua = await ctrl.page.evaluate("() => navigator.userAgent")
             assert ua == cfg.user_agent
 
+    async def test_navigate_completes_when_network_never_idles(self, fixture_server: Any) -> None:
+        # SPA-like page: /longpoll holds a connection open forever, so the
+        # page never reaches "networkidle". navigate() must still complete
+        # (it settles best-effort) instead of timing out after 30s.
+        cfg = make_cfg(f"{fixture_server.base_url}/longpoll.html")
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)  # must not raise
+            assert await ctrl.title() == "Long-Poll Fixture"
+
     async def test_404_page_loads_error_document(self, fixture_server: Any) -> None:
         # Playwright does not raise on HTTP 404; the browser renders the
         # error page. (The orchestrator still returns 2 for unreachable

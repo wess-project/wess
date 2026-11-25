@@ -44,7 +44,8 @@ wess/
     │       ├── secret.html     # Page with fake AWS keys
     │       ├── circular.html   # Circular JS object graph
     │       ├── shadow.html     # Shadow DOM + ghp_ secret
-    │       └── exclusions.html # Exclusion pattern + high-entropy non-secret
+    │       ├── exclusions.html # Exclusion pattern + high-entropy non-secret
+    │       └── longpoll.html   # SPA-like: holds a connection open (never idles)
     ├── node/
     │   └── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     ├── test_config.py      # Config model + validation tests
@@ -175,11 +176,17 @@ defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"
 
 1. **Browser launch** — Playwright launches headless Chromium with a fixed
    User-Agent and no cookies.
-2. **Page load** — Navigate to the target URL, wait for `load` event.
+2. **Page load** — Navigate to the target URL, wait for the `load` event,
+   then settle on `networkidle` (500 ms without in-flight requests) as a
+   best-effort wait. If the page keeps a persistent connection open
+   (polling, WebSockets, telemetry) and never reaches `networkidle`, the
+   walk proceeds with the partial state instead of timing out.
 3. **JS object graph walk** — A single `page.evaluate()` call runs a JS
    function in the page context that:
    - Traverses `window` properties up to `max_depth` levels.
-   - Skips DOM nodes (`instanceof Node`) but descends into `shadowRoot`.
+   - Skips DOM nodes (`instanceof Node`) but descends into `shadowRoot`
+     (access is guarded: cross-origin frames throw `SecurityError` and are
+     skipped).
    - Follows same-origin iframes (cross-origin iframes are skipped).
    - Uses a `WeakSet` to detect circular references.
    - Caps properties per level at `max_properties_per_level`.

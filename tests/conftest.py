@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,16 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/":
             path = "/index.html"
+        if path == "/longpoll":
+            # Hold the connection open indefinitely so the page never
+            # reaches "networkidle". Serves the long-poll SPA fixture.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Server", "WessTestServer/1.0")
+            self.end_headers()
+            while True:
+                time.sleep(1)
+            return
         target = PAGES_DIR / path.lstrip("/")
         if not target.is_file():
             self.send_error(404, "not found")

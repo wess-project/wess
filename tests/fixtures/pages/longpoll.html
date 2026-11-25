@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Long-Poll Fixture</title>
+</head>
+<body>
+  <h1>Long-Poll Fixture</h1>
+  <script>
+    // Simulates an SPA that holds a persistent long-polling connection
+    // open. The request to /longpoll stays in-flight indefinitely, so the
+    // page never reaches the "networkidle" load state. This mirrors
+    // production SPAs (polling / WebSockets / telemetry) that kept
+    // `wait_until="networkidle"` from ever firing.
+    (function () {
+      function poll() {
+        fetch("/longpoll", { keepalive: true }).catch(function () {});
+      }
+      poll();
+      setInterval(poll, 1000);
+    })();
+  </script>
+</body>
+</html>

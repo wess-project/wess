@@ -64,14 +64,19 @@ _WALKER_TEMPLATE = """\
             } else if (typeof val === 'object' && val !== null) {
                 if (typeof Node !== 'undefined' && val instanceof Node) {
                     // Don't descend into the DOM tree itself, but do
-                    // penetrate open shadow roots.
-                    if (followShadowDom && val.shadowRoot) {
-                        walk(val.shadowRoot, fullKey + '.shadowRoot', depth + 1);
+                    // penetrate open shadow roots. Reading shadowRoot can
+                    // throw SecurityError on cross-origin frames; skip.
+                    if (followShadowDom) {
+                        let root;
+                        try { root = val.shadowRoot; } catch { root = null; }
+                        if (root) walk(root, fullKey + '.shadowRoot', depth + 1);
                     }
                     continue;
                 }
-                if (followShadowDom && val.shadowRoot) {
-                    walk(val.shadowRoot, fullKey + '.shadowRoot', depth + 1);
+                if (followShadowDom) {
+                    let root;
+                    try { root = val.shadowRoot; } catch { root = null; }
+                    if (root) walk(root, fullKey + '.shadowRoot', depth + 1);
                 }
                 walk(val, fullKey, depth + 1);
             }
