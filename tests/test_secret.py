@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from wess.core.scanner.secret import Finding, SecretScanner
+from wess.core.scanner.secret import Finding, SecretScanner, risk_for
 
 
 def make_raw(
@@ -41,6 +41,7 @@ class TestSecretScanner:
         assert f.value_preview == "AKIAIOSFODNN7EXAMPLE"
         assert f.matched_pattern == "AKIA[A-Z0-9]{16}"
         assert f.source == "js_walk"
+        assert f.risk == risk_for("secret_value")
 
     def test_converts_multiple_findings(self) -> None:
         raws = [make_raw(), make_raw(finding_type="secret_key", severity="medium", confidence=0.5)]
@@ -92,6 +93,7 @@ class TestSecretScanner:
             value_preview="v",
             matched_pattern="p",
             source="js_walk",
+            risk="r",
         )
         import dataclasses
 
@@ -101,3 +103,27 @@ class TestSecretScanner:
             pass
         else:
             raise AssertionError("expected FrozenInstanceError")
+
+
+class TestRiskMapping:
+    def test_known_types_have_distinct_risks(self) -> None:
+        key_risk = risk_for("secret_key")
+        value_risk = risk_for("secret_value")
+        assert key_risk
+        assert value_risk
+        assert key_risk != value_risk
+
+    def test_scanner_applies_mapping_per_type(self) -> None:
+        raws = [
+            make_raw(finding_type="secret_key", severity="medium", confidence=0.5),
+            make_raw(finding_type="secret_value", confidence=0.9),
+        ]
+        findings = SecretScanner().scan(raws)
+        assert {f.risk for f in findings} == {risk_for("secret_key"), risk_for("secret_value")}
+
+    def test_unknown_type_gets_fallback_risk(self) -> None:
+        raw = make_raw(finding_type="future_type")
+        findings = SecretScanner().scan([raw])
+        assert len(findings) == 1
+        assert findings[0].risk  # non-empty
+        assert findings[0].risk != risk_for("secret_value")

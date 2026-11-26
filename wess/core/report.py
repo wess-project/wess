@@ -53,6 +53,7 @@ def render_console(findings: list[Finding], console: Console) -> None:
             console.print(f"      {f.detail}")
             if f.value_preview:
                 console.print(f"      value: [dim]{f.value_preview}[/dim]")
+            console.print(f"      risk: [dim]{f.risk}[/dim]")
     else:
         console.print("\n  [green]✓[/green] No secrets detected in JS object graph")
 
@@ -68,6 +69,7 @@ _CSV_FIELDS = (
     "location",
     "detail",
     "value_preview",
+    "risk",
 )
 
 
@@ -138,12 +140,13 @@ def render_html(findings: list[Finding], url: str) -> str:
                 f"<td>{esc(f.location)}</td>"
                 f"<td>{esc(f.detail)}</td>"
                 f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
+                f"<td>{esc(f.risk)}</td>"
                 "</tr>"
             )
         table = (
             "<table>\n<thead><tr>"
             "<th>Severity</th><th>Type</th><th>Confidence</th><th>Location</th>"
-            "<th>Detail</th><th>Value</th>"
+            "<th>Detail</th><th>Value</th><th>Risk</th>"
             "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
         )
     else:

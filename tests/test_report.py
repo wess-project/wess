@@ -21,6 +21,7 @@ def make_finding(
     value_preview: str = "AKIAIOSFODNN7EXAMPLE",
     matched_pattern: str = "AKIA[A-Z0-9]{16}",
     source: str = "js_walk",
+    risk: str = "A live secret value was exposed in the page's JS object graph.",
 ) -> Finding:
     return Finding(
         finding_type=finding_type,
@@ -31,6 +32,7 @@ def make_finding(
         value_preview=value_preview,
         matched_pattern=matched_pattern,
         source=source,
+        risk=risk,
     )
 
 
@@ -48,6 +50,8 @@ class TestRenderConsole:
         assert "secret_value" in text
         assert "window.apiKey" in text
         assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "risk:" in text
+        assert "A live secret value was exposed" in text
 
     def test_empty_findings(self) -> None:
         console = make_console()
@@ -71,6 +75,7 @@ class TestRenderCsv:
         assert rows[0]["confidence"] == "0.9"
         assert rows[0]["location"] == "window.apiKey"
         assert rows[0]["value_preview"] == "AKIAIOSFODNN7EXAMPLE"
+        assert rows[0]["risk"] == "A live secret value was exposed in the page's JS object graph."
 
     def test_multiple_findings(self) -> None:
         text = render_csv([make_finding(), make_finding(finding_type="secret_key", severity="medium")])
@@ -112,6 +117,7 @@ class TestRenderJson:
         assert data[0]["severity"] == "high"
         assert data[0]["confidence"] == 0.9
         assert data[0]["location"] == "window.apiKey"
+        assert data[0]["risk"] == "A live secret value was exposed in the page's JS object graph."
 
     def test_empty(self) -> None:
         assert json.loads(render_json([])) == []
@@ -125,6 +131,7 @@ class TestRenderJson:
             "location",
             "detail",
             "value_preview",
+            "risk",
         }
         assert set(data[0].keys()) == expected_keys
 
@@ -146,6 +153,8 @@ class TestRenderHtml:
         assert "window.apiKey" in html
         assert "AKIAIOSFODNN7EXAMPLE" in html
         assert "https://example.com" in html
+        assert "<th>Risk</th>" in html
+        assert "A live secret value was exposed" in html
 
     def test_no_javascript(self) -> None:
         html = render_html([make_finding()], "https://example.com")

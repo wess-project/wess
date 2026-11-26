@@ -22,7 +22,8 @@ wess/
 │   │   ├── app.py          # Typer CLI: scan, show-config, sync-cache
 │   │   └── config.py       # Pydantic models, YAML loading, JS pattern validation
 │   ├── config/
-│   │   └── default.yaml    # Built-in defaults (secrets, network, walker)
+│   │   ├── default.yaml    # Built-in defaults (secrets, network, walker)
+│   │   └── risk_mapping.json  # finding_type → risk description (all report formats)
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/stop)
@@ -105,9 +106,11 @@ Wess scanning https://example.com
   MEDIUM   secret_key at apiKey (confidence 0.5)
       Key 'apiKey' matches secret pattern
       value: AKIAIOSFODNN7EXAMPLE
+      risk: A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client.
   HIGH     secret_value at apiKey (confidence 0.9)
       Value matches known secret format
       value: AKIAIOSFODNN7EXAMPLE
+      risk: A live secret value (API key, token, or private key) was exposed in the page's JS object graph and can be used directly for unauthorized access.
 
 Scan complete — 1 high, 1 medium
 ```
@@ -136,8 +139,34 @@ Scan complete — 1 high, 1 medium
 | `json` | Pretty-printed JSON array of finding objects |
 | `html` | Self-contained single-file HTML report (no JavaScript) with a color-coded findings table |
 
+Every finding carries a `risk` field describing what the risk related to
+the finding is. The text is looked up from `wess/config/risk_mapping.json`
+by `finding_type` (see below). All four formats render it: the console
+prints a `risk:` line per finding, CSV adds a `risk` column, JSON includes
+a `risk` key, and HTML adds a `Risk` table column.
+
 Non-console formats exclude the `matched_pattern` and `source` fields
 (internal details not useful in reports).
+
+### Risk mapping
+
+`wess/config/risk_mapping.json` maps each finding type to a risk
+description:
+
+```json
+{
+  "secret_key": "A credential-bearing key name was exposed ...",
+  "secret_value": "A live secret value (API key, token, or private key) was exposed ...",
+  "vuln_header": "A vulnerable or information-leaking HTTP header ...",
+  "vuln_path": "A sensitive path (admin, config, or debug endpoint) ...",
+  "cve_match": "A known vulnerable component version was detected ..."
+}
+```
+
+The file is a flat JSON object (`finding_type` → risk text), loaded once
+and cached. Add a key for a new finding type to customise its risk
+description; unknown types fall back to a generic description so a missing
+key never crashes a scan.
 
 For non-console formats, the report is written to a file in `--output`
 (default: `./reports`) with the name:
@@ -272,7 +301,8 @@ Constraints enforced per field:
      - **Exclusions** — if the key or value matches an exclusion pattern,
        no finding is produced.
 4. **Report** — Findings are printed to the console with severity, type,
-   location, confidence, and a truncated value preview (≤ 80 chars).
+   location, confidence, a truncated value preview (≤ 80 chars), and a
+   risk description looked up from `risk_mapping.json` by finding type.
 
 ## Running Tests
 

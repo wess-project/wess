@@ -228,6 +228,7 @@ class TestReportFileOutput:
         content = files[0].read_text()
         assert "finding_type" in content
         assert "secret_value" in content
+        assert "risk" in content
         # filename pattern: YYYY-MM-DD-HH-MM-SS-scan-report.csv
         import re
 
@@ -246,6 +247,7 @@ class TestReportFileOutput:
         assert isinstance(data, list)
         assert len(data) > 0
         assert "finding_type" in data[0]
+        assert "risk" in data[0]
 
     async def test_html_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
@@ -258,6 +260,7 @@ class TestReportFileOutput:
         assert "<!DOCTYPE html>" in content
         assert "<table>" in content
         assert "<script" not in content.lower()
+        assert "<th>Risk</th>" in content
 
     async def test_console_writes_no_file(self, fixture_server: Any, tmp_path: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")

@@ -1,0 +1,7 @@
+{
+  "secret_key": "A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client.",
+  "secret_value": "A live secret value (API key, token, or private key) was exposed in the page's JS object graph and can be used directly for unauthorized access.",
+  "vuln_header": "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker.",
+  "vuln_path": "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation.",
+  "cve_match": "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."
+}
