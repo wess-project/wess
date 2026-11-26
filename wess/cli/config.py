@@ -172,7 +172,9 @@ def _load_default_config() -> dict[str, Any]:
     for section, model_cls in (("secrets", SecretPatterns), ("network", NetworkConfig), ("walker", WalkerConfig)):
         yaml_section = raw.get(section)
         if not isinstance(yaml_section, dict):
-            raise ConfigError(f"Default config section '{section}' must be a mapping, got {type(yaml_section).__name__}")
+            raise ConfigError(
+                f"Default config section '{section}' must be a mapping, got {type(yaml_section).__name__}"
+            )
         _check_section(yaml_section, model_cls, section)
 
     # Full validation (types, ranges, JS pattern syntax).

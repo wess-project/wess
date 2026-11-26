@@ -75,6 +75,7 @@ class TestOrchestratorIntegration:
         output = console.export_text()
         assert "Wess Fixture Home" in output
         assert "Scan complete" in output
+        assert "no findings" in output
 
     async def test_scan_unreachable_returns_2(self) -> None:
         cfg = make_cfg("http://127.0.0.1:1/", timeout_seconds=3)
@@ -210,3 +211,65 @@ class TestSecretDetection:
         elapsed = time.monotonic() - start
         assert code == 0
         assert elapsed < 5.0, f"scan took {elapsed:.1f}s (10k props too slow?)"
+
+
+class TestReportFileOutput:
+    """Non-console output formats write a timestamped file to output_dir."""
+
+    async def test_csv_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+        console = make_console()
+        code = await run_scan(cfg, console, output_format="csv")
+        assert code == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.csv"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        assert "finding_type" in content
+        assert "secret_value" in content
+        # filename pattern: YYYY-MM-DD-HH-MM-SS-scan-report.csv
+        import re
+
+        assert re.match(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-scan-report\.csv$", files[0].name)
+
+    async def test_json_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+        console = make_console()
+        code = await run_scan(cfg, console, output_format="json")
+        assert code == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        import json
+
+        data = json.loads(files[0].read_text())
+        assert isinstance(data, list)
+        assert len(data) > 0
+        assert "finding_type" in data[0]
+
+    async def test_html_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+        console = make_console()
+        code = await run_scan(cfg, console, output_format="html")
+        assert code == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.html"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        assert "<!DOCTYPE html>" in content
+        assert "<table>" in content
+        assert "<script" not in content.lower()
+
+    async def test_console_writes_no_file(self, fixture_server: Any, tmp_path: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+        console = make_console()
+        code = await run_scan(cfg, console, output_format="console")
+        assert code == 0
+        # No report file should be created
+        assert not (tmp_path / "reports").exists() or not list((tmp_path / "reports").glob("*"))
+
+    async def test_output_dir_created_if_missing(self, fixture_server: Any, tmp_path: Any) -> None:
+        nested = tmp_path / "a" / "b" / "reports"
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=nested)
+        console = make_console()
+        code = await run_scan(cfg, console, output_format="csv")
+        assert code == 0
+        files = list(nested.glob("*-scan-report.csv"))
+        assert len(files) == 1

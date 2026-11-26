@@ -27,6 +27,7 @@ wess/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/stop)
 │   │   ├── orchestrator.py # run_scan: browser lifecycle → walk → match → report
+│   │   ├── report.py       # Output format renderers (console, csv, json, html)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
@@ -51,6 +52,7 @@ wess/
     ├── test_config.py      # Config model + validation tests
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
+    ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
     ├── test_walker.py      # Walker bridge tests (mocked page)
     └── test_integration.py # Real Chromium tests (@pytest.mark.integration)
@@ -99,7 +101,7 @@ Wess scanning https://example.com
   headless=True  active=False  timeout=30s
   ✓ Page loaded: Example Domain
 
-4 finding(s)
+2 finding(s)
   MEDIUM   secret_key at apiKey (confidence 0.5)
       Key 'apiKey' matches secret pattern
       value: AKIAIOSFODNN7EXAMPLE
@@ -107,7 +109,7 @@ Wess scanning https://example.com
       Value matches known secret format
       value: AKIAIOSFODNN7EXAMPLE
 
-Scan complete
+Scan complete — 1 high, 1 medium
 ```
 
 | Option | Description |
@@ -119,8 +121,40 @@ Scan complete
 | `--timeout SECS` | Page load timeout (default: 30) |
 | `--request-delay MS` | Delay between requests (default: 500) |
 | `--max-depth N` | Max JS object graph depth (default: 5) |
+| `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--confirm-authorization TEXT_OR_FILE` | **Required.** Inline text or path to a signed authorization file |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
+
+### Output formats
+
+`--output-format` selects how findings are rendered after the scan:
+
+| Format | Description |
+|---|---|
+| `console` (default) | Rich terminal output with severity colors (current behaviour) |
+| `csv` | CSV table with one row per finding (header + data) |
+| `json` | Pretty-printed JSON array of finding objects |
+| `html` | Self-contained single-file HTML report (no JavaScript) with a color-coded findings table |
+
+Non-console formats exclude the `matched_pattern` and `source` fields
+(internal details not useful in reports).
+
+For non-console formats, the report is written to a file in `--output`
+(default: `./reports`) with the name:
+
+```
+<YYYY-MM-DD-HH-MM-SS>-scan-report.<format>
+```
+
+Example: `2026-11-25-14-30-05-scan-report.html`
+
+```bash
+uv run wess scan https://example.com \
+  --confirm-authorization "I have written permission" \
+  --output-format html \
+  --output ./reports
+# → ./reports/2026-11-25-14-30-05-scan-report.html
+```
 
 Exit codes: `0` = ok, `2` = error (missing auth, bad config, unreachable target, timeout, browser start failure).
 
@@ -213,15 +247,15 @@ defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"
 make test
 ```
 
-Runs `uv run pytest -q` (89 tests) and `node tests/node/secret_matcher.test.js` (11 tests).
+Runs `uv run pytest -q` (140 tests) and `node tests/node/secret_matcher.test.js` (11 tests).
 
 ### Python tests (pytest)
 
 ```bash
-# All tests (unit + integration, ~18s)
+# All tests (unit + integration, ~50s)
 uv run pytest -q
 
-# Unit tests only (skip real Chromium, ~2s)
+# Unit tests only (skip real Chromium, ~1s)
 uv run pytest -m "not integration" -q
 
 # Integration tests only (real Chromium + local fixture server)

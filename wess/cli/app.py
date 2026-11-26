@@ -3,6 +3,7 @@
 Commands:
     wess scan <url> [--config PATH] [--output DIR] [--headless] [--active]
                 [--timeout SECS] [--request-delay MS] [--max-depth N]
+                [--output-format console|csv|json|html]
                 [--confirm-authorization TEXT_OR_FILE] [-v] [-vv]
     wess show-config [--config PATH]
     wess sync-cache [--source nvd|github-advisory|all]
@@ -21,6 +22,7 @@ from rich.console import Console
 
 from wess.cli.config import ConfigError, ScanConfig, config_to_yaml, load_config
 from wess.core.orchestrator import run_scan
+from wess.core.report import OUTPUT_FORMATS
 from wess.utils.logging import setup_logging
 
 app = typer.Typer(
@@ -79,6 +81,14 @@ def scan(
     timeout: Annotated[int | None, typer.Option("--timeout", help="Page load timeout in seconds.")] = None,
     request_delay: Annotated[int | None, typer.Option("--request-delay", help="Delay between requests (ms).")] = None,
     max_depth: Annotated[int | None, typer.Option("--max-depth", help="Max JS object graph depth.")] = None,
+    output_format: Annotated[
+        str,
+        typer.Option(
+            "--output-format",
+            help=f"Output format: {', '.join(OUTPUT_FORMATS)} (default: console).",
+            show_default=False,
+        ),
+    ] = "console",
     confirm_authorization: Annotated[
         str | None,
         typer.Option(
@@ -114,7 +124,7 @@ def scan(
     if max_depth is not None:
         cfg.walker.max_depth = max_depth
 
-    code = asyncio.run(run_scan(cfg, console))
+    code = asyncio.run(run_scan(cfg, console, output_format=output_format))
     raise typer.Exit(code=code)
 
 

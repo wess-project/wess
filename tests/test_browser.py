@@ -81,9 +81,7 @@ class TestNavigate:
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
             await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
-            ctrl.page.wait_for_load_state = AsyncMock(
-                side_effect=PlaywrightTimeoutError("Timeout 30000ms exceeded")
-            )
+            ctrl.page.wait_for_load_state = AsyncMock(side_effect=PlaywrightTimeoutError("Timeout 30000ms exceeded"))
             await ctrl.navigate("https://example.com")  # must not raise
             ctrl.page.goto.assert_awaited_once_with("https://example.com", wait_until="load")
 

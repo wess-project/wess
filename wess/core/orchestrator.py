@@ -8,19 +8,55 @@ Exit codes:
 
 from __future__ import annotations
 
+from datetime import datetime
+from pathlib import Path
+
 from rich.console import Console
 
 from wess.cli.config import ScanConfig
 from wess.core.browser import BrowserController
-from wess.core.scanner.secret import SecretScanner
+from wess.core.report import render_report
+from wess.core.scanner.secret import Finding, SecretScanner
 from wess.core.walker import walk_and_match
 from wess.utils.logging import get_logger
 
 log = get_logger("orchestrator")
 
 
-async def run_scan(config: ScanConfig, console: Console) -> int:
-    """Run a full scan of config.target_url. Returns the process exit code."""
+def _report_filename(output_format: str, timestamp: datetime) -> str:
+    """Build the report filename: ``<timestamp>-scan-report.<format>``."""
+    return f"{timestamp.strftime('%Y-%m-%d-%H-%M-%S')}-scan-report.{output_format}"
+
+
+def _severity_summary(findings: list[Finding]) -> str:
+    """Build a short per-severity count string, e.g. ``2 critical, 1 high``."""
+    if not findings:
+        return "no findings"
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f.severity] = counts.get(f.severity, 0) + 1
+    order = ["critical", "high", "medium", "low", "info"]
+    parts = [f"{counts[s]} {s}" for s in order if s in counts]
+    return ", ".join(parts)
+
+
+def _write_report(output_dir: Path, filename: str, content: str, console: Console) -> Path:
+    """Write rendered report to *output_dir* and return the file path."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / filename
+    path.write_text(content, encoding="utf-8")
+    console.print(f"\n  [green]✓[/green] Report written: [cyan]{path}[/cyan]")
+    return path
+
+
+async def run_scan(config: ScanConfig, console: Console, output_format: str = "console") -> int:
+    """Run a full scan of config.target_url. Returns the process exit code.
+
+    ``output_format`` selects the result rendering: "console" (default,
+    prints to *console*), or "csv", "json", "html" which write a report
+    file named ``<timestamp>-scan-report.<format>`` into
+    ``config.output_dir``.
+    """
     url = config.target_url
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
     console.print(f"  headless={config.headless}  active={config.active}  timeout={config.timeout_seconds}s")
@@ -43,25 +79,15 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             raw_findings = await walk_and_match(ctrl.page, config.walker, config.secrets)
             findings = SecretScanner().scan(raw_findings)
 
-            if findings:
-                console.print(f"\n[bold yellow]{len(findings)} finding(s)[/bold yellow]")
-                for f in findings:
-                    sev_color = {"critical": "red", "high": "red", "medium": "yellow", "low": "cyan"}.get(
-                        f.severity, "white"
-                    )
-                    console.print(
-                        f"  [{sev_color}]{f.severity.upper():<8}[/{sev_color}] "
-                        f"[{sev_color}]{f.finding_type}[/{sev_color}] "
-                        f"at [cyan]{f.location}[/cyan] "
-                        f"(confidence {f.confidence:.1f})"
-                    )
-                    console.print(f"      {f.detail}")
-                    if f.value_preview:
-                        console.print(f"      value: [dim]{f.value_preview}[/dim]")
+            if output_format == "console":
+                render_report(findings, format="console", console=console, url=url)
             else:
-                console.print("\n  [green]✓[/green] No secrets detected in JS object graph")
+                rendered = render_report(findings, format=output_format, console=console, url=url)
+                if rendered is not None:
+                    filename = _report_filename(output_format, datetime.now())
+                    _write_report(config.output_dir, filename, rendered, console)
 
-            console.print("\n[bold]Scan complete[/bold]")
+            console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(findings)}")
             return 0
     except Exception as e:
         console.print(f"\n[bold red]✗ Scan error:[/bold red] {e}")

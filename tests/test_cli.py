@@ -142,6 +142,15 @@ class TestScanFlagWiring:
         _result, mock_scan = self._scan("--output", str(tmp_path / "reports"))
         assert mock_scan.call_args.args[0].output_dir == tmp_path / "reports"
 
+    def test_output_format_flag(self) -> None:
+        for fmt in ("console", "csv", "json", "html"):
+            _result, mock_scan = self._scan("--output-format", fmt)
+            assert mock_scan.call_args.kwargs["output_format"] == fmt
+
+    def test_output_format_default_is_console(self) -> None:
+        _result, mock_scan = self._scan()
+        assert mock_scan.call_args.kwargs["output_format"] == "console"
+
     def test_config_file_merged(self, tmp_path: Path) -> None:
         p = tmp_path / "c.yaml"
         p.write_text("timeout_seconds: 42\n")
