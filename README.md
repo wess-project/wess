@@ -206,6 +206,41 @@ walker:
 CLI flags override config-file values. Config-file values override built-in
 defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"`).
 
+When a config file provides a nested section (`secrets`, `network`, `walker`),
+it **replaces** the entire default section rather than merging into it —
+include every field of that section in your file.
+
+### Configuration validation
+
+Before `wess scan` starts any scan work, **every** configuration value is
+validated against its constraints (types, ranges, and pattern syntax). All
+violations are collected and printed at once, each with an explanation of
+what is wrong; the scan is aborted with exit code `2` when any exist:
+
+```
+config validation failed with 2 violation(s):
+  ✗ timeout_seconds: Input should be greater than 0
+  ✗ walker.max_depth: Input should be less than or equal to 32
+Fix the values above and re-run. No scan was started.
+```
+
+Constraints enforced per field:
+
+| Field | Constraint |
+|---|---|
+| `target_url` | absolute `http(s)` URL |
+| `timeout_seconds` | integer > 0 |
+| `request_delay_ms` | integer >= 0 |
+| `output_dir` | writable path (created if missing) |
+| `user_agent` | non-empty string |
+| `secrets.key_patterns` / `value_patterns` / `exclusions` | JS-compatible regex (no Python-only syntax) |
+| `secrets.entropy_threshold` | number > 0 and <= 8 |
+| `secrets.entropy_min_length` | integer > 0 |
+| `network.capture_body_preview_bytes` | integer > 0 |
+| `walker.max_depth` | integer > 0 and <= 32 |
+| `walker.max_properties_per_level` | integer > 0 |
+| `--output-format` | one of `console`, `csv`, `json`, `html` |
+
 ## How It Works (v0.1)
 
 1. **Browser launch** — Playwright launches headless Chromium with a fixed

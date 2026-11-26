@@ -160,7 +160,7 @@ class TestScanFlagWiring:
 
     def test_bad_config_file_exits_2(self, tmp_path: Path) -> None:
         p = tmp_path / "bad.yaml"
-        p.write_text("secrets:\n  entropy_threshold: -1\n")
+        p.write_text("secrets:\n  entropy_threshold: -1\n", encoding="utf-8")
         result = runner.invoke(
             app,
             [
@@ -173,7 +173,68 @@ class TestScanFlagWiring:
             ],
         )
         assert result.exit_code == 2
-        assert "config error" in result.output
+        assert "config validation failed" in result.output
+        assert "entropy_threshold" in result.output
+
+    def test_multiple_violations_all_printed_and_scan_not_started(self, tmp_path: Path) -> None:
+        p = tmp_path / "bad.yaml"
+        p.write_text(
+            "timeout_seconds: -1\nwalker:\n  max_depth: 99\nsecrets:\n  entropy_threshold: 12\n",
+            encoding="utf-8",
+        )
+        with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
+            result = runner.invoke(
+                app,
+                [
+                    "scan",
+                    "https://example.com",
+                    "--confirm-authorization",
+                    "ok",
+                    "--config",
+                    str(p),
+                ],
+            )
+        assert result.exit_code == 2
+        assert "3 violation(s)" in result.output
+        assert "timeout_seconds" in result.output
+        assert "max_depth" in result.output
+        assert "entropy_threshold" in result.output
+        assert "No scan was started" in result.output
+        mock_scan.assert_not_awaited()
+
+    def test_max_depth_flag_out_of_range_exits_2(self) -> None:
+        with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
+            result = runner.invoke(
+                app,
+                [
+                    "scan",
+                    "https://example.com",
+                    "--confirm-authorization",
+                    "ok",
+                    "--max-depth",
+                    "33",
+                ],
+            )
+        assert result.exit_code == 2
+        assert "max_depth" in result.output
+        mock_scan.assert_not_awaited()
+
+    def test_unknown_output_format_exits_2(self) -> None:
+        with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
+            result = runner.invoke(
+                app,
+                [
+                    "scan",
+                    "https://example.com",
+                    "--confirm-authorization",
+                    "ok",
+                    "--output-format",
+                    "bogus",
+                ],
+            )
+        assert result.exit_code == 2
+        assert "unknown output format" in result.output
+        mock_scan.assert_not_awaited()
 
 
 class TestSyncCache:

@@ -20,7 +20,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from wess.cli.config import ConfigError, ScanConfig, config_to_yaml, load_config
+from wess.cli.config import ConfigError, ScanConfig, config_to_yaml, load_config, merge_config_data, validate_config
 from wess.core.orchestrator import run_scan
 from wess.core.report import OUTPUT_FORMATS
 from wess.utils.logging import setup_logging
@@ -53,6 +53,29 @@ def _load_or_exit(config_path: Path | None, overrides: dict[str, object]) -> Sca
     except ConfigError as e:
         console.print(f"[bold red]config error:[/bold red] {e}")
         raise typer.Exit(code=2) from None
+
+
+def _validate_or_exit(config_path: Path | None, overrides: dict[str, object], console: Console) -> bool:
+    """Validate all configuration values before a scan runs.
+
+    Merges the same sources the scan would use (shipped defaults, optional
+    --config file, CLI flags) and checks every value against its
+    constraints. Prints every violation found and returns False (caller
+    must exit 2) when any exist.
+    """
+    try:
+        data = merge_config_data(config_path, overrides)
+    except ConfigError as e:
+        console.print(f"[bold red]config error:[/bold red] {e}")
+        return False
+    violations = validate_config(data)
+    if violations:
+        console.print(f"[bold red]config validation failed with {len(violations)} violation(s):[/bold red]")
+        for v in violations:
+            console.print(f"  [red]✗[/red] {v}")
+        console.print("[dim]Fix the values above and re-run. No scan was started.[/dim]")
+        return False
+    return True
 
 
 def _read_authorization(text_or_file: str, console: Console) -> None:
@@ -120,9 +143,21 @@ def scan(
         overrides["timeout_seconds"] = timeout
     if request_delay is not None:
         overrides["request_delay_ms"] = request_delay
-    cfg = _load_or_exit(config, overrides)
     if max_depth is not None:
-        cfg.walker.max_depth = max_depth
+        overrides["walker"] = {"max_depth": max_depth}
+
+    if output_format not in OUTPUT_FORMATS:
+        console.print(
+            f"[bold red]error:[/bold red] unknown output format: {output_format}. "
+            f"Use one of: {', '.join(OUTPUT_FORMATS)}."
+        )
+        raise typer.Exit(code=2)
+
+    # Validate every configuration value before any scan work starts.
+    if not _validate_or_exit(config, overrides, console):
+        raise typer.Exit(code=2)
+
+    cfg = _load_or_exit(config, overrides)
 
     code = asyncio.run(run_scan(cfg, console, output_format=output_format))
     raise typer.Exit(code=code)

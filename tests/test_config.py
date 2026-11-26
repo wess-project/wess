@@ -15,6 +15,7 @@ from wess.cli.config import (
     WalkerConfig,
     config_to_yaml,
     load_config,
+    validate_config,
     validate_js_pattern,
 )
 
@@ -243,6 +244,60 @@ class TestLoadConfig:
         monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", p)
         with pytest.raises(ConfigError, match="bogus_nested"):
             load_config(None, {"target_url": "https://example.com"})
+
+    def test_load_config_lists_all_violations(self, tmp_path: Path) -> None:
+        p = tmp_path / "bad.yaml"
+        p.write_text(
+            "timeout_seconds: -1\nwalker:\n  max_depth: 99\nsecrets:\n  entropy_threshold: 12\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError) as exc:
+            load_config(p, {"target_url": "https://example.com"})
+        msg = str(exc.value)
+        assert "Config validation failed" in msg
+        assert "timeout_seconds" in msg
+        assert "max_depth" in msg
+        assert "entropy_threshold" in msg
+
+
+class TestValidateConfig:
+    def test_valid_config_returns_no_violations(self) -> None:
+        data = load_config(None, {"target_url": "https://example.com"}).model_dump(mode="json")
+        assert validate_config(data) == []
+
+    def test_multiple_violations_all_reported(self) -> None:
+        data = load_config(None, {"target_url": "https://example.com"}).model_dump(mode="json")
+        data["timeout_seconds"] = -1
+        data["walker"]["max_depth"] = 99
+        data["secrets"]["entropy_threshold"] = 12
+        data["secrets"]["key_patterns"] = [r"(?P<name>x)"]
+        violations = validate_config(data)
+        assert len(violations) == 4
+        joined = "\n".join(violations)
+        assert "timeout_seconds" in joined
+        assert "max_depth" in joined
+        assert "entropy_threshold" in joined
+        assert "key_patterns" in joined
+
+    def test_target_url_must_be_http_absolute(self) -> None:
+        data = load_config(None, {"target_url": "https://example.com"}).model_dump(mode="json")
+        data["target_url"] = "ftp://example.com"
+        violations = validate_config(data)
+        assert len(violations) == 1
+        assert "target_url" in violations[0]
+        assert "absolute http(s) URL" in violations[0]
+
+    def test_target_url_without_scheme_rejected(self) -> None:
+        data = load_config(None, {"target_url": "https://example.com"}).model_dump(mode="json")
+        data["target_url"] = "example.com"
+        violations = validate_config(data)
+        assert len(violations) == 1
+        assert "target_url" in violations[0]
+
+    def test_target_url_http_ok(self) -> None:
+        data = load_config(None, {"target_url": "https://example.com"}).model_dump(mode="json")
+        data["target_url"] = "http://127.0.0.1:8000/page"
+        assert validate_config(data) == []
 
 
 class TestConfigToYaml:

@@ -8,6 +8,11 @@ config-load time).
 ``wess/config/default.yaml`` is the single source of truth for all
 default values. It is loaded at startup and validated: a missing file
 or a missing/unknown field (top-level or nested) is a hard error.
+
+``validate_config()`` checks every configuration value against its
+constraints (types, ranges, pattern syntax) and returns all violations
+at once; the ``scan`` command uses it to reject an invalid configuration
+before any scan work starts.
 """
 
 from __future__ import annotations
@@ -15,9 +20,10 @@ from __future__ import annotations
 import re as _re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 # ---------------------------------------------------------------------------
 # JS pattern validation
@@ -113,11 +119,24 @@ class ScanConfig(BaseModel):
 
     target_url: str
     timeout_seconds: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
+
+    @field_validator("target_url")
+    @classmethod
+    def _validate_target_url(cls, url: str) -> str:
+        # Empty is allowed: the shipped default.yaml ships target_url: "" and
+        # load_config() synthesizes a placeholder before validating.
+        if not url:
+            return url
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"must be an absolute http(s) URL, got: {url!r}")
+        return url
+
     request_delay_ms: int = Field(default=1, ge=0)  # sentinel: real value in default.yaml
     headless: bool = False  # sentinel: real value in default.yaml
     active: bool = True  # sentinel: real value in default.yaml
     output_dir: Path = Path("./DO_NOT_USE")  # sentinel: real value in default.yaml
-    user_agent: str = "DO_NOT_USE"  # sentinel: real value in default.yaml
+    user_agent: str = Field(default="DO_NOT_USE", min_length=1)  # sentinel: real value in default.yaml
     secrets: SecretPatterns = SecretPatterns()  # sentinel: real value in default.yaml
     network: NetworkConfig = NetworkConfig()  # sentinel: real value in default.yaml
     walker: WalkerConfig = WalkerConfig()  # sentinel: real value in default.yaml
@@ -186,8 +205,8 @@ def _load_default_config() -> dict[str, Any]:
     return raw
 
 
-def load_config(path: Path | None, overrides: dict[str, Any] | None = None) -> ScanConfig:
-    """Load config from the shipped defaults, an optional YAML file, and CLI overrides.
+def merge_config_data(path: Path | None, overrides: dict[str, Any] | None) -> dict[str, Any]:
+    """Merge shipped defaults, an optional YAML file, and CLI overrides.
 
     Precedence (low to high): ``wess/config/default.yaml`` < file at
     ``path`` (when given) < ``overrides`` (CLI flags). A missing file is a
@@ -210,14 +229,49 @@ def load_config(path: Path | None, overrides: dict[str, Any] | None = None) -> S
         for key, value in overrides.items():
             if value is not None:
                 data[key] = value
+    return data
+
+
+def validate_config(data: dict[str, Any]) -> list[str]:
+    """Validate every configuration value against its constraints.
+
+    Checks the full merged configuration (defaults + file + overrides) and
+    returns a list of human-readable violation messages — one per
+    constraint violation, covering types, ranges, and pattern syntax.
+    An empty list means the configuration is valid.
+    """
+    try:
+        ScanConfig.model_validate(data)
+    except Exception as e:  # pydantic.ValidationError and ValueError from validators
+        if not isinstance(e, ValidationError):
+            return [str(e)]
+        violations: list[str] = []
+        for err in e.errors():
+            field = ".".join(str(part) for part in err["loc"])
+            msg = err["msg"]
+            if err["type"] == "value_error":
+                msg = str(err.get("ctx", {}).get("error", msg))
+            violations.append(f"{field}: {msg}")
+        return violations
+    return []
+
+
+def load_config(path: Path | None, overrides: dict[str, Any] | None = None) -> ScanConfig:
+    """Load config from the shipped defaults, an optional YAML file, and CLI overrides.
+
+    Precedence (low to high): ``wess/config/default.yaml`` < file at
+    ``path`` (when given) < ``overrides`` (CLI flags). A missing file is a
+    hard error only when a path was explicitly given.
+    """
+    data = merge_config_data(path, overrides)
     if not data.get("target_url"):
         # Placeholder for show-config (which has no URL argument); scan always
         # supplies target_url via overrides.
         data["target_url"] = "https://example.com"
-    try:
-        return ScanConfig.model_validate(data)
-    except Exception as e:  # pydantic.ValidationError and ValueError from validators
-        raise ConfigError(f"Config validation failed: {e}") from e
+    violations = validate_config(data)
+    if violations:
+        raise ConfigError("Config validation failed:\n  - " + "\n  - ".join(violations))
+    return ScanConfig.model_validate(data)
 
 
 def config_to_yaml(config: ScanConfig) -> str:
