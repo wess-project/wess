@@ -48,8 +48,10 @@ class TestBrowserIntegration:
     async def test_navigate_completes_when_network_never_idles(self, fixture_server: Any) -> None:
         # SPA-like page: /longpoll holds a connection open forever, so the
         # page never reaches "networkidle". navigate() must still complete
-        # (it settles best-effort) instead of timing out after 30s.
-        cfg = make_cfg(f"{fixture_server.base_url}/longpoll.html")
+        # (it settles best-effort) instead of failing the scan. The short
+        # timeout makes the swallowed networkidle wait fail fast rather
+        # than holding the test for the full 30s default.
+        cfg = make_cfg(f"{fixture_server.base_url}/longpoll.html", timeout_seconds=2)
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)  # must not raise
