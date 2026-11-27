@@ -63,3 +63,30 @@ performance knobs: the walk runs in the page context and its cost scales with
 | `skip_prototypes` | bool | `true` | Skip prototype-chain properties when traversing. `false` would also inspect inherited members — far more properties, mostly noise, and slower. |
 | `follow_iframes` | bool | `true` | Descend into same-origin iframes (cross-origin iframes throw on access and are skipped). `false` limits the walk to the top frame. |
 | `follow_shadow_dom` | bool | `true` | Descend into open `shadowRoot`s. Reading `shadowRoot` is guarded: cross-origin frames throw `SecurityError` and are skipped. `false` skips shadow roots entirely. |
+
+## `cache` (`CacheConfig`) — CVE sync cache (v0.2a)
+
+Controls the local CVE cache used by `wess sync-cache` and (from v0.2b)
+offline CVE lookups during scans.
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded per-user at use time. |
+| `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent and the rate limit rises from 5 to 50 requests/5s (page sleep drops from 0.6s to 0.15s). Obtain a key at https://nvd.nist.gov/developers. |
+| `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD or GitHub Advisory. |
+
+### Cache row provenance
+
+Every `server_cves` row stores which feed(s) reported the CVE:
+
+- `source` — `nvd`, `github-advisory`, or `nvd+github-advisory` (the same
+  `cve_id` upserted from both feeds merges into a single dual-source row;
+  re-syncing the same feed keeps the existing value).
+- `ghsa_id` — the GitHub Security Advisory identifier (e.g.
+  `GHSA-abcd-efgh-ijkl`), captured when the CVE arrives via the GitHub
+  feed and retained by later NVD re-syncs. `NULL` for NVD-only rows.
+
+No URL strings are stored: the NVD detail URL is derived from `cve_id` and
+the GitHub advisory URL from `ghsa_id`, both reconstructed at the
+application layer via `CveRow.nvd_url()` and
+`CveRow.github_advisory_url()`.

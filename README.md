@@ -37,6 +37,10 @@ wess/
 │   │       ├── __init__.py
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       └── secret_matcher.js  # JS: regex + Shannon entropy matching
+│   ├── db/
+│   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
+│   │   ├── models.py       # SQLite CVE cache (schema, lookup, upsert, source/ghsa_id provenance)
+│   │   └── sync.py         # NVD + GitHub Advisory fetchers
 │   └── utils/
 │       ├── __init__.py
 │       └── logging.py      # Rich console + logging setup
@@ -54,8 +58,12 @@ wess/
     ├── node/
     │   └── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     ├── test_config.py      # Config model + validation tests
+    ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
+    ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
+    ├── test_db_models.py   # CveDatabase schema, upsert, lookup, sync state
+    ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -201,13 +209,43 @@ uv run wess show-config --config my-config.yaml
 
 ### `wess sync-cache`
 
-Sync the local CVE cache (placeholder in v0.0; implemented in v0.2).
+Sync the local CVE cache from NVD and/or GitHub Advisory into a SQLite
+database (`~/.wess/cve_cache.db` by default).
 
 ```bash
 uv run wess sync-cache --source nvd
 uv run wess sync-cache --source github-advisory
-uv run wess sync-cache --source all
+uv run wess sync-cache --source all          # default
+uv run wess sync-cache --source nvd --db-path /tmp/my-cache.db
 ```
+
+| Option | Description |
+|---|---|
+| `--source SOURCE` | `nvd`, `github-advisory`, or `all` (default) |
+| `--db-path PATH` | Override the cache DB path (default: `~/.wess/cve_cache.db`) |
+| `-v` / `-vv` | Increase log verbosity |
+
+**Source traceability.** Every cached row records which feed(s) reported
+the CVE in a `source` column: `nvd`, `github-advisory`, or
+`nvd+github-advisory` when the same CVE id is present in both feeds.
+GitHub advisory rows also store their `ghsa_id` (e.g.
+`GHSA-abcd-efgh-ijkl`); the NVD detail URL needs no extra column because it
+is derived from the `cve_id` alone. URLs are reconstructed in the
+application layer from these identifiers — no URL strings are stored in the
+database:
+
+```python
+row.nvd_url()  # https://nvd.nist.gov/vuln/detail/CVE-2024-0001
+row.github_advisory_url()  # https://github.com/advisories/GHSA-abcd-efgh-ijkl (None without ghsa_id)
+```
+
+After a sync, the CLI prints a provenance summary (per-source row counts
+plus a sample row with its reconstructed URLs).
+
+The cache is used by `wess scan` for offline CVE lookups (v0.2b). Until
+then, `sync-cache` populates the DB but scans do not query it yet.
+
+Exit codes: `0` = success, `2` = sync error or unknown source.
 
 ## Configuration
 

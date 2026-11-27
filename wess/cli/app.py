@@ -186,13 +186,112 @@ def sync_cache(
             show_default=False,
         ),
     ] = "all",
+    db_path: Annotated[
+        Path | None,
+        typer.Option("--db-path", help="Path to the CVE cache database."),
+    ] = None,
+    verbose: VerboseOption = 0,
 ) -> None:
-    """Sync the local CVE cache (placeholder; implemented in v0.2)."""
-    console = setup_logging(0)
+    """Sync the local CVE cache from NVD and/or GitHub Advisory."""
+    from rich.table import Table
+
+    from wess.db.models import CveDatabase, CveRow
+    from wess.db.sync import CveSync, SyncSource
+
+    console = setup_logging(verbose)
     if source not in ("nvd", "github-advisory", "all"):
         console.print(f"[bold red]error:[/bold red] unknown source: {source}")
         raise typer.Exit(code=2)
-    console.print(f"[yellow]sync-cache is a placeholder in v0.0 (source={source}); implemented in v0.2.[/yellow]")
+    source_typed: SyncSource = source  # type: ignore[assignment]
+
+    overrides: dict[str, object] = {}
+    if db_path is not None:
+        overrides = {"cache": {"db_path": db_path}}
+    cfg = _load_or_exit(None, overrides)
+
+    db_path_resolved = cfg.cache.db_path.expanduser()
+    try:
+        db = CveDatabase(db_path_resolved)
+    except Exception as e:
+        console.print(f"[bold red]error:[/bold red] cannot open cache DB at {db_path_resolved}: {e}")
+        raise typer.Exit(code=2) from None
+
+    sync = CveSync(db, api_key=cfg.cache.nvd_api_key, timeout=float(cfg.cache.sync_timeout_seconds))
+
+    def progress(src: str, page: int, total: int | None) -> None:
+        if total:
+            console.print(f"[dim]  {src}: page {page} (…{total} results)[/dim]")
+        else:
+            console.print(f"[dim]  {src}: page {page}[/dim]")
+
+    console.print(f"[bold]Syncing CVE cache[/bold] (source={source}, db={db_path_resolved})")
+    try:
+        result = asyncio.run(sync.sync(source_typed, progress=progress))
+    finally:
+        db.close()
+
+    table = Table(title="Sync Result")
+    table.add_column("Source")
+    table.add_column("Fetched", justify="right")
+    table.add_column("Upserted", justify="right")
+    table.add_column("Pages", justify="right")
+    table.add_column("Status")
+    status = "[green]ok[/green]" if result.error is None else f"[red]{result.error}[/red]"
+    table.add_row(
+        result.source,
+        str(result.fetched),
+        str(result.inserted),
+        str(result.pages),
+        status,
+    )
+    console.print(table)
+
+    # Re-open briefly for the total count (db was closed above).
+    try:
+        with CveDatabase(db_path_resolved) as rdb:
+            total = rdb.count_cves()
+            state = rdb.get_sync_state(result.source if result.source != "all" else "nvd")
+    except Exception:
+        total = -1
+        state = None
+    console.print(f"[bold]Total CVEs in cache:[/bold] {total}")
+    if state:
+        console.print(f"[dim]last synced: {state[0]}[/dim]")
+
+    # Provenance: every cached row carries its source feed; URLs are
+    # reconstructed from the stored identifiers (cve_id, ghsa_id).
+    try:
+        with CveDatabase(db_path_resolved) as rdb:
+            by_source: dict[str, int] = {}
+            for row in rdb._conn.execute("SELECT source, COUNT(*) FROM server_cves GROUP BY source"):
+                by_source[row[0]] = row[1]
+            sample = rdb._conn.execute("SELECT * FROM server_cves ORDER BY cve_id LIMIT 1").fetchone()
+            sample_row = (
+                CveRow(
+                    cve_id=sample["cve_id"],
+                    product=sample["product"],
+                    version_min=sample["version_min"] or "",
+                    version_max=sample["version_max"] or "",
+                    cvss_score=sample["cvss_score"],
+                    description=sample["description"] or "",
+                    published_date=sample["published_date"] or "",
+                    source=sample["source"],
+                    ghsa_id=sample["ghsa_id"],
+                )
+                if sample is not None
+                else None
+            )
+    except Exception:
+        by_source = {}
+        sample_row = None
+    if by_source:
+        console.print("[dim]sources:[/dim] " + ", ".join(f"{src}={n}" for src, n in sorted(by_source.items())))
+    if sample_row is not None:
+        console.print(f"[dim]e.g. {sample_row.cve_id} → {sample_row.nvd_url()}")
+        if sample_row.github_advisory_url():
+            console.print(f"[dim]     {sample_row.cve_id} → {sample_row.github_advisory_url()}[/dim]")
+
+    raise typer.Exit(code=0 if result.error is None else 2)
 
 
 def main() -> None:
