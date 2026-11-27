@@ -1,0 +1,65 @@
+# Configuration Reference
+
+Field-by-field reference for the `wess` configuration. Built-in defaults live
+in `wess/config/default.yaml`; override them with a YAML file passed via
+`--config`, and CLI flags override config-file values. See the README for the
+precedence rules and the validation constraints table.
+
+> **Merge semantics:** when a config file provides a nested section
+> (`secrets`, `network`, `walker`), it **replaces** the entire default
+> section rather than merging into it — include every field of that section
+> in your file.
+
+## Top-level (`ScanConfig`)
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `target_url` | str | `""` (required at scan time) | The page to scan. Must be an absolute `http(s)` URL. Usually passed as the `scan <url>` argument rather than in a config file. |
+| `timeout_seconds` | int | `30` | Page load timeout (`page.goto` + the `networkidle` settle wait). Higher values help slow pages; the walk proceeds with partial state if `networkidle` never settles, so this mostly bounds the initial navigation. |
+| `request_delay_ms` | int | `500` | Delay between requests. Reserved for v0.2 network analysis; has no effect in v0.1. |
+| `headless` | bool | `true` | Run Chromium headless. `false` shows the browser window (useful for debugging what the walker sees). |
+| `active` | bool | `false` | Interaction mode (clicking, form filling). Reserved for v0.3; has no effect in v0.1. |
+| `output_dir` | path | `./reports` | Directory for non-console report files. Created if missing; must be writable. |
+| `user_agent` | str | `Wess-Audit-Tool/0.1 (...)` | User-Agent sent by the browser. Must be non-empty. |
+
+## `secrets` (`SecretPatterns`)
+
+All patterns are **JS-compatible regex**, evaluated in-browser via `JS RegExp`
+on every string value the walker visits. Use the `i` flag for
+case-insensitivity, not `(?i)`; avoid Python-only syntax like `(?P<name>)`.
+Invalid patterns are rejected at config-load time (the scan aborts with exit
+code 2) and, as defense in depth, skipped in-browser if they slip through.
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `key_patterns` | list[str] | 1 credential-name pattern | If a property **name** matches, the value is flagged `secret_key` (medium, confidence 0.5) — a credential-bearing key was exposed. Also gates the entropy check below. More patterns → more `secret_key` findings; matching runs per visited key, so keep the list small. |
+| `value_patterns` | list[str] | 6 known-secret formats (AWS, GitHub, private keys, `sk-` tokens) | If a **value** matches, it is flagged `secret_value` (high, confidence 0.9). These are format-anchored regexes; adding a new known format here is the main way to extend detection. Matching runs per visited value — each pattern is a full regex scan, so very long patterns or very large lists measurably slow the walk on big object graphs. |
+| `entropy_threshold` | float | `4.0` | Shannon entropy cutoff (0–8). A string ≥ `entropy_min_length` chars with entropy ≥ this **and** a key matching `key_patterns` is flagged `secret_value` (high, confidence 0.7). Lower → more findings, more false positives; higher → fewer, more precise. |
+| `entropy_min_length` | int | `16` | Minimum string length for the entropy check to apply. Shorter strings are never entropy-flagged regardless of their entropy. |
+| `exclusions` | list[str] | `[]` | If a key **or** value matches any exclusion pattern, no finding is produced. Checked before the other matchers, so exclusions win. Use for known-safe values (e.g. `"placeholder"`, demo keys). |
+
+## `network` (`NetworkConfig`) — reserved, effective in v0.2
+
+Network analysis is not implemented in v0.1. These fields are validated and
+accepted now so config files for v0.2 don't need reworking, but **none of
+them has any effect yet**.
+
+| Field | Type | Default | Planned impact (v0.2) |
+|---|---|---|---|
+| `fingerprint_headers` | list[str] | `Server`, `X-Powered-By`, `X-AspNet-Version` | Response headers inspected for fingerprinting/information-leak findings (`vuln_header`). |
+| `suspicious_paths` | list[str] | 9 sensitive-path patterns (`.env`, `.git`, `/admin`, …) | Request paths matched for sensitive-endpoint findings (`vuln_path`). JS-compatible regex. |
+| `capture_body_preview_bytes` | int | `4096` | Max bytes of a response body captured as a preview for findings. Larger → more complete previews, more memory per captured response. |
+
+## `walker` (`WalkerConfig`)
+
+Controls the in-browser JS object graph traversal. These are the main
+performance knobs: the walk runs in the page context and its cost scales with
+`max_depth × max_properties_per_level` and the breadth of what it follows.
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `max_depth` | int | `8` | Max levels deep to traverse from `window` (1–32). Deeper reaches more nested objects but grows the visited set roughly multiplicatively; on large pages this is the biggest cost driver. |
+| `max_properties_per_level` | int | `500` | Cap on properties inspected per object (per level). Objects with more properties are truncated to the first N. Lower → faster, but properties past the cap are never seen (keys are visited in `Object.keys` order, which is insertion order for string keys). |
+| `skip_prototypes` | bool | `true` | Skip prototype-chain properties when traversing. `false` would also inspect inherited members — far more properties, mostly noise, and slower. |
+| `follow_iframes` | bool | `true` | Descend into same-origin iframes (cross-origin iframes throw on access and are skipped). `false` limits the walk to the top frame. |
+| `follow_shadow_dom` | bool | `true` | Descend into open `shadowRoot`s. Reading `shadowRoot` is guarded: cross-origin frames throw `SecurityError` and are skipped. `false` skips shadow roots entirely. |

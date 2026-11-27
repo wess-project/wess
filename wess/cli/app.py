@@ -40,7 +40,7 @@ VerboseOption = Annotated[
         "--verbose",
         "-v",
         count=True,
-        help="Increase log verbosity (-v: INFO, -vv: DEBUG).",
+        help="Increase log verbosity (default: WARNING, -v: INFO, -vv: DEBUG).",
     ),
 ]
 

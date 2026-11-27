@@ -16,6 +16,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from wess.utils.logging import get_logger
+
+log = get_logger("secret")
+
 _RISK_MAPPING_PATH = Path(__file__).parent.parent.parent / "config" / "risk_mapping.json"
 
 _FALLBACK_RISK = "A security finding was detected; review the detail and location for context."
@@ -26,7 +30,8 @@ def _load_risk_mapping() -> dict[str, str]:
     """Load the finding-type -> risk description mapping (cached)."""
     try:
         data = json.loads(_RISK_MAPPING_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError) as e:
+        log.warning("risk mapping unavailable (%s); using fallback risk descriptions: %s", type(e).__name__, e)
         return {}
     return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
@@ -83,7 +88,8 @@ class SecretScanner:
                         risk=risk_for(finding_type),
                     )
                 )
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError) as e:
+                log.debug("skipping malformed finding entry %r: %s", raw, e)
                 continue
         findings.sort(key=lambda f: f.confidence, reverse=True)
         return findings

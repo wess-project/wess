@@ -15,6 +15,9 @@ wess/
 ├── PLAN.md                 # Full implementation plan (v0.0 → v0.5)
 ├── README.md
 │
+├── docs/
+│   └── config.md           # Per-field configuration reference
+│
 ├── wess/                   # Python package
 │   ├── __init__.py         # __version__
 │   ├── cli/
@@ -234,6 +237,9 @@ walker:
 
 CLI flags override config-file values. Config-file values override built-in
 defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"`).
+
+For a per-field reference — what each `secrets`, `network`, and `walker` field
+does and how it affects performance — see [`docs/config.md`](docs/config.md).
 
 When a config file provides a nested section (`secrets`, `network`, `walker`),
 it **replaces** the entire default section rather than merging into it —
