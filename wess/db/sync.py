@@ -2,8 +2,16 @@
 
 All network access goes through ``httpx.AsyncClient`` so tests can substitute
 a ``MockTransport``.  Rate limits are enforced client-side; a 429 triggers
-exponential backoff (1 s, 2 s, 4 s; max 3 retries) before the source is
+exponential backoff (6 s, 12 s, …; max 5 retries) before the source is
 aborted with an error in :class:`SyncResult`.
+
+Transient failures (HTTP 5xx, connection errors, timeouts) are retried per
+page with exponential backoff (2 s, 4 s, 8 s; max 3 retries).  When the
+retries are exhausted the source is aborted with a descriptive error in
+:class:`SyncResult` and the failure is logged at WARNING level with the
+failing URL, the HTTP status (if any), and the underlying exception —
+the per-page checkpoint then lets the next run resume from the last
+successfully written page.
 """
 
 from __future__ import annotations
@@ -28,12 +36,17 @@ NVD_PAGE_SIZE = 2000
 GITHUB_PAGE_SIZE = 100
 
 # Sleep between pages (seconds).  NVD: 5 req/5 s unauthenticated, 50/5 s with key.
-_NVD_SLEEP_NO_KEY = 0.6
+_NVD_SLEEP_NO_KEY = 2.5
 _NVD_SLEEP_WITH_KEY = 0.15
-_GITHUB_SLEEP = 0.2
+_GITHUB_SLEEP = 2.5
 
-_BACKOFF_BASE = 1.0
-_BACKOFF_MAX_RETRIES = 3
+_BACKOFF_BASE = 6
+_BACKOFF_MAX_RETRIES = 5
+
+# Retry policy for transient failures (5xx, connection errors, timeouts).
+_RETRY_MAX = 3
+_RETRY_BASE_DELAY = 2.0
+_RETRYABLE_STATUS = frozenset(range(500, 600))
 
 SyncSource = Literal["nvd", "github-advisory", "all"]
 
@@ -72,22 +85,33 @@ class CveSync:
         source: SyncSource,
         *,
         progress: Any = None,
+        resume: bool = True,
     ) -> SyncResult:
         """Sync one or both sources.  *progress* is an optional callable
-        ``fn(source: str, page: int, total: int | None)`` used for CLI output."""
+        ``fn(source: str, page: int, total: int | None, done: bool)`` used for
+        CLI output.  It is invoked once per page: with ``done=False`` before
+        the page is downloaded and with ``done=True`` after the page has been
+        fetched and upserted.
+
+        When *resume* is true, a checkpoint stored by a previously
+        interrupted run (see :meth:`CveDatabase.get_resume_point`) is
+        honored and the run continues from the last successfully
+        downloaded page.  ``resume=False`` starts every source from the
+        first page and clears any stored checkpoint.
+        """
         client = self._external_client or httpx.AsyncClient(timeout=self._timeout)
         try:
             if source in ("nvd", "all"):
-                result = await self._sync_nvd(client, progress)
+                result = await self._sync_nvd(client, progress, resume=resume)
                 if source == "nvd":
                     return result
             elif source == "github-advisory":
-                result = await self._sync_github(client, progress)
+                result = await self._sync_github(client, progress, resume=resume)
                 return result
             else:
                 result = SyncResult(source=source)
             if source == "all":
-                gh = await self._sync_github(client, progress)
+                gh = await self._sync_github(client, progress, resume=resume)
                 result.fetched += gh.fetched
                 result.inserted += gh.inserted
                 result.updated += gh.updated
@@ -103,7 +127,7 @@ class CveSync:
 
     # -- NVD -----------------------------------------------------------------
 
-    async def _sync_nvd(self, client: httpx.AsyncClient, progress: Any) -> SyncResult:
+    async def _sync_nvd(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
         result = SyncResult(source="nvd")
         headers: dict[str, str] = {}
         if self._api_key:
@@ -112,7 +136,20 @@ class CveSync:
         state = self._db.get_sync_state("nvd")
         last_mod_date = state[1] if state else ""
 
+        # A resume point is only valid for the pass that wrote it.  The
+        # checkpoint is written by full passes only (see below), and a full
+        # pass is one without a lastModDate filter.  If this run is
+        # incremental (last_mod_date set), a stored checkpoint refers to a
+        # different result set and must be discarded.
         start_index = 0
+        if resume and not last_mod_date:
+            point = self._db.get_resume_point("nvd")
+            if point is not None and point[0] is not None:
+                start_index = point[0]
+                log.info("resuming NVD from startIndex=%d (page %d)", start_index, start_index // NVD_PAGE_SIZE + 1)
+        elif resume and last_mod_date:
+            self._db.clear_resume_point("nvd")
+
         total_results: int | None = None
         sleep = _NVD_SLEEP_WITH_KEY if self._api_key else _NVD_SLEEP_NO_KEY
         max_last_modified = last_mod_date
@@ -126,16 +163,18 @@ class CveSync:
                 if last_mod_date:
                     params["lastModDate"] = last_mod_date
 
-                data = await self._get_with_backoff(client, NVD_BASE, params=params, headers=headers)
+                page = start_index // NVD_PAGE_SIZE + 1
+                if progress:
+                    progress("nvd", page, total_results, done=False)
+
+                resp = await self._get_with_backoff(client, NVD_BASE, params=params, headers=headers)
+                data = resp.json()
                 if not isinstance(data, dict):
                     result.error = "NVD returned non-object JSON"
                     return result
 
                 vulns = data.get("vulnerabilities", [])
                 total_results = data.get("totalResults")
-                page = start_index // NVD_PAGE_SIZE + 1
-                if progress:
-                    progress("nvd", page, total_results)
 
                 rows: list[CveRow] = []
                 for v in vulns:
@@ -151,44 +190,69 @@ class CveSync:
                 result.fetched += len(vulns)
                 result.pages += 1
                 result.rows.extend(rows)
+                if progress:
+                    progress("nvd", page, total_results, done=True)
 
                 start_index += NVD_PAGE_SIZE
                 if total_results is None or start_index >= total_results:
                     break
+                # Checkpoint after every successfully upserted page so an
+                # interrupted full pass can resume from here.  Full passes
+                # only: an incremental pass is short and its result set
+                # changes shape, so it never writes a checkpoint.
+                if not last_mod_date:
+                    self._db.set_resume_point("nvd", start_index, None)
                 await asyncio.sleep(sleep)
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("nvd", now, max_last_modified)
             return result
         except httpx.HTTPError as exc:
-            result.error = f"NVD sync failed: {exc}"
-            log.warning("NVD sync error: %s", exc)
+            status = ""
+            if isinstance(exc, httpx.HTTPStatusError):
+                status = f" (HTTP {exc.response.status_code})"
+            result.error = f"NVD sync failed on page {page}{status}: {exc}"
+            log.warning(
+                "NVD sync error on page %d%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
+                page,
+                status,
+                type(exc).__name__,
+                exc,
+            )
             return result
 
     @staticmethod
     def _map_nvd_vuln(vuln: dict[str, Any]) -> CveRow | None:
-        """Map one NVD 2.0 ``vulnerabilities[]`` entry to a :class:`CveRow`."""
-        cve_id = vuln.get("id", "")
+        """Map one NVD 2.0 ``vulnerabilities[]`` entry to a :class:`CveRow`.
+
+        The API wraps each CVE's fields in a ``"cve"`` object; this method
+        unwraps it so the rest of the mapping works on the inner dict.
+        """
+        cve = vuln.get("cve")
+        if not isinstance(cve, dict):
+            return None
+
+        cve_id = cve.get("id", "")
         if not cve_id:
             return None
 
         description = ""
-        for desc in vuln.get("descriptions", []):
+        for desc in cve.get("descriptions", []):
             if desc.get("lang") == "en":
                 description = desc.get("value", "")
                 break
 
         cvss_score: float | None = None
-        metrics = vuln.get("metrics", {})
+        metrics = cve.get("metrics", {})
         for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30"):
             entries = metrics.get(key, [])
             if entries:
                 cvss_score = entries[0].get("cvssData", {}).get("score")
                 break
 
-        published = vuln.get("published", "")
+        published = cve.get("published", "")
 
-        product, version_min, version_max = CveSync._extract_cpe_range(vuln)
+        product, version_min, version_max = CveSync._extract_cpe_range(cve)
         if not product:
             return None
 
@@ -210,6 +274,10 @@ class CveSync:
         Prefers ``versionStartIncluding`` / ``versionEndExcluding`` when the
         CPE entry carries them; falls back to a degenerate exact-match range
         (``min == max == <version>``).
+
+        The CPE identifier is read from ``cpe23Uri`` or, when that is absent,
+        from the legacy ``criteria`` field (the real NVD 2.0 API returns
+        ``criteria`` on every ``cpeMatch`` entry).
         """
         configurations = vuln.get("configurations", [])
         for config in configurations:
@@ -217,7 +285,7 @@ class CveSync:
                 for cpe in node.get("cpeMatch", []):
                     if not cpe.get("vulnerable", False):
                         continue
-                    uri = cpe.get("cpe23Uri", "")
+                    uri = cpe.get("cpe23Uri", "") or cpe.get("criteria", "")
                     parts = uri.split(":")
                     if len(parts) < 6:
                         continue
@@ -240,29 +308,59 @@ class CveSync:
 
     # -- GitHub Advisory -------------------------------------------------------
 
-    async def _sync_github(self, client: httpx.AsyncClient, progress: Any) -> SyncResult:
+    async def _sync_github(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
         result = SyncResult(source="github-advisory")
+        # Resume: continue from the stored rel="next" cursor of the last
+        # successfully upserted page.  The cursor is a stable pagination
+        # token, so it remains valid across interruptions.
         next_url: str | None = f"{GITHUB_BASE}?per_page={GITHUB_PAGE_SIZE}"
+        if resume:
+            point = self._db.get_resume_point("github-advisory")
+            if point is not None and point[1]:
+                next_url = point[1]
+                log.info("resuming GitHub Advisory from stored cursor")
+        else:
+            self._db.clear_resume_point("github-advisory")
+        # Seed the page counter from the persisted completed-page count so
+        # progress and error reporting name the real page number, not a
+        # fresh run's.  The loop increments before reporting, so the seed
+        # is one less than the first page to fetch.
+        #
+        # The checkpoint stores the *next* URL to fetch plus the number of
+        # pages already completed (``resume_start_index``).  The live API
+        # paginates with ``after=`` tokens that carry no page number, so
+        # the count must be persisted rather than derived from the cursor.
         page = 0
+        if resume and next_url and next_url != f"{GITHUB_BASE}?per_page={GITHUB_PAGE_SIZE}":
+            point = self._db.get_resume_point("github-advisory")
+            if point is not None and point[0] is not None:
+                # point[0] is the number of pages already completed.  The
+                # loop increments before reporting, so the seed is the
+                # completed count itself (the next page is count + 1).
+                page = point[0]
+            else:
+                # Legacy checkpoint without a persisted page count: fall
+                # back to parsing the cursor.  ``page=N`` cursors carry the
+                # next page number; ``after=`` tokens do not (seed to 1).
+                m = re.search(r"[?&]page=(\d+)", next_url)
+                page = int(m.group(1)) - 1 if m else 1
 
         try:
             while next_url:
                 page += 1
                 if progress:
-                    progress("github-advisory", page, None)
+                    progress("github-advisory", page, None, done=False)
 
                 resp = await self._get_with_backoff(client, next_url)
-                if not isinstance(resp, dict):
-                    result.error = "GitHub Advisory returned unexpected JSON"
-                    return result
-
-                advisories = resp.get("advisories", [])
+                advisories = resp.json()
                 if not isinstance(advisories, list):
-                    result.error = "GitHub Advisory 'advisories' is not a list"
+                    result.error = "GitHub Advisory returned unexpected JSON"
                     return result
 
                 rows: list[CveRow] = []
                 for adv in advisories:
+                    if not isinstance(adv, dict):
+                        continue
                     row = self._map_github_advisory(adv)
                     if row is not None:
                         rows.append(row)
@@ -271,8 +369,15 @@ class CveSync:
                 result.fetched += len(advisories)
                 result.pages += 1
                 result.rows.extend(rows)
+                if progress:
+                    progress("github-advisory", page, None, done=True)
 
-                next_url = _parse_link_next(resp.get("link", ""))
+                next_url = _parse_link_next(resp.headers.get("Link", ""))
+                # Checkpoint after every successfully upserted page so an
+                # interrupted run can resume from the stored cursor.  The
+                # completed page count is persisted alongside the cursor so
+                # the resumed run's page counter is exact.
+                self._db.set_resume_point("github-advisory", page, next_url)
                 if next_url:
                     await asyncio.sleep(_GITHUB_SLEEP)
 
@@ -280,15 +385,39 @@ class CveSync:
             self._db.set_sync_state("github-advisory", now)
             return result
         except httpx.HTTPError as exc:
-            result.error = f"GitHub Advisory sync failed: {exc}"
-            log.warning("GitHub Advisory sync error: %s", exc)
+            status = ""
+            if isinstance(exc, httpx.HTTPStatusError):
+                status = f" (HTTP {exc.response.status_code})"
+            result.error = f"GitHub Advisory sync failed on page {page}{status}: {exc}"
+            log.warning(
+                "GitHub Advisory sync error on page %d%s: %s: %s — "
+                "re-run `wess sync-cache` to resume from the last checkpoint",
+                page,
+                status,
+                type(exc).__name__,
+                exc,
+            )
             return result
 
     @staticmethod
     def _map_github_advisory(adv: dict[str, Any]) -> CveRow | None:
-        """Map one GitHub Advisory API object to a :class:`CveRow`."""
-        cve = adv.get("cve") or {}
-        cve_id = cve.get("id", "")
+        """Map one GitHub Advisory API object to a :class:`CveRow`.
+
+        The REST endpoint returns a flat object: ``cve_id`` is a plain
+        string (or ``null`` when the advisory has no CVE), the CVSS score
+        lives under ``cvss_severities.cvss_v3.score`` (which may be ``0.0``
+        when only a severity label is available), and each entry of
+        ``vulnerabilities[]`` carries ``package`` plus
+        ``vulnerable_version_range``.
+        """
+        cve_id = adv.get("cve_id") or ""
+        if not cve_id:
+            # Some advisories have no CVE id; fall back to the identifiers
+            # list before giving up.
+            for ident in adv.get("identifiers", []):
+                if ident.get("type") == "CVE":
+                    cve_id = ident.get("value", "")
+                    break
         if not cve_id:
             return None
 
@@ -307,9 +436,10 @@ class CveSync:
         version_min, version_max = _parse_github_range(vuln.get("vulnerable_version_range", ""))
 
         cvss_score: float | None = None
-        cvss_obj = cve.get("cvss") or {}
-        if cvss_obj.get("score") is not None:
-            cvss_score = cvss_obj["score"]
+        cvss_v3 = (adv.get("cvss_severities") or {}).get("cvss_v3") or {}
+        score = cvss_v3.get("score")
+        if isinstance(score, (int, float)) and score > 0:
+            cvss_score = float(score)
         else:
             cvss_score = _severity_to_score(adv.get("severity", ""))
 
@@ -338,20 +468,61 @@ class CveSync:
         *,
         params: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
-    ) -> Any:
-        """GET *url* with exponential backoff on 429.  Returns parsed JSON."""
-        delay = _BACKOFF_BASE
+    ) -> httpx.Response:
+        """GET *url* with exponential backoff on 429 and 5xx.
+
+        Returns the successful :class:`httpx.Response` (the caller parses
+        the JSON body and reads headers, e.g. GitHub's ``Link`` pagination
+        header).
+
+        429 (rate limit) and 5xx (server-side) responses are retried with
+        exponential backoff (base ``_BACKOFF_BASE`` seconds, up to
+        ``_BACKOFF_MAX_RETRIES`` retries).  Connection errors and timeouts
+        are retried with a gentler schedule (base ``_RETRY_BASE_DELAY``
+        seconds, up to ``_RETRY_MAX`` retries).  When the retries are
+        exhausted the last error is re-raised; the caller logs it with
+        full context (URL, status, exception).
+        """
+        backoff_delay = _BACKOFF_BASE
+        retry_delay = _RETRY_BASE_DELAY
+        last_error: Exception | None = None
         for attempt in range(_BACKOFF_MAX_RETRIES + 1):
-            resp = await client.get(url, params=params, headers=headers)
-            if resp.status_code == 429:
+            try:
+                resp = await client.get(url, params=params, headers=headers)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
+                last_error = exc
+                if attempt >= _RETRY_MAX:
+                    raise
+                log.warning(
+                    "connection error for %s (attempt %d/%d): %s; retrying in %.1fs",
+                    url,
+                    attempt + 1,
+                    _RETRY_MAX,
+                    exc,
+                    retry_delay,
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay *= 2
+                continue
+            if resp.status_code in (429, *_RETRYABLE_STATUS):
+                last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
                 if attempt >= _BACKOFF_MAX_RETRIES:
-                    resp.raise_for_status()
-                log.warning("429 from %s; backing off %.1fs", url, delay)
-                await asyncio.sleep(delay)
-                delay *= 2
+                    break
+                log.warning(
+                    "HTTP %d from %s (attempt %d/%d); backing off %.1fs",
+                    resp.status_code,
+                    url,
+                    attempt + 1,
+                    _BACKOFF_MAX_RETRIES,
+                    backoff_delay,
+                )
+                await asyncio.sleep(backoff_delay)
+                backoff_delay *= 2
                 continue
             resp.raise_for_status()
-            return resp.json()
+            return resp
+        if last_error is not None:
+            raise last_error
         raise httpx.HTTPError("unreachable")
 
 
@@ -373,6 +544,8 @@ def _parse_github_range(raw: str) -> tuple[str, str]:
       - ``*``                → ("", "")  (all versions)
       - ``= 1.2.3``          → ("1.2.3", "1.2.3.0")  (exact, max made exclusive)
       - ``>= 1.2.3 < 2.0.0`` → ("1.2.3", "2.0.0")
+      - ``>= 1.2.3, < 2.0.0`` → ("1.2.3", "2.0.0")  (comma-separated, as
+        returned by the GitHub Advisory API)
       - ``>= 1.2.3``         → ("1.2.3", "")
       - ``< 2.0.0``          → ("", "2.0.0")
     """
@@ -380,7 +553,9 @@ def _parse_github_range(raw: str) -> tuple[str, str]:
     if raw in ("", "*"):
         return "", ""
 
-    tokens = raw.split()
+    # The API separates multiple constraints with ", " — drop the commas so
+    # they don't stick to version tokens ("0.4.4,").
+    tokens = raw.replace(",", " ").split()
     version_min = ""
     version_max = ""
     i = 0

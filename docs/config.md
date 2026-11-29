@@ -90,3 +90,21 @@ No URL strings are stored: the NVD detail URL is derived from `cve_id` and
 the GitHub advisory URL from `ghsa_id`, both reconstructed at the
 application layer via `CveRow.nvd_url()` and
 `CveRow.github_advisory_url()`.
+
+### Resume checkpoint
+
+The `sync_state` table carries two extra columns that let an interrupted
+`sync-cache` run resume where it left off:
+
+- `resume_start_index` (INTEGER) — for NVD, the `startIndex` of the next
+  page to fetch (written after each page on a full pass). For GitHub
+  Advisory, the number of pages already completed (written after each
+  GitHub page), so a resumed run can seed its page counter exactly.
+- `resume_next_url` (TEXT) — the GitHub Advisory `rel="next"` cursor of the
+  next page to fetch. Written after each GitHub page.
+
+Both are `NULL` when there is nothing to resume. A completed run clears
+them (and stamps `last_synced`); an incremental NVD run (one that used
+`lastModDate`) discards a stale full-pass checkpoint because the result set
+shape differs. Re-running `sync-cache` against the same `db_path` resumes
+automatically; `--fresh` clears the checkpoint and starts from page 1.

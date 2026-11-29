@@ -183,20 +183,33 @@ def sync_cache(
         typer.Option(
             "--source",
             help="CVE data source: nvd, github-advisory, or all.",
-            show_default=False,
+            show_default=True,
         ),
     ] = "all",
     db_path: Annotated[
         Path | None,
-        typer.Option("--db-path", help="Path to the CVE cache database."),
+        typer.Option("--db-path", help="Custom path to the CVE cache database."),
     ] = None,
+    fresh: Annotated[
+        bool,
+        typer.Option(
+            "--fresh",
+            help="Ignore any stored checkpoint and start from page 1 (full re-sync).",
+            show_default=True,
+        ),
+    ] = False,
     verbose: VerboseOption = 0,
 ) -> None:
-    """Sync the local CVE cache from NVD and/or GitHub Advisory."""
+    """Sync the local CVE cache from NVD and/or GitHub Advisory.
+
+    By default, a previously interrupted run is resumed from its stored
+    checkpoint (last successfully downloaded page).  Use --fresh to force
+    a full re-sync from page 1.
+    """
     from rich.table import Table
 
     from wess.db.models import CveDatabase, CveRow
-    from wess.db.sync import CveSync, SyncSource
+    from wess.db.sync import NVD_PAGE_SIZE, CveSync, SyncSource
 
     console = setup_logging(verbose)
     if source not in ("nvd", "github-advisory", "all"):
@@ -218,15 +231,31 @@ def sync_cache(
 
     sync = CveSync(db, api_key=cfg.cache.nvd_api_key, timeout=float(cfg.cache.sync_timeout_seconds))
 
-    def progress(src: str, page: int, total: int | None) -> None:
-        if total:
-            console.print(f"[dim]  {src}: page {page} (…{total} results)[/dim]")
+    def progress(src: str, page: int, total: int | None, done: bool) -> None:
+        count = f" (…{total} results)" if total else ""
+        if done:
+            console.print(f"[green]  ✓ {src}: page {page} downloaded{count}[/green]")
         else:
-            console.print(f"[dim]  {src}: page {page}[/dim]")
+            console.print(f"[dim]  {src}: downloading page {page}{count} …[/dim]")
 
+    resume = not fresh
     console.print(f"[bold]Syncing CVE cache[/bold] (source={source}, db={db_path_resolved})")
+    if resume:
+        for src in ("nvd", "github-advisory"):
+            if source in (src, "all"):
+                point = db.get_resume_point(src)
+                if point is not None:
+                    if src == "nvd" and point[0] is not None:
+                        console.print(
+                            f"[yellow]resuming {src} from startIndex={point[0]} "
+                            f"(page {point[0] // NVD_PAGE_SIZE + 1})[/yellow]"
+                        )
+                    elif point[1]:
+                        console.print(f"[yellow]resuming {src} from stored cursor[/yellow]")
+    else:
+        console.print("[dim]  --fresh: starting from page 1, ignoring any stored checkpoint[/dim]")
     try:
-        result = asyncio.run(sync.sync(source_typed, progress=progress))
+        result = asyncio.run(sync.sync(source_typed, progress=progress, resume=resume))
     finally:
         db.close()
 

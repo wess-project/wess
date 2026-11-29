@@ -52,3 +52,8 @@ walker:
   skip_prototypes: true
   follow_iframes: true
   follow_shadow_dom: true
+
+cache:
+  db_path: ~/.wess/cve_cache.db
+  nvd_api_key: ""
+  sync_timeout_seconds: 60

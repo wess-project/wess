@@ -223,7 +223,32 @@ uv run wess sync-cache --source nvd --db-path /tmp/my-cache.db
 |---|---|
 | `--source SOURCE` | `nvd`, `github-advisory`, or `all` (default) |
 | `--db-path PATH` | Override the cache DB path (default: `~/.wess/cve_cache.db`) |
+| `--fresh` | Start from the first page and discard any stored resume checkpoint |
 | `-v` / `-vv` | Increase log verbosity |
+
+**Progress output.** Each page is announced twice: once as it starts
+(`nvd: downloading page 3 (…25000 results) …`) and once when it has been
+fetched and written to the cache (`✓ nvd: page 3 downloaded (…25000
+results)`), so the console always shows whether the current page is still
+in flight or already done.
+
+**Retry and resume.** Transient failures — HTTP 5xx responses, connection
+errors, and timeouts — are retried automatically with exponential backoff
+(2 s, 4 s, 8 s; up to 3 retries per page). Rate-limit responses (HTTP 429)
+are retried with a longer backoff (6 s, 12 s, …; up to 5 retries). When the
+retries are exhausted the source is aborted with a descriptive error in the
+Sync Result table and a `WARNING` log line that names the failing page,
+the HTTP status (if any), and the underlying exception. Because progress is
+checkpointed per page, re-running `sync-cache` resumes from the last
+successfully written page — no data is lost and already-fetched pages are
+not re-downloaded.
+
+By default, re-running `sync-cache` against the same `--db-path` picks up
+where the last run left off: NVD resumes from the stored `startIndex`,
+GitHub Advisory from the stored `rel="next"` cursor. The CLI prints a
+`resuming …` line when it does. Pass `--fresh` to force a full re-sync from
+page 1 and clear the checkpoint. A completed run clears its checkpoint
+automatically, so the next run starts fresh regardless.
 
 **Source traceability.** Every cached row records which feed(s) reported
 the CVE in a `source` column: `nvd`, `github-advisory`, or

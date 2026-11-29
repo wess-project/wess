@@ -238,20 +238,16 @@ class TestScanFlagWiring:
 
 
 class TestSyncCache:
-    def test_placeholder_runs(self) -> None:
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd"])
-        assert result.exit_code == 0
-        assert "placeholder" in result.output
-
-    def test_unknown_source_exits_2(self) -> None:
+    def test_invalid_source_exits_2(self) -> None:
         result = runner.invoke(app, ["sync-cache", "--source", "bogus"])
         assert result.exit_code == 2
         assert "unknown source" in result.output
 
-    def test_default_source_is_all(self) -> None:
-        result = runner.invoke(app, ["sync-cache"])
+    def test_help_shows_source_option(self) -> None:
+        result = runner.invoke(app, ["sync-cache", "--help"])
         assert result.exit_code == 0
-        assert "source=all" in result.output
+        assert "--source" in result.output
+        assert "--db-path" in result.output
 
 
 class TestHelp:

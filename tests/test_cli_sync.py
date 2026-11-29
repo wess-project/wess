@@ -19,8 +19,53 @@ def _nvd_page(vulns: list[dict[str, Any]], total: int) -> dict[str, Any]:
     return {"totalResults": total, "vulnerabilities": vulns}
 
 
-def _nvd_vuln(cve_id: str, vendor: str, product: str, version: str) -> dict[str, Any]:
+# Mutable holder so a single ``__init__`` patch can serve whichever handler the
+# current test run installed.  Reading the handler at request time (not at
+# ``__init__`` time) keeps re-mocking between runs within one test correct.
+_MOCK_HANDLER: dict[str, Any] = {"handler": None}
+
+
+def _mock_http(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:
+    """Route every ``httpx.AsyncClient`` through a ``MockTransport``.
+
+    The patch is installed once (idempotent) and reads ``handler`` from
+    ``_MOCK_HANDLER`` at request time, so calling this again with a new
+    handler takes effect for the next run without re-patching.
+    """
+    _MOCK_HANDLER["handler"] = handler
+    if getattr(httpx.AsyncClient.__init__, "_wess_mock", False):
+        return
+
+    original_init = httpx.AsyncClient.__init__
+
+    def patched_init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+        kwargs["transport"] = httpx.MockTransport(lambda req: _MOCK_HANDLER["handler"](req))
+        original_init(self, *args, **kwargs)
+
+    patched_init._wess_mock = True  # type: ignore[attr-defined]
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+
+
+def _github_advisory(cve_id: str, name: str, ecosystem: str = "pip") -> dict[str, Any]:
+    # Real REST shape: flat cve_id, score under cvss_severities.cvss_v3.
     return {
+        "cve_id": cve_id,
+        "ghsa_id": f"GHSA-{cve_id[-4:]}",
+        "severity": "high",
+        "summary": f"Advisory for {name}",
+        "published_at": "2024-01-01T00:00:00",
+        "cvss_severities": {"cvss_v3": {"vector_string": None, "score": 7.5}},
+        "vulnerabilities": [
+            {
+                "package": {"ecosystem": ecosystem, "name": name},
+                "vulnerable_version_range": ">= 1.0.0",
+            }
+        ],
+    }
+
+
+def _nvd_vuln(cve_id: str, vendor: str, product: str, version: str) -> dict[str, Any]:
+    cve: dict[str, Any] = {
         "id": cve_id,
         "published": "2024-01-01T00:00:00",
         "lastModified": "2024-06-01T00:00:00",
@@ -33,7 +78,7 @@ def _nvd_vuln(cve_id: str, vendor: str, product: str, version: str) -> dict[str,
                         "cpeMatch": [
                             {
                                 "vulnerable": True,
-                                "cpe23Uri": f"cpe:2.3:a:{vendor}:{product}:{version}:-:*:*:*:*:*:*",
+                                "criteria": f"cpe:2.3:a:{vendor}:{product}:{version}:-:*:*:*:*:*:*",
                             }
                         ]
                     }
@@ -41,6 +86,7 @@ def _nvd_vuln(cve_id: str, vendor: str, product: str, version: str) -> dict[str,
             }
         ],
     }
+    return {"cve": cve}
 
 
 class TestSyncCacheCLI:
@@ -75,6 +121,9 @@ class TestSyncCacheCLI:
         assert "Sync Result" in result.output
         assert "Total CVEs in cache: 1" in result.output
         assert "sources: nvd=1" in result.output
+        # Progress lines distinguish the in-flight page from the downloaded one.
+        assert "nvd: downloading page 1 …" in result.output
+        assert "✓ nvd: page 1 downloaded (…1 results)" in result.output
 
         with CveDatabase(db_file) as db:
             rows = db.lookup_cves("apache http-server", "2.4.49")
@@ -83,6 +132,9 @@ class TestSyncCacheCLI:
         assert rows[0].ghsa_id is None
 
     def test_sync_failure_exits_2(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
         db_file = tmp_path / "test.db"
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -118,3 +170,220 @@ class TestSyncCacheCLI:
         result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(custom_db)])
         assert result.exit_code == 0
         assert custom_db.exists()
+
+
+class TestSyncCacheResume:
+    """Resuming a previously interrupted sync-cache run."""
+
+    def _nvd_paged_handler(self, pages: dict[int, dict[str, Any]], seen: list[int]) -> Any:
+        """Serve NVD pages keyed by startIndex; record every request offset."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            start = int(request.url.params["startIndex"])
+            seen.append(start)
+            return httpx.Response(200, json=pages.get(start, {"totalResults": 0, "vulnerabilities": []}))
+
+        return handler
+
+    def test_nvd_resume_skips_checkpointed_pages(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from wess.db.sync import NVD_PAGE_SIZE
+
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        db_file = tmp_path / "test.db"
+        page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * NVD_PAGE_SIZE)
+        page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * NVD_PAGE_SIZE)
+        pages = {0: page1, NVD_PAGE_SIZE: page2}
+
+        # Run 1: interrupt after the first page (page 2 returns 500).
+        seen: list[int] = []
+
+        def interrupting_handler(request: httpx.Request) -> httpx.Response:
+            start = int(request.url.params["startIndex"])
+            seen.append(start)
+            if start >= NVD_PAGE_SIZE:
+                return httpx.Response(500, text="interrupted")
+            return httpx.Response(200, json=page1)
+
+        _mock_http(monkeypatch, interrupting_handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        assert result.exit_code == 2  # interrupted run reports an error
+        # Page 1 succeeds; page 2 is retried 5 times (1 initial + 5 retries) then fails.
+        assert seen == [0] + [NVD_PAGE_SIZE] * 6
+
+        with CveDatabase(db_file) as db:
+            assert db.get_sync_state("nvd") == ("", "")  # interrupted: no completion marker
+            assert db.get_resume_point("nvd") == (NVD_PAGE_SIZE, None)
+
+        # Run 2 (default = auto-resume): must continue from the checkpoint.
+        seen.clear()
+        _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+        assert seen == [NVD_PAGE_SIZE]
+        assert "resuming nvd from startIndex" in result.output
+
+        with CveDatabase(db_file) as db:
+            assert db.count_cves() == 2
+            assert db.get_resume_point("nvd") is None  # cleared on completion
+
+    def test_nvd_fresh_ignores_checkpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from wess.db.sync import NVD_PAGE_SIZE
+
+        db_file = tmp_path / "test.db"
+        page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * NVD_PAGE_SIZE)
+        page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * NVD_PAGE_SIZE)
+        pages = {0: page1, NVD_PAGE_SIZE: page2}
+
+        seen: list[int] = []
+        _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
+        runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+
+        # --fresh restarts from page 1 even though a checkpoint exists.
+        seen.clear()
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--fresh", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+        assert seen == [0, NVD_PAGE_SIZE]
+        assert "--fresh" in result.output
+
+    def test_nvd_completed_run_clears_checkpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        db_file = tmp_path / "test.db"
+        page = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
+
+        _mock_http(monkeypatch, lambda request: httpx.Response(200, json=page))
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+
+        with CveDatabase(db_file) as db:
+            assert db.get_sync_state("nvd") is not None
+            assert db.get_resume_point("nvd") is None
+
+    def test_github_resume_from_stored_cursor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        db_file = tmp_path / "test.db"
+        url1 = "https://api.github.com/advisories?per_page=100"
+        url2 = "https://api.github.com/advisories?per_page=100&page=2"
+        # Real REST shape: bare top-level array; cursor via the Link header.
+        pages = {
+            url1: [_github_advisory("CVE-2024-1001", "requests")],
+            url2: [_github_advisory("CVE-2024-1002", "flask")],
+        }
+        next_link = {url1: f'<{url2}>; rel="next"'}
+
+        # Run 1: interrupt after the first page (page 2 returns 500).
+        seen: list[str] = []
+
+        def interrupting_handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            seen.append(url)
+            if url == url2:
+                return httpx.Response(500, text="interrupted")
+            return httpx.Response(200, json=pages[url1], headers={"Link": next_link[url1]})
+
+        _mock_http(monkeypatch, interrupting_handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory", "--db-path", str(db_file)])
+        assert result.exit_code == 2  # interrupted run reports an error
+        # Page 1 succeeds; page 2 is retried 5 times (1 initial + 5 retries) then fails.
+        assert seen == [url1] + [url2] * 6
+
+        with CveDatabase(db_file) as db:
+            assert db.get_sync_state("github-advisory") == ("", "")  # interrupted: no completion marker
+            # Page 1 completed before the interruption: checkpoint stores
+            # the completed count (1) and the next cursor (page 2).
+            assert db.get_resume_point("github-advisory") == (1, url2)
+
+        # Run 2: must start from the stored cursor, not page 1.
+        seen.clear()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            seen.append(url)
+            headers = {"Link": next_link[url]} if url in next_link else {}
+            return httpx.Response(200, json=pages[url], headers=headers)
+
+        _mock_http(monkeypatch, handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+        assert seen == [url2]
+        assert "resuming github-advisory from stored cursor" in result.output
+
+        with CveDatabase(db_file) as db:
+            assert db.count_cves() == 2
+            assert db.get_resume_point("github-advisory") is None
+
+    def test_all_source_resumes_github_from_stored_cursor(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``--source all`` (the default) must also resume GitHub from the
+        stored cursor — not only the single-source ``github-advisory`` run."""
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        db_file = tmp_path / "test.db"
+        url1 = "https://api.github.com/advisories?per_page=100"
+        url2 = "https://api.github.com/advisories?per_page=100&page=2"
+        # Real REST shape: bare top-level array; cursor via the Link header.
+        pages = {
+            url1: [_github_advisory("CVE-2024-1001", "requests")],
+            url2: [_github_advisory("CVE-2024-1002", "flask")],
+        }
+        next_link = {url1: f'<{url2}>; rel="next"'}
+        nvd_page = _nvd_page([_nvd_vuln("CVE-2024-2001", "apache", "http-server", "2.4.49")], total=1)
+
+        # Run 1: NVD completes, GitHub is interrupted after page 1.
+        gh_seen: list[str] = []
+
+        def interrupting_handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                return httpx.Response(200, json=nvd_page)
+            gh_seen.append(url)
+            if url == url2:
+                return httpx.Response(500, text="interrupted")
+            return httpx.Response(200, json=pages[url1], headers={"Link": next_link[url1]})
+
+        _mock_http(monkeypatch, interrupting_handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "all", "--db-path", str(db_file)])
+        assert result.exit_code == 2  # interrupted run reports an error
+        assert gh_seen == [url1] + [url2] * 6
+
+        with CveDatabase(db_file) as db:
+            assert db.get_sync_state("nvd") is not None  # NVD finished → completion marker set
+            assert db.get_resume_point("nvd") is None
+            assert db.get_sync_state("github-advisory") == ("", "")  # interrupted: no completion marker
+            # Page 1 completed before the interruption: checkpoint stores
+            # the completed count (1) and the next cursor (page 2).
+            assert db.get_resume_point("github-advisory") == (1, url2)
+
+        # Run 2 (default = auto-resume): GitHub must start from the stored
+        # cursor, not page 1; NVD re-runs as a normal pass.
+        gh_seen.clear()
+        nvd_seen: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                nvd_seen.append(int(request.url.params["startIndex"]))
+                return httpx.Response(200, json=nvd_page)
+            gh_seen.append(url)
+            headers = {"Link": next_link[url]} if url in next_link else {}
+            return httpx.Response(200, json=pages[url], headers=headers)
+
+        _mock_http(monkeypatch, handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "all", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+        assert gh_seen == [url2]  # resumed from the cursor, not page 1
+        assert nvd_seen == [0]  # NVD re-runs its normal pass
+        assert "resuming github-advisory from stored cursor" in result.output
+        # The resumed page is reported by its real number, not as page 1.
+        # The checkpoint is the next URL to fetch (page 2), so the resumed
+        # run reports page 2 for its first fetched page.
+        assert "github-advisory: downloading page 2" in result.output
+        assert "✓ github-advisory: page 2 downloaded" in result.output
+
+        with CveDatabase(db_file) as db:
+            assert db.count_cves() == 3
+            assert db.get_resume_point("github-advisory") is None

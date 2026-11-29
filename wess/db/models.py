@@ -33,9 +33,11 @@ CREATE TABLE IF NOT EXISTS server_cves (
 CREATE INDEX IF NOT EXISTS idx_cve_product ON server_cves(product);
 
 CREATE TABLE IF NOT EXISTS sync_state (
-    source        TEXT PRIMARY KEY,
-    last_synced   TEXT,
-    last_mod_date TEXT
+    source             TEXT PRIMARY KEY,
+    last_synced        TEXT,
+    last_mod_date      TEXT,
+    resume_start_index INTEGER,
+    resume_next_url    TEXT
 );
 """
 
@@ -207,14 +209,60 @@ class CveDatabase:
         return row["last_synced"] or "", row["last_mod_date"] or ""
 
     def set_sync_state(self, source: str, last_synced: str, last_mod_date: str = "") -> None:
+        """Mark a source as fully synced; clears any pending resume point."""
         self._conn.execute(
             """
-            INSERT INTO sync_state (source, last_synced, last_mod_date)
-            VALUES (?, ?, ?)
+            INSERT INTO sync_state (source, last_synced, last_mod_date, resume_start_index, resume_next_url)
+            VALUES (?, ?, ?, NULL, NULL)
             ON CONFLICT(source) DO UPDATE SET
-                last_synced   = excluded.last_synced,
-                last_mod_date = excluded.last_mod_date
+                last_synced        = excluded.last_synced,
+                last_mod_date      = excluded.last_mod_date,
+                resume_start_index = NULL,
+                resume_next_url    = NULL
             """,
             (source, last_synced, last_mod_date),
+        )
+        self._conn.commit()
+
+    def get_resume_point(self, source: str) -> tuple[int | None, str | None] | None:
+        """Return ``(resume_start_index, resume_next_url)`` or ``None`` if
+        no checkpoint is stored (never synced, or the last run completed)."""
+        cursor = self._conn.execute(
+            "SELECT resume_start_index, resume_next_url FROM sync_state WHERE source = ?", (source,)
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        start_index = row["resume_start_index"]
+        next_url = row["resume_next_url"]
+        if start_index is None and not next_url:
+            return None
+        return start_index, next_url or None
+
+    def set_resume_point(self, source: str, start_index: int | None, next_url: str | None) -> None:
+        """Persist a per-page checkpoint for *source*.
+
+        For NVD, ``start_index`` is the ``startIndex`` of the next page to
+        fetch.  For GitHub Advisory, ``start_index`` is the number of pages
+        already completed (so a resumed run can seed its page counter
+        exactly); ``next_url`` is the ``rel="next"`` cursor of the next page
+        to fetch.  Pass ``None`` for whichever the source does not use.
+        """
+        self._conn.execute(
+            """
+            INSERT INTO sync_state (source, resume_start_index, resume_next_url)
+            VALUES (?, ?, ?)
+            ON CONFLICT(source) DO UPDATE SET
+                resume_start_index = excluded.resume_start_index,
+                resume_next_url    = excluded.resume_next_url
+            """,
+            (source, start_index, next_url),
+        )
+        self._conn.commit()
+
+    def clear_resume_point(self, source: str) -> None:
+        self._conn.execute(
+            "UPDATE sync_state SET resume_start_index = NULL, resume_next_url = NULL WHERE source = ?",
+            (source,),
         )
         self._conn.commit()

@@ -112,6 +112,16 @@ class WalkerConfig(BaseModel):
     follow_shadow_dom: bool = False  # sentinel: real value in default.yaml
 
 
+class CacheConfig(BaseModel):
+    """CVE cache settings (v0.2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    db_path: Path = Path("./DO_NOT_USE")  # sentinel: real value in default.yaml
+    nvd_api_key: str = ""
+    sync_timeout_seconds: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
+
+
 class ScanConfig(BaseModel):
     """Top-level scan configuration."""
 
@@ -140,6 +150,7 @@ class ScanConfig(BaseModel):
     secrets: SecretPatterns = SecretPatterns()  # sentinel: real value in default.yaml
     network: NetworkConfig = NetworkConfig()  # sentinel: real value in default.yaml
     walker: WalkerConfig = WalkerConfig()  # sentinel: real value in default.yaml
+    cache: CacheConfig = CacheConfig()  # sentinel: real value in default.yaml
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +199,12 @@ def _load_default_config() -> dict[str, Any]:
     _check_section(raw, ScanConfig, "root")
 
     # Nested section field checks.
-    for section, model_cls in (("secrets", SecretPatterns), ("network", NetworkConfig), ("walker", WalkerConfig)):
+    for section, model_cls in (
+        ("secrets", SecretPatterns),
+        ("network", NetworkConfig),
+        ("walker", WalkerConfig),
+        ("cache", CacheConfig),
+    ):
         yaml_section = raw.get(section)
         if not isinstance(yaml_section, dict):
             raise ConfigError(

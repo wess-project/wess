@@ -40,7 +40,8 @@ def _nvd_vuln(
     last_modified: str = "2024-06-01T00:00:00",
     published: str = "2024-01-01T00:00:00",
 ) -> dict[str, Any]:
-    v: dict[str, Any] = {
+    """Build one NVD 2.0 ``vulnerabilities[]`` entry (real API shape)."""
+    cve: dict[str, Any] = {
         "id": cve_id,
         "published": published,
         "lastModified": last_modified,
@@ -53,7 +54,7 @@ def _nvd_vuln(
                         "cpeMatch": [
                             {
                                 "vulnerable": True,
-                                "cpe23Uri": f"cpe:2.3:a:{vendor}:{product}:{version}:-:*:*:*:*:*:*",
+                                "criteria": f"cpe:2.3:a:{vendor}:{product}:{version}:-:*:*:*:*:*:*",
                             }
                         ]
                     }
@@ -62,8 +63,8 @@ def _nvd_vuln(
         ],
     }
     if score is not None:
-        v["metrics"] = {"cvssMetricV31": [{"cvssData": {"score": score}}]}
-    return v
+        cve["metrics"] = {"cvssMetricV31": [{"cvssData": {"score": score}}]}
+    return {"cve": cve}
 
 
 def _gh_advisory(
@@ -71,13 +72,14 @@ def _gh_advisory(
     name: str,
     ecosystem: str,
     range_str: str,
-    severity: str = "HIGH",
+    severity: str = "high",
     score: float | None = None,
     summary: str = "Test advisory",
     ghsa_id: str | None = "GHSA-xxxx-xxxx-xxxx",
 ) -> dict[str, Any]:
+    """Build one GitHub Advisory API object (real REST shape: flat fields)."""
     adv: dict[str, Any] = {
-        "cve": {"id": cve_id},
+        "cve_id": cve_id,
         "ghsa_id": ghsa_id,
         "vulnerabilities": [
             {
@@ -90,7 +92,7 @@ def _gh_advisory(
         "published_at": "2024-03-01T00:00:00Z",
     }
     if score is not None:
-        adv["cve"]["cvss"] = {"score": score}
+        adv["cvss_severities"] = {"cvss_v3": {"vector_string": None, "score": score}}
     return adv
 
 
@@ -152,12 +154,14 @@ class TestNvdSync:
 
     async def test_cve_without_cpe_skipped(self, db: CveDatabase) -> None:
         vuln_no_cpe = {
-            "id": "CVE-2024-9999",
-            "published": "2024-01-01",
-            "lastModified": "2024-01-01",
-            "descriptions": [{"lang": "en", "value": "No CPE"}],
-            "metrics": {},
-            "configurations": [],
+            "cve": {
+                "id": "CVE-2024-9999",
+                "published": "2024-01-01",
+                "lastModified": "2024-01-01",
+                "descriptions": [{"lang": "en", "value": "No CPE"}],
+                "metrics": {},
+                "configurations": [],
+            }
         }
         page = _nvd_page([vuln_no_cpe], total=1)
 
@@ -174,27 +178,29 @@ class TestNvdSync:
 
     async def test_cpe_with_version_range(self, db: CveDatabase) -> None:
         vuln = {
-            "id": "CVE-2024-0002",
-            "published": "2024-01-01",
-            "lastModified": "2024-01-01",
-            "descriptions": [{"lang": "en", "value": "Range vuln"}],
-            "metrics": {"cvssMetricV31": [{"cvssData": {"score": 7.5}}]},
-            "configurations": [
-                {
-                    "nodes": [
-                        {
-                            "cpeMatch": [
-                                {
-                                    "vulnerable": True,
-                                    "cpe23Uri": "cpe:2.3:a:apache:http-server:2.4.0:-:*:*:*:*:*:*",
-                                    "versionStartIncluding": "2.4.0",
-                                    "versionEndExcluding": "2.4.50",
-                                }
-                            ]
-                        }
-                    ]
-                }
-            ],
+            "cve": {
+                "id": "CVE-2024-0002",
+                "published": "2024-01-01",
+                "lastModified": "2024-01-01",
+                "descriptions": [{"lang": "en", "value": "Range vuln"}],
+                "metrics": {"cvssMetricV31": [{"cvssData": {"score": 7.5}}]},
+                "configurations": [
+                    {
+                        "nodes": [
+                            {
+                                "cpeMatch": [
+                                    {
+                                        "vulnerable": True,
+                                        "criteria": "cpe:2.3:a:apache:http-server:2.4.0:-:*:*:*:*:*:*",
+                                        "versionStartIncluding": "2.4.0",
+                                        "versionEndExcluding": "2.4.50",
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+            }
         }
         page = _nvd_page([vuln], total=1)
 
@@ -211,7 +217,51 @@ class TestNvdSync:
         assert rows[0].version_min == "2.4.0"
         assert rows[0].version_max == "2.4.50"
 
-    async def test_http_error_sets_error_field(self, db: CveDatabase) -> None:
+    async def test_cpe_criteria_field_parsed(self, db: CveDatabase) -> None:
+        """The real NVD API returns ``criteria`` (not ``cpe23Uri``) on cpeMatch entries."""
+        vuln = {
+            "cve": {
+                "id": "CVE-2024-0003",
+                "published": "2024-01-01",
+                "lastModified": "2024-01-01",
+                "descriptions": [{"lang": "en", "value": "Criteria vuln"}],
+                "metrics": {},
+                "configurations": [
+                    {
+                        "nodes": [
+                            {
+                                "cpeMatch": [
+                                    {
+                                        "vulnerable": True,
+                                        "criteria": "cpe:2.3:a:eric_allman:sendmail:5.58:*:*:*:*:*:*:*",
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+            }
+        }
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("eric_allman sendmail", "5.58")
+        assert len(rows) == 1
+        assert rows[0].version_min == "5.58"
+        assert rows[0].version_max == ""
+
+    async def test_http_error_sets_error_field(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Keep the test fast: no real backoff sleeps.
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="Internal Server Error")
 
@@ -220,14 +270,15 @@ class TestNvdSync:
         result = await sync.sync("nvd")
 
         assert result.error is not None
-        assert "NVD sync failed" in result.error
+        # The error message names the failing page and the HTTP status.
+        assert "NVD sync failed on page 1 (HTTP 500)" in result.error
         assert db.count_cves() == 0
 
     async def test_progress_callback(self, db: CveDatabase) -> None:
-        calls: list[tuple[str, int, int | None]] = []
+        calls: list[tuple[str, int, int | None, bool]] = []
 
-        def progress(src: str, page: int, total: int | None) -> None:
-            calls.append((src, page, total))
+        def progress(src: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((src, page, total, done))
 
         vulns = [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")]
         page = _nvd_page(vulns, total=1)
@@ -239,10 +290,12 @@ class TestNvdSync:
         sync = CveSync(db, client=client)
         await sync.sync("nvd", progress=progress)
 
-        assert len(calls) == 1
-        assert calls[0][0] == "nvd"
-        assert calls[0][1] == 1
-        assert calls[0][2] == 1
+        # One call before the download (done=False, total unknown) and one
+        # after the page is fetched and upserted (done=True, total known).
+        assert calls == [
+            ("nvd", 1, None, False),
+            ("nvd", 1, 1, True),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -252,11 +305,11 @@ class TestNvdSync:
 
 class TestGithubSync:
     async def test_single_page(self, db: CveDatabase) -> None:
-        advs = [_gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0 < 4.18.0", "HIGH", 7.5)]
-        body = {"advisories": advs, "link": ""}
+        advs = [_gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0, < 4.18.0", "high", 7.5)]
 
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=body)
+            # The real API returns a bare top-level JSON array.
+            return httpx.Response(200, json=advs)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         sync = CveSync(db, client=client)
@@ -274,20 +327,21 @@ class TestGithubSync:
         assert rows[0].github_advisory_url() == "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"
 
     async def test_pagination_via_link_header(self, db: CveDatabase) -> None:
-        page1_body = {
-            "advisories": [_gh_advisory("CVE-2024-0001", "express", "npm", "*")],
-            "link": '<https://api.github.com/advisories?page=2>; rel="next"',
-        }
-        page2_body = {
-            "advisories": [_gh_advisory("CVE-2024-0002", "lodash", "npm", "*")],
-            "link": "",
-        }
+        page1 = [_gh_advisory("CVE-2024-0001", "express", "npm", "*")]
+        page2 = [_gh_advisory("CVE-2024-0002", "lodash", "npm", "*")]
 
         calls = {"n": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
-            return httpx.Response(200, json=page1_body if calls["n"] == 1 else page2_body)
+            if calls["n"] == 1:
+                # Pagination cursor arrives via the HTTP Link header, not the body.
+                return httpx.Response(
+                    200,
+                    json=page1,
+                    headers={"Link": '<https://api.github.com/advisories?page=2>; rel="next"'},
+                )
+            return httpx.Response(200, json=page2)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         sync = CveSync(db, client=client)
@@ -299,15 +353,15 @@ class TestGithubSync:
 
     async def test_advisory_without_cve_skipped(self, db: CveDatabase) -> None:
         adv = {
-            "cve": None,
+            "cve_id": None,
+            "identifiers": [{"value": "GHSA-yyyy-yyyy-yyyy", "type": "GHSA"}],
             "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "x"}, "vulnerable_version_range": "*"}],
-            "severity": "LOW",
+            "severity": "low",
             "summary": "No CVE",
         }
-        body = {"advisories": [adv], "link": ""}
 
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=body)
+            return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         sync = CveSync(db, client=client)
@@ -316,7 +370,27 @@ class TestGithubSync:
         assert result.fetched == 1
         assert result.inserted == 0
 
-    async def test_http_error(self, db: CveDatabase) -> None:
+    async def test_cvss_score_falls_back_to_severity(self, db: CveDatabase) -> None:
+        # cvss_v3.score of 0.0 means "no score" — the severity label must be used.
+        adv = _gh_advisory("CVE-2024-0001", "express", "npm", "*", "high")
+        adv["cvss_severities"] = {"cvss_v3": {"vector_string": None, "score": 0.0}}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[adv])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("github-advisory")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("npm/express", "1.0.0")
+        assert len(rows) == 1
+        assert rows[0].cvss_score == 7.5
+
+    async def test_http_error(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="error")
 
@@ -325,7 +399,146 @@ class TestGithubSync:
         result = await sync.sync("github-advisory")
 
         assert result.error is not None
-        assert "GitHub Advisory sync failed" in result.error
+        assert "GitHub Advisory sync failed on page 1 (HTTP 500)" in result.error
+
+    async def test_resume_from_stored_cursor(self, db: CveDatabase) -> None:
+        """A stored rel="next" cursor continues the run; the page counter
+        is seeded from the cursor so progress reports the real page number."""
+        url1 = "https://api.github.com/advisories?per_page=100"
+        url2 = "https://api.github.com/advisories?per_page=100&page=2"
+        db.set_resume_point("github-advisory", None, url2)
+
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(
+                200,
+                json=[_gh_advisory("CVE-2024-0002", "lodash", "npm", "*")],
+                headers={"Link": f'<{url1}>; rel="prev"'},
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        calls: list[tuple[str, int, int | None, bool]] = []
+
+        def progress(src: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((src, page, total, done))
+
+        result = await sync.sync("github-advisory", progress=progress)
+
+        assert result.error is None
+        assert seen == [url2]  # first request is the stored cursor, not page 1
+        # The resumed run's first fetched page is page 2, not page 1.
+        assert calls == [
+            ("github-advisory", 2, None, False),
+            ("github-advisory", 2, None, True),
+        ]
+        assert db.count_cves() == 1
+        assert db.get_resume_point("github-advisory") is None  # cleared on completion
+
+    async def test_resume_error_names_real_page(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        """After a resume, a failing page is reported with its real number."""
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+        url2 = "https://api.github.com/advisories?per_page=100&page=2"
+        db.set_resume_point("github-advisory", None, url2)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(500, text="error")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("github-advisory")
+
+        assert result.error is not None
+        assert "GitHub Advisory sync failed on page 2 (HTTP 500)" in result.error
+
+    async def test_resume_from_after_token_cursor(self, db: CveDatabase) -> None:
+        """The live API paginates with ``after=`` tokens, not ``page=N``.
+        A resumed run must continue from the stored token and report the
+        first fetched page with its real number, not a fresh run's.
+
+        The page counter is seeded from the persisted completed-page count
+        (``resume_start_index``), so successive resumes report the correct
+        page number rather than always restarting at page 2."""
+        url1 = "https://api.github.com/advisories?per_page=100"
+        # Checkpoint written after page 1 completed: next URL is page 2,
+        # completed count is 1.
+        url2 = "https://api.github.com/advisories?per_page=100&after=TOKEN_PAGE2"
+        db.set_resume_point("github-advisory", 1, url2)
+
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(
+                200,
+                json=[_gh_advisory("CVE-2024-0002", "lodash", "npm", "*")],
+                headers={"Link": f'<{url1}>; rel="prev"'},
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        calls: list[tuple[str, int, int | None, bool]] = []
+
+        def progress(src: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((src, page, total, done))
+
+        result = await sync.sync("github-advisory", progress=progress)
+
+        assert result.error is None
+        assert seen == [url2]  # first request is the stored token, not page 1
+        # The persisted completed count is 1, so the resumed run's first
+        # fetched page is reported as page 2.
+        assert calls == [
+            ("github-advisory", 2, None, False),
+            ("github-advisory", 2, None, True),
+        ]
+        assert db.count_cves() == 1
+        assert db.get_resume_point("github-advisory") is None
+
+    async def test_resume_after_token_page_counter_advances(self, db: CveDatabase) -> None:
+        """Successive interrupted runs with ``after=`` cursors must report
+        the correct page number on each resume, not always page 2.
+
+        Simulates: run 1 completes pages 1-5, is interrupted; run 2 resumes
+        and must report page 6 (not page 2) for its first fetched page."""
+        url1 = "https://api.github.com/advisories?per_page=100"
+        # Checkpoint written after page 5 completed: next URL is page 6,
+        # completed count is 5.
+        url6 = "https://api.github.com/advisories?per_page=100&after=TOKEN_PAGE6"
+        db.set_resume_point("github-advisory", 5, url6)
+
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(
+                200,
+                json=[_gh_advisory("CVE-2024-0006", "requests", "npm", "*")],
+                headers={"Link": f'<{url1}>; rel="prev"'},
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        calls: list[tuple[str, int, int | None, bool]] = []
+
+        def progress(src: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((src, page, total, done))
+
+        result = await sync.sync("github-advisory", progress=progress)
+
+        assert result.error is None
+        assert seen == [url6]  # first request is the stored token, not page 1
+        # The persisted completed count is 5, so the resumed run's first
+        # fetched page is reported as page 6, not page 2.
+        assert calls == [
+            ("github-advisory", 6, None, False),
+            ("github-advisory", 6, None, True),
+        ]
+        assert db.count_cves() == 1
+        assert db.get_resume_point("github-advisory") is None
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +552,7 @@ class TestAllSource:
             [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")],
             total=1,
         )
-        gh_body = {"advisories": [_gh_advisory("CVE-2024-0002", "express", "npm", "*")], "link": ""}
+        gh_body = [_gh_advisory("CVE-2024-0002", "express", "npm", "*")]
 
         def handler(request: httpx.Request) -> httpx.Response:
             url = str(request.url)
@@ -356,16 +569,42 @@ class TestAllSource:
         assert result.inserted == 2
         assert db.count_cves() == 2
 
+    async def test_all_resumes_github_from_stored_cursor(self, db: CveDatabase) -> None:
+        """With a stored GitHub cursor, ``sync("all")`` continues GitHub from
+        the cursor while NVD runs its normal pass."""
+        nvd_page = _nvd_page(
+            [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")],
+            total=1,
+        )
+        url2 = "https://api.github.com/advisories?per_page=100&page=2"
+        db.set_resume_point("github-advisory", None, url2)
+
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                return httpx.Response(200, json=nvd_page)
+            seen.append(url)
+            return httpx.Response(200, json=[_gh_advisory("CVE-2024-0002", "express", "npm", "*")])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("all")
+
+        assert result.error is None
+        assert result.fetched == 2
+        assert seen == [url2]  # GitHub starts from the cursor, not page 1
+        assert db.count_cves() == 2
+        assert db.get_resume_point("github-advisory") is None  # cleared on completion
+
     async def test_all_dual_source_same_cve(self, db: CveDatabase) -> None:
         """The same CVE id reported by both feeds merges into one dual-source row."""
         nvd_page = _nvd_page(
             [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")],
             total=1,
         )
-        gh_body = {
-            "advisories": [_gh_advisory("CVE-2024-0001", "express", "npm", "*", ghsa_id="GHSA-aaaa-bbbb-cccc")],
-            "link": "",
-        }
+        gh_body = [_gh_advisory("CVE-2024-0001", "express", "npm", "*", ghsa_id="GHSA-aaaa-bbbb-cccc")]
 
         def handler(request: httpx.Request) -> httpx.Response:
             url = str(request.url)
@@ -394,7 +633,10 @@ class TestAllSource:
 
 
 class TestBackoff:
-    async def test_429_then_success(self, db: CveDatabase) -> None:
+    async def test_429_then_success(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
@@ -411,7 +653,10 @@ class TestBackoff:
         assert result.error is None
         assert calls["n"] == 2
 
-    async def test_429_exhausted_retries(self, db: CveDatabase) -> None:
+    async def test_429_exhausted_retries(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
         calls = {"n": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -423,7 +668,88 @@ class TestBackoff:
         result = await sync.sync("nvd")
 
         assert result.error is not None
-        # 1 initial + 3 retries = 4 calls
+        # 1 initial + 5 retries = 6 calls
+        assert calls["n"] == 6
+
+    async def test_5xx_then_success(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(503, text="Service Unavailable")
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert calls["n"] == 2
+
+    async def test_5xx_exhausted_retries(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(500, text="Internal Server Error")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        assert "NVD sync failed on page 1 (HTTP 500)" in result.error
+        # 1 initial + 5 retries = 6 calls
+        assert calls["n"] == 6
+
+    async def test_connection_error_retried_then_success(
+        self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert calls["n"] == 2
+
+    async def test_connection_error_exhausted_retries(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ConnectError("connection refused")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        assert "NVD sync failed on page 1" in result.error
+        assert "connection refused" in result.error
+        # 1 initial + 3 retries = 4 attempts
         assert calls["n"] == 4
 
 
@@ -452,6 +778,12 @@ class TestParseGithubRange:
 
     def test_less_equal(self) -> None:
         assert _parse_github_range("<= 1.2.3") == ("", "1.2.3.0")
+
+    def test_comma_separated(self) -> None:
+        # The real API separates constraints with ", " (e.g. ">= 0.4.4, < 0.28.0").
+        assert _parse_github_range(">= 0.4.4, < 0.28.0") == ("0.4.4", "0.28.0")
+        assert _parse_github_range(">= 2.0.0, <= 2.7.5") == ("2.0.0", "2.7.5.0")
+        assert _parse_github_range(">= 4.0.0, < 4.3.1") == ("4.0.0", "4.3.1")
 
 
 class TestParseLinkNext:
