@@ -80,7 +80,7 @@ offline CVE lookups during scans.
 Every `server_cves` row stores which feed(s) reported the CVE:
 
 - `source` — `nvd`, `github-advisory`, or `nvd+github-advisory` (the same
-  `cve_id` upserted from both feeds merges into a single dual-source row;
+  `(cve_id, product)` upserted from both feeds merges into a single dual-source row;
   re-syncing the same feed keeps the existing value).
 - `ghsa_id` — the GitHub Security Advisory identifier (e.g.
   `GHSA-abcd-efgh-ijkl`), captured when the CVE arrives via the GitHub
@@ -90,6 +90,28 @@ No URL strings are stored: the NVD detail URL is derived from `cve_id` and
 the GitHub advisory URL from `ghsa_id`, both reconstructed at the
 application layer via `CveRow.nvd_url()` and
 `CveRow.github_advisory_url()`.
+
+### Cache row columns
+
+| Column | Source | Notes |
+|---|---|---|
+| `cve_id` | both | Part of composite PK. |
+| `product` | both | Canonical product string. NVD: `f"{vendor} {product_name}"` from CPE. GitHub: `f"{ecosystem}/{name}"` or just `name`. Part of composite PK. |
+| `vendor` | NVD | CPE vendor field (e.g. `apache`). `NULL` for GitHub rows. |
+| `product_name` | NVD | CPE product field (e.g. `http-server`). `NULL` for GitHub rows. |
+| `ecosystem` | GitHub | Package ecosystem (e.g. `PyPI`, `npm`). `NULL` for NVD rows. |
+| `package_name` | GitHub | Package name (e.g. `requests`). `NULL` for NVD rows. |
+| `cpe_uri` | NVD | Full CPE 2.3 URI (from `cpe23Uri` or `criteria`). `NULL` for GitHub rows. |
+| `version_min` | both | Lower bound (inclusive). Empty = unbounded. |
+| `version_max` | both | Upper bound. Exclusive unless `version_max_inclusive=1`. Empty = unbounded. |
+| `version_max_inclusive` | both | `1` when the upper bound is inclusive (NVD `versionEndIncluding`, GitHub `<=`/`=`). |
+| `cvss_score` | both | CVSS v3 score. NVD: from `cvssData`. GitHub: from `cvss_severities.cvss_v3.score` or severity fallback. |
+| `severity_label` | both | NVD: `cvssData.baseSeverity`. GitHub: `severity.upper()`. |
+| `description` | both | NVD: English description. GitHub: `summary`. |
+| `published_date` | both | ISO-8601 timestamp. |
+| `source` | both | Feed provenance (see above). |
+| `ghsa_id` | GitHub | Advisory ID (see above). |
+| `synced_at` | both | Last upsert timestamp (auto-set). |
 
 ### Resume checkpoint
 

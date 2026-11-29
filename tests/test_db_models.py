@@ -175,6 +175,151 @@ class TestLookup:
     def test_no_match(self, db: CveDatabase) -> None:
         assert db.lookup_cves("Unknown Product", "1.0") == []
 
+    def test_exact_match_min_equals_max(self, db: CveDatabase) -> None:
+        # version_min == version_max is an exact match (the dominant NVD CPE
+        # pattern): only the stored version is affected.
+        db.upsert_cves(
+            [CveRow("CVE-2024-0001", "apache httpd", "2.4.49", "2.4.49", 9.8, "desc", "2024-01-01", "nvd")]
+        )
+        assert len(db.lookup_cves("apache httpd", "2.4.49")) == 1
+        # A newer version does NOT match an exact-match row.
+        assert db.lookup_cves("apache httpd", "2.4.50") == []
+        assert db.lookup_cves("apache httpd", "2.4.48") == []
+
+    def test_version_max_inclusive(self, db: CveDatabase) -> None:
+        # version_max_inclusive=1 → the upper bound is inclusive.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "apache httpd",
+                    "2.4.0",
+                    "2.4.49",
+                    9.8,
+                    "desc",
+                    "2024-01-01",
+                    "nvd",
+                    version_max_inclusive=True,
+                )
+            ]
+        )
+        # The inclusive upper bound itself matches.
+        assert len(db.lookup_cves("apache httpd", "2.4.49")) == 1
+        # One past it does not.
+        assert db.lookup_cves("apache httpd", "2.4.50") == []
+        assert db.lookup_cves("apache httpd", "2.3.0") == []
+
+    def test_lookup_product_returns_all_versions(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                CveRow("CVE-2024-0001", "apache httpd", "2.4.0", "2.4.49", 9.8, "desc", "2024-01-01", "nvd"),
+                CveRow("CVE-2024-0002", "apache httpd", "2.4.50", "2.4.51", 7.5, "desc", "2024-01-02", "nvd"),
+                CveRow("CVE-2024-0003", "nginx", "1.0.0", "1.20.0", 7.5, "desc", "2024-01-03", "nvd"),
+            ]
+        )
+        results = db.lookup_product("apache httpd")
+        assert {r.cve_id for r in results} == {"CVE-2024-0001", "CVE-2024-0002"}
+        assert db.lookup_product("nonexistent") == []
+
+    def test_multi_product_cve(self, db: CveDatabase) -> None:
+        # A CVE affecting two products is stored as two rows (composite PK).
+        # Uses distinct CVE IDs to avoid colliding with the autouse fixture.
+        db.upsert_cves(
+            [
+                CveRow("CVE-2024-9001", "apache httpd", "2.4.0", "2.4.49", 9.8, "desc", "2024-01-01", "nvd"),
+                CveRow("CVE-2024-9001", "tomcat", "9.0.0", "9.0.50", 9.8, "desc", "2024-01-01", "nvd"),
+            ]
+        )
+        assert db.count_cves() == 6  # 4 fixture rows + 2 new rows
+        assert len(db.lookup_cves("apache httpd", "2.4.48")) == 1
+        assert len(db.lookup_cves("tomcat", "9.0.49")) == 1
+
+
+class TestAliasResolution:
+    def test_resolve_vendor(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "apache httpd",
+                    "2.4.0",
+                    "2.4.49",
+                    9.8,
+                    "desc",
+                    "2024-01-01",
+                    "nvd",
+                    vendor="apache",
+                    product_name="httpd",
+                )
+            ]
+        )
+        # Vendor token resolves to the canonical product string.
+        assert db.resolve_product("Apache") == "apache httpd"
+        assert db.resolve_product("APACHE") == "apache httpd"
+        # Unknown token returns None.
+        assert db.resolve_product("nonexistent") is None
+
+    def test_resolve_vendor_product_pair(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "apache httpd",
+                    "2.4.0",
+                    "2.4.49",
+                    9.8,
+                    "desc",
+                    "2024-01-01",
+                    "nvd",
+                    vendor="apache",
+                    product_name="httpd",
+                )
+            ]
+        )
+        assert db.resolve_product("apache httpd") == "apache httpd"
+        assert db.resolve_product("Apache HTTPD") == "apache httpd"
+
+    def test_resolve_github_package(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "npm/express",
+                    "1.0.0",
+                    "2.0.0",
+                    7.5,
+                    "desc",
+                    "2024-01-01",
+                    "github-advisory",
+                    ecosystem="npm",
+                    package_name="express",
+                )
+            ]
+        )
+        # Package name resolves to the canonical product string.
+        assert db.resolve_product("express") == "npm/express"
+        assert db.resolve_product("EXPRESS") == "npm/express"
+
+    def test_alias_updated_after_upsert(self, db: CveDatabase) -> None:
+        assert db.resolve_product("newproduct") is None
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "newproduct",
+                    "1.0.0",
+                    "2.0.0",
+                    5.0,
+                    "desc",
+                    "2024-01-01",
+                    "nvd",
+                    vendor="newvendor",
+                    product_name="newproduct",
+                )
+            ]
+        )
+        assert db.resolve_product("newvendor") == "newproduct"
+
 
 class TestSyncState:
     def test_set_and_get(self, db: CveDatabase) -> None:
@@ -245,4 +390,21 @@ class TestVersionComparison:
         db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd")])
         assert len(db.lookup_cves("P", "1.0")) == 1
         assert len(db.lookup_cves("P", "99.99")) == 1
+        db.close()
+
+    def test_zero_padding_equivalence(self, tmp_path: Path) -> None:
+        # packaging.Version treats 1.0 == 1.0.0, so a row bounded by
+        # [1.0.0, 2.0) matches the shorter "1.0" header version.
+        db = CveDatabase(tmp_path / "v4.db")
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "1.0.0", "2.0", 5.0, "", "", "nvd")])
+        assert len(db.lookup_cves("P", "1.0")) == 1
+        db.close()
+
+    def test_prerelease_below_release(self, tmp_path: Path) -> None:
+        # packaging.Version orders pre-releases before their release:
+        # 1.2.3-beta < 1.2.3, so it does NOT match [1.2.3, 2.0).
+        db = CveDatabase(tmp_path / "v5.db")
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "1.2.3", "2.0", 5.0, "", "", "nvd")])
+        assert len(db.lookup_cves("P", "1.2.3-beta")) == 0
+        assert len(db.lookup_cves("P", "1.2.3")) == 1
         db.close()

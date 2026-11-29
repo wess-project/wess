@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from wess.db.models import CveDatabase
+from wess.db.models import CveDatabase, CveRow
 from wess.db.sync import CveSync, _parse_github_range, _parse_link_next, _severity_to_score
 
 # ---------------------------------------------------------------------------
@@ -64,6 +64,44 @@ def _nvd_vuln(
     }
     if score is not None:
         cve["metrics"] = {"cvssMetricV31": [{"cvssData": {"score": score}}]}
+    return {"cve": cve}
+
+
+def _nvd_vuln_multi_product(
+    cve_id: str = "CVE-2024-0001",
+    score: float | None = 9.8,
+    desc: str = "RCE in multiple products",
+    last_modified: str = "2024-06-01T00:00:00",
+    published: str = "2024-01-01T00:00:00",
+) -> dict[str, Any]:
+    """Build an NVD entry with two vulnerable CPEs (different products)."""
+    cve: dict[str, Any] = {
+        "id": cve_id,
+        "published": published,
+        "lastModified": last_modified,
+        "descriptions": [{"lang": "en", "value": desc}],
+        "metrics": {},
+        "configurations": [
+            {
+                "nodes": [
+                    {
+                        "cpeMatch": [
+                            {
+                                "vulnerable": True,
+                                "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*",
+                            },
+                            {
+                                "vulnerable": True,
+                                "criteria": "cpe:2.3:a:tomcat:tomcat:9.0.50:-:*:*:*:*:*:*",
+                            },
+                        ]
+                    }
+                ]
+            }
+        ],
+    }
+    if score is not None:
+        cve["metrics"] = {"cvssMetricV31": [{"cvssData": {"score": score, "baseSeverity": "CRITICAL"}}]}
     return {"cve": cve}
 
 
@@ -254,8 +292,11 @@ class TestNvdSync:
         assert result.inserted == 1
         rows = db.lookup_cves("eric_allman sendmail", "5.58")
         assert len(rows) == 1
+        # Exact CPE (no range) → vmin == vmax (exact-match convention).
         assert rows[0].version_min == "5.58"
-        assert rows[0].version_max == ""
+        assert rows[0].version_max == "5.58"
+        # A newer version does NOT match an exact-match row.
+        assert db.lookup_cves("eric_allman sendmail", "5.59") == []
 
     async def test_http_error_sets_error_field(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
         # Keep the test fast: no real backoff sleeps.
@@ -599,12 +640,28 @@ class TestAllSource:
         assert db.get_resume_point("github-advisory") is None  # cleared on completion
 
     async def test_all_dual_source_same_cve(self, db: CveDatabase) -> None:
-        """The same CVE id reported by both feeds merges into one dual-source row."""
+        """The same CVE id reported by both feeds with the same product merges
+        into one dual-source row."""
         nvd_page = _nvd_page(
             [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")],
             total=1,
         )
-        gh_body = [_gh_advisory("CVE-2024-0001", "express", "npm", "*", ghsa_id="GHSA-aaaa-bbbb-cccc")]
+        # GitHub reports the same product (apache/http-server) for the same CVE.
+        gh_body = [
+            {
+                "cve_id": "CVE-2024-0001",
+                "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+                "severity": "high",
+                "summary": "Test",
+                "cvss_severities": {"cvss_v3": {"score": 7.5}},
+                "vulnerabilities": [
+                    {
+                        "package": {"ecosystem": "", "name": "apache http-server"},
+                        "vulnerable_version_range": "2.4.49",
+                    }
+                ],
+            }
+        ]
 
         def handler(request: httpx.Request) -> httpx.Response:
             url = str(request.url)
@@ -618,8 +675,7 @@ class TestAllSource:
 
         assert result.error is None
         assert db.count_cves() == 1
-        # The last writer (GitHub) wins on product; look up by its value.
-        rows = db.lookup_cves("npm/express", "2.4.49")
+        rows = db.lookup_cves("apache http-server", "2.4.49")
         assert len(rows) == 1
         assert rows[0].source == "nvd+github-advisory"
         assert rows[0].ghsa_id == "GHSA-aaaa-bbbb-cccc"
@@ -760,30 +816,30 @@ class TestBackoff:
 
 class TestParseGithubRange:
     def test_wildcard(self) -> None:
-        assert _parse_github_range("*") == ("", "")
-        assert _parse_github_range("") == ("", "")
+        assert _parse_github_range("*") == ("", "", False)
+        assert _parse_github_range("") == ("", "", False)
 
     def test_exact(self) -> None:
-        assert _parse_github_range("= 1.2.3") == ("1.2.3", "1.2.3.0")
+        assert _parse_github_range("= 1.2.3") == ("1.2.3", "1.2.3", True)
 
     def test_range(self) -> None:
-        assert _parse_github_range(">= 1.2.3 < 2.0.0") == ("1.2.3", "2.0.0")
+        assert _parse_github_range(">= 1.2.3 < 2.0.0") == ("1.2.3", "2.0.0", False)
 
     def test_open_ended(self) -> None:
-        assert _parse_github_range(">= 1.2.3") == ("1.2.3", "")
-        assert _parse_github_range("< 2.0.0") == ("", "2.0.0")
+        assert _parse_github_range(">= 1.2.3") == ("1.2.3", "", False)
+        assert _parse_github_range("< 2.0.0") == ("", "2.0.0", False)
 
     def test_bare_version(self) -> None:
-        assert _parse_github_range("1.2.3") == ("1.2.3", "1.2.3.0")
+        assert _parse_github_range("1.2.3") == ("1.2.3", "1.2.3", True)
 
     def test_less_equal(self) -> None:
-        assert _parse_github_range("<= 1.2.3") == ("", "1.2.3.0")
+        assert _parse_github_range("<= 1.2.3") == ("", "1.2.3", True)
 
     def test_comma_separated(self) -> None:
         # The real API separates constraints with ", " (e.g. ">= 0.4.4, < 0.28.0").
-        assert _parse_github_range(">= 0.4.4, < 0.28.0") == ("0.4.4", "0.28.0")
-        assert _parse_github_range(">= 2.0.0, <= 2.7.5") == ("2.0.0", "2.7.5.0")
-        assert _parse_github_range(">= 4.0.0, < 4.3.1") == ("4.0.0", "4.3.1")
+        assert _parse_github_range(">= 0.4.4, < 0.28.0") == ("0.4.4", "0.28.0", False)
+        assert _parse_github_range(">= 2.0.0, <= 2.7.5") == ("2.0.0", "2.7.5", True)
+        assert _parse_github_range(">= 4.0.0, < 4.3.1") == ("4.0.0", "4.3.1", False)
 
 
 class TestParseLinkNext:
@@ -821,3 +877,157 @@ class TestSeverityToScore:
 
     def test_case_insensitive(self) -> None:
         assert _severity_to_score("critical") == 9.0
+
+
+# ---------------------------------------------------------------------------
+# Gap-closure tests (CVE-CACHE-GAP-ANALYSIS.md §6.2)
+# ---------------------------------------------------------------------------
+
+
+class TestMultiProductNvd:
+    """Gap 2: one CVE with multiple vulnerable CPEs → multiple rows."""
+
+    async def test_multi_product_cve_creates_multiple_rows(self, db: CveDatabase) -> None:
+        vulns = [_nvd_vuln_multi_product("CVE-2024-0001")]
+        page = _nvd_page(vulns, total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.inserted == 2
+        assert db.count_cves() == 2
+        # Both products are independently lookupable.
+        apache = db.lookup_cves("apache http-server", "2.4.49")
+        tomcat = db.lookup_cves("tomcat tomcat", "9.0.50")
+        assert len(apache) == 1
+        assert len(tomcat) == 1
+        assert apache[0].vendor == "apache"
+        assert tomcat[0].vendor == "tomcat"
+        # severity_label stored from baseSeverity.
+        assert apache[0].severity_label == "CRITICAL"
+
+
+class TestGithubMultiPackage:
+    """Gap 8: one advisory with multiple vulnerabilities[] → multiple rows."""
+
+    async def test_multi_package_advisory(self, db: CveDatabase) -> None:
+        adv = {
+            "cve_id": "CVE-2024-0001",
+            "ghsa_id": "GHSA-1111-2222-3333",
+            "severity": "high",
+            "summary": "Multi-package",
+            "cvss_severities": {"cvss_v3": {"score": 7.5}},
+            "vulnerabilities": [
+                {
+                    "package": {"ecosystem": "npm", "name": "express"},
+                    "vulnerable_version_range": ">= 4.0.0, < 4.18.0",
+                },
+                {
+                    "package": {"ecosystem": "pip", "name": "requests"},
+                    "vulnerable_version_range": "< 2.28.0",
+                },
+            ],
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[adv])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("github-advisory")
+
+        assert result.inserted == 2
+        assert db.count_cves() == 2
+        express = db.lookup_cves("npm/express", "4.17.0")
+        requests = db.lookup_cves("pip/requests", "2.27.0")
+        assert len(express) == 1
+        assert len(requests) == 1
+        assert express[0].ecosystem == "npm"
+        assert requests[0].ecosystem == "pip"
+        assert express[0].severity_label == "HIGH"
+
+
+class TestVersionEndIncluding:
+    """Gap 5: versionEndIncluding sets the inclusive flag."""
+
+    async def test_inclusive_upper_bound(self, db: CveDatabase) -> None:
+        vuln = {
+            "cve": {
+                "id": "CVE-2024-0002",
+                "published": "2024-01-01",
+                "lastModified": "2024-01-01",
+                "descriptions": [{"lang": "en", "value": "Inclusive range"}],
+                "metrics": {},
+                "configurations": [
+                    {
+                        "nodes": [
+                            {
+                                "cpeMatch": [
+                                    {
+                                        "vulnerable": True,
+                                        "criteria": "cpe:2.3:a:apache:http-server:2.4.0:-:*:*:*:*:*:*",
+                                        "versionStartIncluding": "2.4.0",
+                                        "versionEndIncluding": "2.4.50",
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+            }
+        }
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        await sync.sync("nvd")
+
+        # 2.4.50 IS vulnerable (inclusive upper bound).
+        assert len(db.lookup_cves("apache http-server", "2.4.50")) == 1
+        # 2.4.51 is NOT.
+        assert db.lookup_cves("apache http-server", "2.4.51") == []
+
+
+class TestVersionComparison:
+    """Gap 3: packaging-based version comparison."""
+
+    async def test_zero_padding_equivalence(self, db: CveDatabase) -> None:
+        """1.0 and 1.0.0 are the same version under packaging."""
+        row = CveRow(
+            cve_id="CVE-2024-0001",
+            product="test product",
+            version_min="1.0",
+            version_max="2.0",
+            cvss_score=7.5,
+            description="d",
+            published_date="2024-01-01",
+            source="nvd",
+        )
+        db.upsert_cves([row])
+        # 1.0.0 matches [1.0, 2.0) because 1.0 == 1.0.0.
+        assert len(db.lookup_cves("test product", "1.0.0")) == 1
+        # 2.0 does NOT match (exclusive upper bound).
+        assert db.lookup_cves("test product", "2.0") == []
+
+    async def test_prerelease_below_release(self, db: CveDatabase) -> None:
+        """1.2.3-beta < 1.2.3, so it does NOT match [1.2.3, 2.0)."""
+        row = CveRow(
+            cve_id="CVE-2024-0002",
+            product="test product",
+            version_min="1.2.3",
+            version_max="2.0",
+            cvss_score=7.5,
+            description="d",
+            published_date="2024-01-01",
+            source="nvd",
+        )
+        db.upsert_cves([row])
+        assert db.lookup_cves("test product", "1.2.3-beta") == []
+        assert len(db.lookup_cves("test product", "1.2.3")) == 1

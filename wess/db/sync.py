@@ -38,7 +38,7 @@ GITHUB_PAGE_SIZE = 100
 # Sleep between pages (seconds).  NVD: 5 req/5 s unauthenticated, 50/5 s with key.
 _NVD_SLEEP_NO_KEY = 2.5
 _NVD_SLEEP_WITH_KEY = 0.15
-_GITHUB_SLEEP = 2.5
+_GITHUB_SLEEP = 3.1
 
 _BACKOFF_BASE = 6
 _BACKOFF_MAX_RETRIES = 5
@@ -178,9 +178,7 @@ class CveSync:
 
                 rows: list[CveRow] = []
                 for v in vulns:
-                    row = self._map_nvd_vuln(v)
-                    if row is not None:
-                        rows.append(row)
+                    rows.extend(self._map_nvd_vuln(v))
                     mod = v.get("lastModified", "")
                     if mod and mod > max_last_modified:
                         max_last_modified = mod
@@ -222,19 +220,24 @@ class CveSync:
             return result
 
     @staticmethod
-    def _map_nvd_vuln(vuln: dict[str, Any]) -> CveRow | None:
-        """Map one NVD 2.0 ``vulnerabilities[]`` entry to a :class:`CveRow`.
+    def _map_nvd_vuln(vuln: dict[str, Any]) -> list[CveRow]:
+        """Map one NVD 2.0 ``vulnerabilities[]`` entry to :class:`CveRow` rows.
 
         The API wraps each CVE's fields in a ``"cve"`` object; this method
         unwraps it so the rest of the mapping works on the inner dict.
+
+        Returns one row per distinct ``(product, range)`` CPE entry, so a
+        CVE affecting several products (or the same product in several
+        ranges) is represented completely.  Returns an empty list when the
+        entry has no usable CPE.
         """
         cve = vuln.get("cve")
         if not isinstance(cve, dict):
-            return None
+            return []
 
         cve_id = cve.get("id", "")
         if not cve_id:
-            return None
+            return []
 
         description = ""
         for desc in cve.get("descriptions", []):
@@ -243,44 +246,72 @@ class CveSync:
                 break
 
         cvss_score: float | None = None
+        severity_label: str | None = None
         metrics = cve.get("metrics", {})
         for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30"):
             entries = metrics.get(key, [])
             if entries:
-                cvss_score = entries[0].get("cvssData", {}).get("score")
+                cvss_data = entries[0].get("cvssData", {})
+                cvss_score = cvss_data.get("score")
+                severity_label = cvss_data.get("baseSeverity")
                 break
 
         published = cve.get("published", "")
 
-        product, version_min, version_max = CveSync._extract_cpe_range(cve)
-        if not product:
-            return None
-
-        return CveRow(
-            cve_id=cve_id,
-            product=product,
-            version_min=version_min,
-            version_max=version_max,
-            cvss_score=cvss_score,
-            description=description,
-            published_date=published,
-            source="nvd",
-        )
+        rows: list[CveRow] = []
+        for (
+            product,
+            version_min,
+            version_max,
+            version_max_inclusive,
+            cpe_uri,
+            vendor,
+            product_name,
+        ) in CveSync._extract_cpe_ranges(cve):
+            rows.append(
+                CveRow(
+                    cve_id=cve_id,
+                    product=product,
+                    version_min=version_min,
+                    version_max=version_max,
+                    cvss_score=cvss_score,
+                    description=description,
+                    published_date=published,
+                    source="nvd",
+                    vendor=vendor,
+                    product_name=product_name,
+                    cpe_uri=cpe_uri,
+                    version_max_inclusive=version_max_inclusive,
+                    severity_label=severity_label,
+                )
+            )
+        return rows
 
     @staticmethod
-    def _extract_cpe_range(vuln: dict[str, Any]) -> tuple[str, str, str]:
-        """Extract ``(product, version_min, version_max)`` from NVD CPE configs.
+    def _extract_cpe_ranges(
+        vuln: dict[str, Any],
+    ) -> list[tuple[str, str, str, bool, str, str, str]]:
+        """Extract all ``(product, version_min, version_max, version_max_inclusive,
+        cpe_uri, vendor, product_name)`` tuples from NVD CPE configs.
 
-        Prefers ``versionStartIncluding`` / ``versionEndExcluding`` when the
-        CPE entry carries them; falls back to a degenerate exact-match range
-        (``min == max == <version>``).
+        Every vulnerable CPE entry with a usable vendor/product is emitted
+        (deduplicated by ``(product, vmin, vmax)``), so multi-product CVEs
+        keep full coverage.  The CPE identifier is read from ``cpe23Uri`` or,
+        when that is absent, from the legacy ``criteria`` field (the real NVD
+        2.0 API returns ``criteria`` on every ``cpeMatch`` entry).
 
-        The CPE identifier is read from ``cpe23Uri`` or, when that is absent,
-        from the legacy ``criteria`` field (the real NVD 2.0 API returns
-        ``criteria`` on every ``cpeMatch`` entry).
+        Range convention:
+        - ``versionStartIncluding`` / ``versionEndExcluding`` are used when
+          present (upper bound exclusive).
+        - ``versionEndIncluding`` (no ``versionEndExcluding``) sets the upper
+          bound with ``version_max_inclusive=True``.
+        - A CPE with no start/end range and a concrete version is an exact
+          match: ``version_min == version_max == <version>``.
+        - A wildcard version (``*``/``-``) with no range is unbounded.
         """
-        configurations = vuln.get("configurations", [])
-        for config in configurations:
+        results: list[tuple[str, str, str, bool, str, str, str]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for config in vuln.get("configurations", []):
             for node in config.get("nodes", []):
                 for cpe in node.get("cpeMatch", []):
                     if not cpe.get("vulnerable", False):
@@ -296,15 +327,28 @@ class CveSync:
 
                     vmin = cpe.get("versionStartIncluding", "")
                     vmax = cpe.get("versionEndExcluding", "")
-                    if not vmin and not vmax:
-                        vmin = version if version not in ("*", "-") else ""
-                        vmax = ""
+                    vmax_inc = cpe.get("versionEndIncluding", "")
+                    max_inclusive = False
+                    if not vmin and not vmax and not vmax_inc:
+                        # No range: exact match on a concrete version,
+                        # unbounded on a wildcard.
+                        if version in ("*", "-"):
+                            vmin, vmax = "", ""
+                        else:
+                            vmin, vmax = version, version
                     elif not vmax:
-                        vmax_inc = cpe.get("versionEndIncluding", "")
+                        # versionEndIncluding (no EndExcluding): inclusive upper.
                         if vmax_inc:
-                            vmax = vmax_inc + ".0"
-                    return product, vmin, vmax
-        return "", "", ""
+                            vmax = vmax_inc
+                            max_inclusive = True
+                        else:
+                            # versionStartIncluding only: unbounded upper.
+                            vmin = vmin or (version if version not in ("*", "-") else "")
+                    key = (product, vmin, vmax)
+                    if key not in seen:
+                        seen.add(key)
+                        results.append((product, vmin, vmax, max_inclusive, uri, vendor, product_name))
+        return results
 
     # -- GitHub Advisory -------------------------------------------------------
 
@@ -361,9 +405,7 @@ class CveSync:
                 for adv in advisories:
                     if not isinstance(adv, dict):
                         continue
-                    row = self._map_github_advisory(adv)
-                    if row is not None:
-                        rows.append(row)
+                    rows.extend(self._map_github_advisory(adv))
                 if rows:
                     result.inserted += self._db.upsert_cves(rows)
                 result.fetched += len(advisories)
@@ -383,6 +425,7 @@ class CveSync:
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("github-advisory", now)
+            self._db.clear_resume_point("github-advisory")
             return result
         except httpx.HTTPError as exc:
             status = ""
@@ -400,8 +443,8 @@ class CveSync:
             return result
 
     @staticmethod
-    def _map_github_advisory(adv: dict[str, Any]) -> CveRow | None:
-        """Map one GitHub Advisory API object to a :class:`CveRow`.
+    def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
+        """Map one GitHub Advisory API object to :class:`CveRow` rows.
 
         The REST endpoint returns a flat object: ``cve_id`` is a plain
         string (or ``null`` when the advisory has no CVE), the CVSS score
@@ -409,6 +452,10 @@ class CveSync:
         when only a severity label is available), and each entry of
         ``vulnerabilities[]`` carries ``package`` plus
         ``vulnerable_version_range``.
+
+        Returns one row per ``vulnerabilities[]`` entry, so an advisory
+        affecting several packages keeps full coverage.  Returns an empty
+        list when the advisory has no CVE id or no usable package.
         """
         cve_id = adv.get("cve_id") or ""
         if not cve_id:
@@ -419,21 +466,11 @@ class CveSync:
                     cve_id = ident.get("value", "")
                     break
         if not cve_id:
-            return None
+            return []
 
         vulnerabilities = adv.get("vulnerabilities", [])
         if not vulnerabilities:
-            return None
-
-        vuln = vulnerabilities[0]
-        package = vuln.get("package", {})
-        ecosystem = package.get("ecosystem", "")
-        name = package.get("name", "")
-        if not name:
-            return None
-        product = f"{ecosystem}/{name}" if ecosystem else name
-
-        version_min, version_max = _parse_github_range(vuln.get("vulnerable_version_range", ""))
+            return []
 
         cvss_score: float | None = None
         cvss_v3 = (adv.get("cvss_severities") or {}).get("cvss_v3") or {}
@@ -443,21 +480,40 @@ class CveSync:
         else:
             cvss_score = _severity_to_score(adv.get("severity", ""))
 
+        severity_label = (adv.get("severity") or "").upper() or None
         description = adv.get("summary", "") or adv.get("description", "")
         published = adv.get("published_at", "") or adv.get("created_at", "")
         ghsa_id = adv.get("ghsa_id") or None
 
-        return CveRow(
-            cve_id=cve_id,
-            product=product,
-            version_min=version_min,
-            version_max=version_max,
-            cvss_score=cvss_score,
-            description=description,
-            published_date=published,
-            source="github-advisory",
-            ghsa_id=ghsa_id,
-        )
+        rows: list[CveRow] = []
+        for vuln in vulnerabilities:
+            package = vuln.get("package", {})
+            ecosystem = package.get("ecosystem", "")
+            name = package.get("name", "")
+            if not name:
+                continue
+            product = f"{ecosystem}/{name}" if ecosystem else name
+            version_min, version_max, version_max_inclusive = _parse_github_range(
+                vuln.get("vulnerable_version_range", "")
+            )
+            rows.append(
+                CveRow(
+                    cve_id=cve_id,
+                    product=product,
+                    version_min=version_min,
+                    version_max=version_max,
+                    cvss_score=cvss_score,
+                    description=description,
+                    published_date=published,
+                    source="github-advisory",
+                    ghsa_id=ghsa_id,
+                    ecosystem=ecosystem or None,
+                    package_name=name,
+                    version_max_inclusive=version_max_inclusive,
+                    severity_label=severity_label,
+                )
+            )
+        return rows
 
     # -- HTTP helper -----------------------------------------------------------
 
@@ -537,27 +593,34 @@ def _parse_link_next(link_header: str) -> str | None:
     return None
 
 
-def _parse_github_range(raw: str) -> tuple[str, str]:
+def _parse_github_range(raw: str) -> tuple[str, str, bool]:
     """Parse a GitHub ``vulnerable_version_range`` string.
 
+    Returns ``(version_min, version_max, version_max_inclusive)``.  The
+    upper bound is exclusive by default; ``version_max_inclusive`` is set
+    when the bound came from a ``<=`` or ``=`` constraint.
+
     Supported forms:
-      - ``*``                → ("", "")  (all versions)
-      - ``= 1.2.3``          → ("1.2.3", "1.2.3.0")  (exact, max made exclusive)
-      - ``>= 1.2.3 < 2.0.0`` → ("1.2.3", "2.0.0")
-      - ``>= 1.2.3, < 2.0.0`` → ("1.2.3", "2.0.0")  (comma-separated, as
-        returned by the GitHub Advisory API)
-      - ``>= 1.2.3``         → ("1.2.3", "")
-      - ``< 2.0.0``          → ("", "2.0.0")
+      - ``*``                → ("", "", False)  (all versions)
+      - ``= 1.2.3``          → ("1.2.3", "1.2.3", True)  (exact)
+      - ``>= 1.2.3 < 2.0.0`` → ("1.2.3", "2.0.0", False)
+      - ``>= 1.2.3, < 2.0.0`` → ("1.2.3", "2.0.0", False)  (comma-separated,
+        as returned by the GitHub Advisory API)
+      - ``>= 1.2.3, <= 2.0.0`` → ("1.2.3", "2.0.0", True)
+      - ``>= 1.2.3``         → ("1.2.3", "", False)
+      - ``< 2.0.0``          → ("", "2.0.0", False)
+      - ``<= 2.0.0``         → ("", "2.0.0", True)
     """
     raw = raw.strip()
     if raw in ("", "*"):
-        return "", ""
+        return "", "", False
 
     # The API separates multiple constraints with ", " — drop the commas so
     # they don't stick to version tokens ("0.4.4,").
     tokens = raw.replace(",", " ").split()
     version_min = ""
     version_max = ""
+    version_max_inclusive = False
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -567,20 +630,24 @@ def _parse_github_range(raw: str) -> tuple[str, str]:
                 if tok == ">=" or tok == ">":
                     version_min = ver
                 elif tok == "<=":
-                    version_max = ver + ".0"
+                    version_max = ver
+                    version_max_inclusive = True
                 elif tok == "<":
                     version_max = ver
+                    version_max_inclusive = False
                 elif tok == "=":
                     version_min = ver
-                    version_max = ver + ".0"
+                    version_max = ver
+                    version_max_inclusive = True
                 i += 2
                 continue
         elif re.match(r"^\d", tok):
             version_min = tok
-            version_max = tok + ".0"
+            version_max = tok
+            version_max_inclusive = True
         i += 1
 
-    return version_min, version_max
+    return version_min, version_max, version_max_inclusive
 
 
 def _severity_to_score(severity: str) -> float | None:

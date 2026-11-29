@@ -1,14 +1,27 @@
-"""SQLite CVE cache: schema and access layer.
+"""SQLite CVE cache: schema, row mapping, and lookup.
 
-DB access is synchronous (fast local I/O); callers in the async orchestrator
-accept the tiny blocking cost.  A locked or corrupt database must never kill a
-scan — callers catch ``sqlite3.Error`` and fall back to an empty cache.
+The cache stores one row per ``(cve_id, product)`` pair so that a CVE
+affecting several products (or the same product in several version
+ranges) is represented completely.  Product identity is normalised:
+NVD rows carry the CPE ``vendor``/``product_name`` (product string
+``"vendor product_name"``), GitHub rows carry ``ecosystem``/
+``package_name`` (product string ``"ecosystem/name"``), and
+:meth:`CveDatabase.resolve_product` maps a header token (e.g. ``Apache``)
+to the canonical product string via an in-memory alias dict.
 
-Provenance: every row records which feed it came from (``source``:
-``"nvd"``, ``"github-advisory"``, or ``"nvd+github-advisory"`` when both
-feeds reported the CVE) and, for GitHub rows, the GHSA identifier.  Source
-URLs are never stored; they are reconstructed from ``cve_id`` / ``ghsa_id``
-by :meth:`CveRow.nvd_url` and :meth:`CveRow.github_advisory_url`.
+Version-range convention (applied in :meth:`CveDatabase.lookup_cves`):
+
+- ``version_min`` is inclusive;
+- ``version_max`` is exclusive unless ``version_max_inclusive`` is set,
+  in which case it is inclusive (the bound came from NVD
+  ``versionEndIncluding`` or a GitHub ``<=`` constraint);
+- ``version_min == version_max`` (both non-empty and equal) is an exact
+  match: only that version is affected;
+- an empty bound is unbounded on that side.
+
+Version comparison uses :mod:`packaging`'s ``Version`` when the string
+parses (so ``1.0 == 1.0.0`` and ``1.2.3-beta < 1.2.3``); unparseable
+strings (CPE wildcards, Go pseudo-versions) fall back to a digit tuple.
 """
 
 from __future__ import annotations
@@ -16,21 +29,33 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from packaging.version import InvalidVersion, Version
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS server_cves (
-    cve_id         TEXT PRIMARY KEY,
-    product        TEXT NOT NULL,
-    version_min    TEXT,
-    version_max    TEXT,
-    cvss_score     REAL,
-    description    TEXT,
-    published_date TEXT,
-    source         TEXT NOT NULL,
-    ghsa_id        TEXT,
-    synced_at      TEXT DEFAULT (datetime('now'))
+    cve_id                TEXT NOT NULL,
+    product               TEXT NOT NULL,
+    vendor                TEXT,
+    product_name          TEXT,
+    ecosystem             TEXT,
+    package_name          TEXT,
+    cpe_uri               TEXT,
+    version_min           TEXT,
+    version_max           TEXT,
+    version_max_inclusive INTEGER DEFAULT 0,
+    cvss_score            REAL,
+    severity_label        TEXT,
+    description           TEXT,
+    published_date        TEXT,
+    source                TEXT NOT NULL,
+    ghsa_id               TEXT,
+    synced_at             TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (cve_id, product)
 );
 CREATE INDEX IF NOT EXISTS idx_cve_product ON server_cves(product);
+CREATE INDEX IF NOT EXISTS idx_cve_vendor ON server_cves(vendor, product_name);
 
 CREATE TABLE IF NOT EXISTS sync_state (
     source             TEXT PRIMARY KEY,
@@ -41,18 +66,13 @@ CREATE TABLE IF NOT EXISTS sync_state (
 );
 """
 
+# Bumped when the schema shape changes in a way that requires a rebuild
+_SCHEMA_VERSION = 0
+
 
 @dataclass(frozen=True)
 class CveRow:
-    """One row in ``server_cves``.
-
-    ``source`` is the feed the row was fetched from (``"nvd"`` or
-    ``"github-advisory"``).  ``ghsa_id`` holds the GitHub Security Advisory
-    identifier (e.g. ``GHSA-xxxx-xxxx-xxxx``) when the row came from the
-    GitHub Advisory feed; ``None`` for NVD rows.  Source URLs are not stored
-    — they are reconstructed from these identifiers at the application layer
-    (see :meth:`nvd_url` and :meth:`github_advisory_url`).
-    """
+    """One cached CVE entry (one product/range per row)."""
 
     cve_id: str
     product: str
@@ -63,93 +83,139 @@ class CveRow:
     published_date: str
     source: str
     ghsa_id: str | None = None
+    vendor: str | None = None
+    product_name: str | None = None
+    ecosystem: str | None = None
+    package_name: str | None = None
+    cpe_uri: str | None = None
+    version_max_inclusive: bool = False
+    severity_label: str | None = None
 
     def nvd_url(self) -> str:
-        """Canonical NVD detail page for this CVE."""
+        """Canonical NVD detail URL for this CVE."""
         return f"https://nvd.nist.gov/vuln/detail/{self.cve_id}"
 
     def github_advisory_url(self) -> str | None:
-        """GitHub Security Advisory page, when a GHSA id is present."""
-        if self.ghsa_id is None:
+        """GitHub advisory URL, or ``None`` when no ``ghsa_id`` is stored."""
+        if not self.ghsa_id:
             return None
         return f"https://github.com/advisories/{self.ghsa_id}"
 
 
-def _parse_version(version: str) -> tuple[int, ...]:
-    """Split a dotted version string into a comparable digit tuple.
+def _parse_version(version: str) -> Any:
+    """Return a comparable key for *version*.
 
-    Non-numeric segments are dropped (``1.2.3-beta`` → ``(1, 2, 3)``).
-    An empty string sorts before any real version.
+    Uses :class:`packaging.version.Version` when the string parses, so
+    ``1.0 == 1.0.0`` and pre-releases order before their release.
+    Unparseable strings (CPE wildcards, Go pseudo-versions, letter
+    suffixes) fall back to a digit tuple built the same way the old
+    comparator did, so they still order sensibly among themselves.
     """
-    parts: list[int] = []
-    for seg in version.split("."):
-        digits = "".join(ch for ch in seg if ch.isdigit())
-        if digits:
-            parts.append(int(digits))
-    return tuple(parts)
+    try:
+        return Version(version)
+    except InvalidVersion:
+        parts: list[int] = []
+        for seg in version.split("."):
+            digits = "".join(ch for ch in seg if ch.isdigit())
+            if digits:
+                parts.append(int(digits))
+        return tuple(parts)
+
+
+def _version_key(version: str) -> Any:
+    """Comparable key for a non-empty version string (see :func:`_parse_version`)."""
+    return _parse_version(version)
 
 
 class CveDatabase:
-    """Thin synchronous wrapper around the CVE cache SQLite file."""
+    """Thin wrapper around the ``server_cves`` SQLite table."""
 
-    def __init__(self, path: Path) -> None:
-        path = path.expanduser()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._path = path
-        self._conn = sqlite3.connect(path)
+    def __init__(self, path: Path | str) -> None:
+        self._path = Path(path)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self._path)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self._aliases: dict[str, str] = self._load_aliases()
 
-    # -- lifecycle ----------------------------------------------------------
+    # -- alias resolution ------------------------------------------------------
 
-    def close(self) -> None:
-        self._conn.close()
+    def _load_aliases(self) -> dict[str, str]:
+        """Build the header-token → canonical-product mapping.
 
-    def __enter__(self) -> CveDatabase:
-        return self
+        Keys are the lowercased CPE vendor, the lowercased
+        ``"vendor product_name"`` pair, and the lowercased GitHub package
+        name.  Values are the canonical ``product`` string.
+        """
+        aliases: dict[str, str] = {}
+        for row in self._conn.execute(
+            "SELECT product, vendor, product_name, ecosystem, package_name FROM server_cves"
+        ):
+            if row["vendor"] and row["product_name"]:
+                aliases[row["vendor"].lower()] = row["product"]
+                aliases[f"{row['vendor']} {row['product_name']}".lower()] = row["product"]
+            if row["ecosystem"] and row["package_name"]:
+                aliases[row["package_name"].lower()] = row["product"]
+        return aliases
 
-    def __exit__(self, *exc: object) -> None:
-        self.close()
+    def resolve_product(self, header_token: str) -> str | None:
+        """Map a header token (e.g. ``Apache``) to a canonical product string.
 
-    # -- CVE rows ------------------------------------------------------------
+        Returns ``None`` when the token is unknown.  Case-insensitive.
+        """
+        return self._aliases.get(header_token.lower())
+
+    # -- upsert ----------------------------------------------------------------
 
     def upsert_cves(self, rows: list[CveRow]) -> int:
-        """Insert or update CVE rows; returns the number of rows written."""
+        """Insert or update *rows*; returns the number of rows written.
+
+        Conflicts are on ``(cve_id, product)``.  When the same row arrives
+        from both feeds, ``source`` is merged to ``nvd+github-advisory``
+        and ``ghsa_id`` is retained from whichever feed supplied it.
+        """
         if not rows:
             return 0
         self._conn.executemany(
             """
             INSERT INTO server_cves
-                (cve_id, product, version_min, version_max,
-                 cvss_score, description, published_date, source, ghsa_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(cve_id) DO UPDATE SET
-                product        = excluded.product,
-                version_min    = excluded.version_min,
-                version_max    = excluded.version_max,
-                cvss_score     = excluded.cvss_score,
-                description    = excluded.description,
+                (cve_id, product, vendor, product_name, ecosystem, package_name,
+                 cpe_uri, version_min, version_max, version_max_inclusive,
+                 cvss_score, severity_label, description, published_date,
+                 source, ghsa_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cve_id, product) DO UPDATE SET
+                version_min = excluded.version_min,
+                version_max = excluded.version_max,
+                version_max_inclusive = excluded.version_max_inclusive,
+                cvss_score = excluded.cvss_score,
+                severity_label = excluded.severity_label,
+                description = excluded.description,
                 published_date = excluded.published_date,
-                source         = CASE
-                                     WHEN server_cves.source = 'nvd+github-advisory'
-                                          THEN 'nvd+github-advisory'
-                                     WHEN server_cves.source = 'nvd' AND excluded.source = 'github-advisory'
-                                          THEN 'nvd+github-advisory'
-                                     WHEN server_cves.source = 'github-advisory' AND excluded.source = 'nvd'
-                                          THEN 'nvd+github-advisory'
-                                     ELSE excluded.source
-                                 END,
-                ghsa_id        = COALESCE(excluded.ghsa_id, server_cves.ghsa_id),
-                synced_at      = datetime('now')
+                source = CASE
+                    WHEN server_cves.source = 'nvd+github-advisory' THEN 'nvd+github-advisory'
+                    WHEN server_cves.source = 'nvd' AND excluded.source = 'github-advisory' THEN 'nvd+github-advisory'
+                    WHEN server_cves.source = 'github-advisory' AND excluded.source = 'nvd' THEN 'nvd+github-advisory'
+                    WHEN server_cves.source = excluded.source THEN server_cves.source
+                    ELSE excluded.source
+                END,
+                ghsa_id = COALESCE(excluded.ghsa_id, server_cves.ghsa_id)
             """,
             [
                 (
                     r.cve_id,
                     r.product,
+                    r.vendor,
+                    r.product_name,
+                    r.ecosystem,
+                    r.package_name,
+                    r.cpe_uri,
                     r.version_min,
                     r.version_max,
+                    int(r.version_max_inclusive),
                     r.cvss_score,
+                    r.severity_label,
                     r.description,
                     r.published_date,
                     r.source,
@@ -159,54 +225,81 @@ class CveDatabase:
             ],
         )
         self._conn.commit()
+        self._aliases = self._load_aliases()
         return len(rows)
 
-    def lookup_cves(self, product: str, version: str) -> list[CveRow]:
-        """Return CVEs for *product* whose version range covers *version*.
+    # -- lookup ----------------------------------------------------------------
 
-        Convention: ``version_min`` is inclusive, ``version_max`` is
-        exclusive; an empty ``version_max`` means "no upper bound".
-        Comparison is done in Python (semantic digit-tuple order) because
-        SQLite text comparison is lexicographic.
+    def _row_to_cve(self, row: sqlite3.Row) -> CveRow:
+        return CveRow(
+            cve_id=row["cve_id"],
+            product=row["product"],
+            version_min=row["version_min"] or "",
+            version_max=row["version_max"] or "",
+            cvss_score=row["cvss_score"],
+            description=row["description"] or "",
+            published_date=row["published_date"] or "",
+            source=row["source"],
+            ghsa_id=row["ghsa_id"],
+            vendor=row["vendor"],
+            product_name=row["product_name"],
+            ecosystem=row["ecosystem"],
+            package_name=row["package_name"],
+            cpe_uri=row["cpe_uri"],
+            version_max_inclusive=bool(row["version_max_inclusive"]),
+            severity_label=row["severity_label"],
+        )
+
+    def lookup_cves(self, product: str, version: str) -> list[CveRow]:
+        """Return all CVEs affecting *product* at *version*.
+
+        Applies the range convention documented at module level: min
+        inclusive, max exclusive unless ``version_max_inclusive`` is set,
+        ``version_min == version_max`` is an exact match, empty bounds are
+        unbounded.
         """
         cursor = self._conn.execute("SELECT * FROM server_cves WHERE product = ?", (product,))
-        target = _parse_version(version)
+        target = _parse_version(version) if version else None
         result: list[CveRow] = []
         for row in cursor.fetchall():
-            vmin = _parse_version(row["version_min"]) if row["version_min"] else ()
-            vmax = _parse_version(row["version_max"]) if row["version_max"] else None
-            if vmin and target < vmin:
-                continue
-            if vmax is not None and target >= vmax:
-                continue
-            result.append(
-                CveRow(
-                    cve_id=row["cve_id"],
-                    product=row["product"],
-                    version_min=row["version_min"] or "",
-                    version_max=row["version_max"] or "",
-                    cvss_score=row["cvss_score"],
-                    description=row["description"] or "",
-                    published_date=row["published_date"] or "",
-                    source=row["source"],
-                    ghsa_id=row["ghsa_id"],
-                )
-            )
+            vmin_raw = row["version_min"] or ""
+            vmax_raw = row["version_max"] or ""
+            if vmin_raw and vmax_raw and vmin_raw == vmax_raw:
+                # Exact match: only the stored version is affected.
+                if target is not None and target != _parse_version(vmin_raw):
+                    continue
+            else:
+                if vmin_raw and target is not None and target < _parse_version(vmin_raw):
+                    continue
+                if vmax_raw and target is not None:
+                    vmax = _parse_version(vmax_raw)
+                    if row["version_max_inclusive"]:
+                        if target > vmax:
+                            continue
+                    else:
+                        if target >= vmax:
+                            continue
+            result.append(self._row_to_cve(row))
         return result
 
-    def count_cves(self) -> int:
-        cursor = self._conn.execute("SELECT COUNT(*) FROM server_cves")
-        return cursor.fetchone()[0]  # type: ignore[no-any-return]
+    def lookup_product(self, product: str) -> list[CveRow]:
+        """Return all CVEs for *product* regardless of version."""
+        cursor = self._conn.execute("SELECT * FROM server_cves WHERE product = ?", (product,))
+        return [self._row_to_cve(row) for row in cursor.fetchall()]
 
-    # -- sync state -----------------------------------------------------------
+    # -- bookkeeping -----------------------------------------------------------
+
+    def count_cves(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM server_cves").fetchone()
+        return row["n"] if row else 0
 
     def get_sync_state(self, source: str) -> tuple[str, str] | None:
-        """Return ``(last_synced, last_mod_date)`` or ``None`` if never synced."""
-        cursor = self._conn.execute("SELECT last_synced, last_mod_date FROM sync_state WHERE source = ?", (source,))
-        row = cursor.fetchone()
+        row = self._conn.execute(
+            "SELECT last_synced, last_mod_date FROM sync_state WHERE source = ?", (source,)
+        ).fetchone()
         if row is None:
             return None
-        return row["last_synced"] or "", row["last_mod_date"] or ""
+        return (row["last_synced"] or "", row["last_mod_date"] or "")
 
     def set_sync_state(self, source: str, last_synced: str, last_mod_date: str = "") -> None:
         """Mark a source as fully synced; clears any pending resume point."""
@@ -225,12 +318,17 @@ class CveDatabase:
         self._conn.commit()
 
     def get_resume_point(self, source: str) -> tuple[int | None, str | None] | None:
-        """Return ``(resume_start_index, resume_next_url)`` or ``None`` if
-        no checkpoint is stored (never synced, or the last run completed)."""
-        cursor = self._conn.execute(
+        """Return the stored resume checkpoint for *source*, if any.
+
+        The tuple is ``(resume_start_index, resume_next_url)``.  For NVD,
+        ``resume_start_index`` is the ``startIndex`` of the next page to
+        fetch; for GitHub Advisory it is the number of pages already
+        completed.  ``resume_next_url`` is the GitHub ``rel="next"``
+        cursor.  Returns ``None`` when no checkpoint is stored.
+        """
+        row = self._conn.execute(
             "SELECT resume_start_index, resume_next_url FROM sync_state WHERE source = ?", (source,)
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if row is None:
             return None
         start_index = row["resume_start_index"]
@@ -240,29 +338,34 @@ class CveDatabase:
         return start_index, next_url or None
 
     def set_resume_point(self, source: str, start_index: int | None, next_url: str | None) -> None:
-        """Persist a per-page checkpoint for *source*.
-
-        For NVD, ``start_index`` is the ``startIndex`` of the next page to
-        fetch.  For GitHub Advisory, ``start_index`` is the number of pages
-        already completed (so a resumed run can seed its page counter
-        exactly); ``next_url`` is the ``rel="next"`` cursor of the next page
-        to fetch.  Pass ``None`` for whichever the source does not use.
-        """
+        """Store a resume checkpoint for *source* (upsert)."""
         self._conn.execute(
             """
             INSERT INTO sync_state (source, resume_start_index, resume_next_url)
             VALUES (?, ?, ?)
             ON CONFLICT(source) DO UPDATE SET
                 resume_start_index = excluded.resume_start_index,
-                resume_next_url    = excluded.resume_next_url
+                resume_next_url = excluded.resume_next_url
             """,
             (source, start_index, next_url),
         )
         self._conn.commit()
 
     def clear_resume_point(self, source: str) -> None:
+        """Clear the resume checkpoint for *source* (e.g. after a full sync)."""
         self._conn.execute(
             "UPDATE sync_state SET resume_start_index = NULL, resume_next_url = NULL WHERE source = ?",
             (source,),
         )
         self._conn.commit()
+
+    # -- lifecycle -------------------------------------------------------------
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> CveDatabase:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()

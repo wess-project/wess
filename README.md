@@ -39,7 +39,7 @@ wess/
 │   │       └── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
-│   │   ├── models.py       # SQLite CVE cache (schema, lookup, upsert, source/ghsa_id provenance)
+│   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance)
 │   │   └── sync.py         # NVD + GitHub Advisory fetchers
 │   └── utils/
 │       ├── __init__.py
