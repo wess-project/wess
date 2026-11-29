@@ -4,7 +4,7 @@ test: test-python test-js
 
 test-python:
 	@echo "\n==== Running python tests\n"
-	uv run pytest -q
+	uv run pytest -q -n auto
 
 test-js:
 	@echo "\n==== Running javascript tests\n"

@@ -381,18 +381,18 @@ Constraints enforced per field:
 make test
 ```
 
-Runs `uv run pytest -q` (140 tests) and `node tests/node/secret_matcher.test.js` (11 tests).
+Runs `uv run pytest -q -n auto` (239 tests, parallelized via pytest-xdist) and `node tests/node/secret_matcher.test.js` (11 tests).
 
 ### Python tests (pytest)
 
 ```bash
-# All tests (unit + integration, ~50s)
-uv run pytest -q
+# All tests (unit + integration, parallelized, ~5s)
+uv run pytest -q -n auto
 
-# Unit tests only (skip real Chromium, ~1s)
+# Unit tests only (skip real Chromium, ~0.5s)
 uv run pytest -m "not integration" -q
 
-# Integration tests only (real Chromium + local fixture server)
+# Integration tests only (real Chromium + local fixture server, ~25s)
 uv run pytest -m integration -q
 
 # A single test file

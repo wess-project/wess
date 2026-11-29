@@ -21,6 +21,22 @@ import pytest
 PAGES_DIR = Path(__file__).parent / "fixtures" / "pages"
 
 
+@pytest.fixture(autouse=True)
+def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero out the CVE-sync rate-limit and backoff sleeps.
+
+    Every sync test mocks the network via ``httpx.MockTransport``, so the
+    production rate-limit sleeps (NVD 2.5 s / GitHub 2.5 s per page, plus
+    the 2 s / 6 s backoff bases) are pure test overhead. Zeroing them keeps
+    multi-page sync tests fast without touching any assertion.
+    """
+    monkeypatch.setattr("wess.db.sync._NVD_SLEEP_NO_KEY", 0)
+    monkeypatch.setattr("wess.db.sync._NVD_SLEEP_WITH_KEY", 0)
+    monkeypatch.setattr("wess.db.sync._GITHUB_SLEEP", 0)
+    monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
+    monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+
 class _Handler(BaseHTTPRequestHandler):
     """Serve files from PAGES_DIR; /path/to/page.html -> PAGES_DIR/page.html."""
 
