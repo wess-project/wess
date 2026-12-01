@@ -1,0 +1,315 @@
+"""Vulnerability matcher (v0.2): header fingerprinting, suspicious-path
+matching, and offline CVE lookup.
+
+Three independent checks run over the captured :class:`~wess.core.network.NetworkRecord`
+list:
+
+1. **Header fingerprinting** - every configured fingerprint header
+   (``Server``, ``X-Powered-By``, ``X-AspNet-Version``) on every response
+   is parsed with the regex from PLAN §3.3. A parsed product+version
+   yields one ``vuln_header`` finding describing what was detected.
+2. **CVE lookup** - each fingerprinted product is resolved to a canonical
+   product string via :meth:`CveDatabase.resolve_product` and looked up
+   with :meth:`CveDatabase.lookup_cves`. Matching CVEs yield ``cve_match``
+   findings (severity from the CVE's ``severity_label``, falling back to
+   the CVSS score). Versions adjacent to the vulnerable range (±1 patch)
+   yield a lower-confidence ``info`` finding instead.
+3. **Suspicious paths** - every request URL path is matched against the
+   configured ``suspicious_paths`` regex list; a hit yields a
+   ``vuln_path`` finding.
+
+All lookups are offline (SQLite only). A missing or corrupt CVE database
+degrades gracefully: header and path findings still emit, CVE lookups
+return nothing (PLAN §3.4).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from wess.cli.config import NetworkConfig
+from wess.core.network import NetworkRecord
+from wess.core.scanner.secret import Finding, risk_for
+from wess.db.models import CveDatabase, CveRow
+from wess.utils.logging import get_logger
+
+log = get_logger("vuln")
+
+#: PLAN §3.3: product/version extraction from Server-style headers.
+_FINGERPRINT_RE = re.compile(r"(\w[\w.-]*)/(\d+\.\d+[\w.]*)")
+
+#: Severity order used when ranking CVEs inside a finding.
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+_CONF_HEADER = 0.8
+_CONF_CVE = 0.9
+_CONF_CVE_ADJACENT = 0.4
+_CONF_PATH = 0.7
+
+
+@dataclass(frozen=True)
+class _Fingerprint:
+    """A product/version pair parsed out of a response header."""
+
+    product: str
+    version: str
+    header_name: str
+    header_value: str
+
+
+def fingerprint_header(value: str) -> _Fingerprint | None:
+    """Parse a header value like ``Apache/2.4.49 (Ubuntu)`` into product + version.
+
+    Returns ``None`` when no ``product/version`` pair matches.
+    """
+    m = _FINGERPRINT_RE.search(value)
+    if m is None:
+        return None
+    return _Fingerprint(product=m.group(1), version=m.group(2), header_name="", header_value=value)
+
+
+def _severity_for(row: CveRow) -> str:
+    """Severity for a CVE row: stored label first, else the CVSS score."""
+    if row.severity_label:
+        return row.severity_label
+    if row.cvss_score is None:
+        return "medium"
+    if row.cvss_score >= 9.0:
+        return "critical"
+    if row.cvss_score >= 7.0:
+        return "high"
+    if row.cvss_score >= 4.0:
+        return "medium"
+    return "low"
+
+
+def _cve_brief(row: CveRow) -> str:
+    """One-line description of a CVE for finding details."""
+    parts = [row.cve_id]
+    if row.cvss_score is not None:
+        parts.append(f"CVSS {row.cvss_score:.1f}")
+    if row.severity_label:
+        parts.append(row.severity_label)
+    if row.description:
+        parts.append(row.description[:120])
+    return " | ".join(parts)
+
+
+def _cve_references(row: CveRow) -> tuple[str, ...]:
+    """Source links for a CVE row: NVD detail page, plus GitHub Advisory when a GHSA id is cached."""
+    refs = [row.nvd_url()]
+    gh_url = row.github_advisory_url()
+    if gh_url:
+        refs.append(gh_url)
+    return tuple(refs)
+
+
+def _is_adjacent(row: CveRow, version: str) -> bool:
+    """True when *version* is within one patch of the vulnerable range.
+
+    The version is NOT inside the range (that case is handled by
+    :meth:`CveDatabase.lookup_cves`), but its patch component is ±1 of a
+    range bound. Only meaningful for three-component versions.
+    """
+    try:
+        v = tuple(int(p) for p in version.split(".") if p.isdigit())
+    except ValueError:
+        return False
+    if len(v) < 3:
+        return False
+    major, minor, patch = v[0], v[1], v[2]
+
+    def near(bound: str) -> bool:
+        try:
+            b = tuple(int(p) for p in bound.split(".") if p.isdigit())
+        except ValueError:
+            return False
+        if len(b) < 3:
+            return False
+        return (b[0], b[1]) == (major, minor) and abs(b[2] - patch) == 1
+
+    return near(row.version_min) or near(row.version_max)
+
+
+class VulnMatcher:
+    """Runs the v0.2 vulnerability checks over captured network records."""
+
+    def __init__(self, config: NetworkConfig, db: CveDatabase | None = None) -> None:
+        self._config = config
+        self._db = db
+        self._path_patterns: list[tuple[str, re.Pattern[str]]] = []
+        for pattern in config.suspicious_paths:
+            try:
+                self._path_patterns.append((pattern, re.compile(pattern)))
+            except re.error as e:
+                log.warning("invalid suspicious_paths pattern %r: %s", pattern, e)
+
+    # -- entry point ---------------------------------------------------------
+
+    def match(self, records: list[NetworkRecord]) -> list[Finding]:
+        """Run all checks and return the combined finding list."""
+        findings: list[Finding] = []
+        findings.extend(self._match_headers(records))
+        findings.extend(self._match_paths(records))
+        return findings
+
+    # -- header fingerprinting + CVE lookup ----------------------------------
+
+    def _match_headers(self, records: list[NetworkRecord]) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[str, str]] = set()
+        print(f"DEBUG: Matching headers for {len(records)} records")
+        for record in records:
+            for header_name in self._config.fingerprint_headers:
+                # after the origin's), whereas the dict form merges them.
+                values = [h["value"] for h in record.response_header_list if h["name"].lower() == header_name.lower()]
+                if not values:
+                    value = record.response_headers.get(header_name.lower())
+                    if value is None:
+                        continue
+                    values = [value]
+                for value in values:
+                    fp = fingerprint_header(value)
+                    if fp is None:
+                        continue
+                    key = (fp.product.lower(), fp.version.lower())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    # Only the record's *last* matching header value yields
+                    # findings: it is the authoritative server identity
+                    # (a proxy's own Server header, or a multi-line
+                    # value's final token). Earlier values are still
+                    # fingerprinted (and deduped), but their findings would
+                    # misattribute the record's identity.
+                    if value is values[-1]:
+                        findings.append(self._header_finding(record, fp))
+                        findings.extend(self._cve_findings(record, fp))
+        return findings
+
+    def _header_finding(self, record: NetworkRecord, fp: _Fingerprint) -> Finding:
+        return Finding(
+            finding_type="vuln_header",
+            severity="info",
+            confidence=_CONF_HEADER,
+            location=record.url,
+            detail=f"Server fingerprint detected: {fp.product}/{fp.version} (header {fp.header_name})",
+            value_preview=fp.header_value[:80],
+            matched_pattern=_FINGERPRINT_RE.pattern,
+            source="network",
+            risk=risk_for("vuln_header"),
+        )
+
+    def _cve_findings(self, record: NetworkRecord, fp: _Fingerprint) -> list[Finding]:
+        if self._db is None:
+            return []
+        product = self._db.resolve_product(fp.product)
+        if product is None:
+            return []
+        try:
+            rows = self._db.lookup_cves(product, fp.version)
+        except Exception as e:  # corrupt/locked DB: degrade to no CVE findings
+            log.warning("CVE lookup failed for %s/%s: %s", fp.product, fp.version, e)
+            return []
+        if not rows:
+            # No exact match: check for adjacent-version (±1 patch) hits.
+            return self._adjacent_findings(record, fp, product)
+        rows.sort(key=lambda r: (_SEVERITY_ORDER.get(_severity_for(r), 5), -(r.cvss_score or 0)))
+        findings = [
+            Finding(
+                finding_type="cve_match",
+                severity=_severity_for(row),
+                confidence=_CONF_CVE,
+                location=record.url,
+                detail=f"{fp.product}/{fp.version} is affected by {_cve_brief(row)}",
+                value_preview=fp.header_value[:80],
+                matched_pattern=product,
+                source="network",
+                risk=risk_for("cve_match"),
+                references=_cve_references(row),
+            )
+            for row in rows
+        ]
+        return findings
+
+    def _adjacent_findings(self, record: NetworkRecord, fp: _Fingerprint, product: str) -> list[Finding]:
+        if self._db is None:
+            return []
+        try:
+            rows = self._db.lookup_product(product)
+        except Exception as e:
+            log.warning("CVE product lookup failed for %s: %s", product, e)
+            return []
+        return [
+            Finding(
+                finding_type="cve_match",
+                severity="info",
+                confidence=_CONF_CVE_ADJACENT,
+                location=record.url,
+                detail=(
+                    f"{fp.product}/{fp.version} is adjacent to the vulnerable range of "
+                    f"{_cve_brief(row)} (±1 patch); verify manually"
+                ),
+                value_preview=fp.header_value[:80],
+                matched_pattern=product,
+                source="network",
+                risk=risk_for("cve_match"),
+                references=_cve_references(row),
+            )
+            for row in rows
+            if _is_adjacent(row, fp.version)
+        ]
+
+    # -- suspicious path matching --------------------------------------------
+
+    def _match_paths(self, records: list[NetworkRecord]) -> list[Finding]:
+        findings: list[Finding] = []
+        for record in records:
+            path = record.url.split("?", 1)[0].split("#", 1)[0]
+            # Strip scheme+host so patterns match the path portion (leading
+            # slash preserved: patterns are anchored like "/wp-admin").
+            if "://" in path:
+                rest = path.split("://", 1)[1]
+                path = "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+            for pattern, compiled in self._path_patterns:
+                if compiled.search(path):
+                    findings.append(
+                        Finding(
+                            finding_type="vuln_path",
+                            severity="medium",
+                            confidence=_CONF_PATH,
+                            location=record.url,
+                            detail=(
+                                f"Request to suspicious path matched pattern {pattern!r} "
+                                f"(status {record.response_status})"
+                            ),
+                            value_preview=path[:80],
+                            matched_pattern=pattern,
+                            source="network",
+                            risk=risk_for("vuln_path"),
+                        )
+                    )
+                    break  # one finding per record, first matching pattern wins
+        return findings
+
+
+def open_cve_db(db_path: Path) -> CveDatabase | None:
+    """Open the CVE cache, or return ``None`` when it is missing/unusable.
+
+    A missing file is the normal pre-sync state and is not an error; a
+    corrupt file logs a warning and also degrades to ``None`` (PLAN §3.4:
+    scan continues without CVE data).
+    """
+    if not db_path.exists():
+        log.debug("CVE cache not found at %s; CVE lookups disabled (run `wess sync-cache`)", db_path)
+        return None
+    try:
+        return CveDatabase(db_path)
+    except Exception as e:  # any sqlite failure degrades to no CVE data
+        log.warning("CVE cache at %s is unusable (%s); CVE lookups disabled", db_path, e)
+        return None
+
+
+__all__ = ["VulnMatcher", "fingerprint_header", "open_cve_db"]

@@ -30,13 +30,15 @@ wess/
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/stop)
-│   │   ├── orchestrator.py # run_scan: browser lifecycle → walk → match → report
+│   │   ├── network.py      # Passive network capture (v0.2: request/response records)
+│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
-│   │       └── secret_matcher.js  # JS: regex + Shannon entropy matching
+│   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
+│   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
 │   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance)
@@ -54,7 +56,8 @@ wess/
     │       ├── circular.html   # Circular JS object graph
     │       ├── shadow.html     # Shadow DOM + ghp_ secret
     │       ├── exclusions.html # Exclusion pattern + high-entropy non-secret
-    │       └── longpoll.html   # SPA-like: holds a connection open (never idles)
+    │       ├── longpoll.html   # SPA-like: holds a connection open (never idles)
+    │       └── apache.html     # Apache Server header + /wp-admin reference (v0.2)
     ├── node/
     │   └── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     ├── test_config.py      # Config model + validation tests
@@ -66,6 +69,8 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
+    ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
+    ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
     └── test_integration.py # Real Chromium tests (@pytest.mark.integration)
 ```
@@ -158,6 +163,17 @@ a `risk` key, and HTML adds a `Risk` table column.
 
 Non-console formats exclude the `matched_pattern` and `source` fields
 (internal details not useful in reports).
+
+`cve_match` findings also carry a `references` list of source URLs
+reconstructed from the cached CVE identifiers: the NVD detail page
+(`https://nvd.nist.gov/vuln/detail/<CVE-ID>`) and, when the cache has a
+GHSA id for the CVE, the GitHub Advisory
+(`https://github.com/advisories/<GHSA-ID>`). All four formats render
+them: the console prints a `refs:` line per finding, CSV a
+`; `-separated `references` column, JSON a `references` array, and HTML
+a `References` column of clickable links labelled `CVE-…` / `GHSA-…`.
+Findings without CVE provenance (secrets, `vuln_header`, `vuln_path`)
+carry no references.
 
 ### Risk mapping
 
@@ -264,11 +280,19 @@ row.nvd_url()  # https://nvd.nist.gov/vuln/detail/CVE-2024-0001
 row.github_advisory_url()  # https://github.com/advisories/GHSA-abcd-efgh-ijkl (None without ghsa_id)
 ```
 
+Scan reports reuse these helpers: every `cve_match` finding's
+`references` list is built from them (see [Output
+formats](#output-formats)).
+
 After a sync, the CLI prints a provenance summary (per-source row counts
 plus a sample row with its reconstructed URLs).
 
-The cache is used by `wess scan` for offline CVE lookups (v0.2b). Until
-then, `sync-cache` populates the DB but scans do not query it yet.
+`wess scan` uses the cache for offline CVE lookups: fingerprinted
+product/version pairs from response headers are resolved against the
+cache's product aliases and range-checked against stored CVEs
+(`cve_match` findings). If the cache DB does not exist yet, the scan
+proceeds without CVE lookups — header and path findings are still
+emitted.
 
 Exit codes: `0` = success, `2` = sync error or unknown source.
 
@@ -339,16 +363,20 @@ Constraints enforced per field:
 | `walker.max_properties_per_level` | integer > 0 |
 | `--output-format` | one of `console`, `csv`, `json`, `html` |
 
-## How It Works (v0.1)
+## How It Works (v0.2)
 
 1. **Browser launch** — Playwright launches headless Chromium with a fixed
    User-Agent and no cookies.
-2. **Page load** — Navigate to the target URL, wait for the `load` event,
+2. **Network interceptor attach** — Before navigation, a network
+   interceptor registers `request` / `response` / `responsefinished`
+   handlers on the page so every request made during page load is captured
+   (method, URL, resource type, request/response headers, body preview).
+3. **Page load** — Navigate to the target URL, wait for the `load` event,
    then settle on `networkidle` (500 ms without in-flight requests) as a
    best-effort wait. If the page keeps a persistent connection open
    (polling, WebSockets, telemetry) and never reaches `networkidle`, the
    walk proceeds with the partial state instead of timing out.
-3. **JS object graph walk** — A single `page.evaluate()` call runs a JS
+4. **JS object graph walk** — A single `page.evaluate()` call runs a JS
    function in the page context that:
    - Traverses `window` properties up to `max_depth` levels.
    - Skips DOM nodes (`instanceof Node`) but descends into `shadowRoot`
@@ -369,7 +397,39 @@ Constraints enforced per field:
        Note: Assuming that private-keys/API-keys are strings with random characters, Shannon entropy is useful as it helps measure that randomness. Higher values indicate more randomness and lower values indicate more structure or predictability.
      - **Exclusions** — if the key or value matches an exclusion pattern,
        no finding is produced.
-4. **Report** — Findings are printed to the console with severity, type,
+5. **Vulnerability matching** — The captured network records are matched
+   against the `network` configuration:
+   - **Header fingerprinting** — each configured `fingerprint_headers`
+     value is parsed for a `Product/Version` pair (e.g.
+     `Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version
+     `2.4.49`). One `vuln_header` finding (info, confidence 0.8) is
+     emitted per unique product/version pair. By default the headers
+     `Server`, `X-Powered-By`, `X-AspNet-Version`,
+     `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`, and
+     `X-Generator` are inspected.
+   - **Suspicious paths** — each request URL is searched against the
+     configured `suspicious_paths` regexes (e.g. `/wp-admin`, `/\.env`,
+     `/.svn`, `/phpinfo`, `/xmlrpc.php`, `/server-status`,
+     `/credentials.json`). A match yields a `vuln_path` finding (medium,
+     confidence 0.7); the first matching pattern wins per record. The
+     default list covers 31 patterns spanning source-control leaks,
+     admin consoles, debug endpoints, and credential/key files.
+   - **Offline CVE lookup** — when the local CVE cache
+     (`wess sync-cache`) is available, the fingerprinted product/version
+     is resolved against the cache's product aliases and range-checked
+     against stored CVEs. A bare vendor token that covers many CPE
+     products (e.g. `Apache`) resolves to the vendor's flagship product
+     or a curated server-header product (HTTP Server — never an
+     unrelated product like Apache Roller). A version inside a CVE's
+     range yields a
+     `cve_match` finding (confidence 0.9, severity from the CVE's CVSS
+     score or label); a version adjacent to a range boundary (±1 patch)
+     yields an informational `cve_match` (confidence 0.4). Each
+     `cve_match` carries `references` — the NVD detail URL and, when
+     cached, the GitHub Advisory URL for the CVE — shown in every
+     report format. Without a cache DB the scan still emits header and
+     path findings.
+6. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from `risk_mapping.json` by finding type.
 
@@ -381,7 +441,7 @@ Constraints enforced per field:
 make test
 ```
 
-Runs `uv run pytest -q -n auto` (239 tests, parallelized via pytest-xdist) and `node tests/node/secret_matcher.test.js` (11 tests).
+Runs `uv run pytest -q -n auto` (parallelized via pytest-xdist) and `node tests/node/secret_matcher.test.js`.
 
 ### Python tests (pytest)
 

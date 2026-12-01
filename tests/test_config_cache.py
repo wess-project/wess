@@ -33,6 +33,12 @@ class TestCacheConfigModel:
         with pytest.raises(ValidationError):
             CacheConfig(unknown_field="x")  # type: ignore[call-arg]
 
+    def test_db_path_expands_user(self) -> None:
+        # Scan and sync must open the same file: ~ resolves at the model.
+        cfg = CacheConfig(db_path=Path("~/.wess/cve_cache.db"))
+        assert cfg.db_path == Path.home() / ".wess/cve_cache.db"
+        assert "~" not in str(cfg.db_path)
+
 
 class TestDefaultConfigParity:
     """The _check_section parity check must pass for the cache section."""
@@ -41,7 +47,7 @@ class TestDefaultConfigParity:
         # load_config(None, ...) reads default.yaml and validates all sections.
         cfg = load_config(None, {"target_url": "https://example.com"})
         assert isinstance(cfg.cache, CacheConfig)
-        assert cfg.cache.db_path == Path("~/.wess/cve_cache.db")
+        assert cfg.cache.db_path == Path.home() / ".wess/cve_cache.db"  # ~ is expanded
         assert cfg.cache.nvd_api_key == ""
         assert cfg.cache.sync_timeout_seconds == 60
 

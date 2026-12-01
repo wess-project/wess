@@ -1,0 +1,217 @@
+"""Passive network capture during page load (v0.2).
+
+Records every request/response the browser makes while the target page
+loads. Listeners attach to the page *before* ``page.goto()`` so no request
+is missed (PLAN §3.2).
+
+Design decisions (PLAN §3.2):
+- **Event timing** - ``request`` / ``response`` / ``requestfinished``
+  handlers registered before navigation. Playwright fires no
+  ``responsefinished`` event (the documented sequence for a successful
+  response is ``request`` -> ``response`` -> ``requestfinished``), so the
+  completion hook is ``requestfinished``.
+- **Body capture** - ``requestfinished`` -> ``response.body()`` -> first
+  ``capture_body_preview_bytes`` of the decoded text. Binary responses
+  (images, PDFs, ...) are stored as a ``"[binary: N bytes]"`` placeholder
+  instead of a decoded preview.
+- **Redirect chains** - Playwright fires events for every hop; all hops
+  are recorded. Path matching later uses each record's own URL.
+- **WebSocket** - out of scope for v0.x; detected requests are logged at
+  debug level.
+- **Memory** - a typical page load (~50-200 requests) fits comfortably in
+  a list; no streaming.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+from playwright.async_api import Page, Request, Response
+
+from wess.cli.config import NetworkConfig
+from wess.utils.logging import get_logger
+
+# Playwright's Response is a thin Python wrapper; a private attribute is
+# safe to stash the pending record between the response and
+# requestfinished callbacks.
+_WESS_PENDING = "_wess_pending"
+
+#: One response header entry as returned by ``response.headers_array()``:
+#: a ``{name, value}`` pair. The raw list preserves duplicate header names
+#: (e.g. a proxy adding its own ``Server`` header after the origin's),
+#: which the ``response.headers`` dict form merges into one value.
+Header = dict[str, str]
+
+log = get_logger("network")
+
+
+@dataclass
+class NetworkRecord:
+    """One captured request/response pair."""
+
+    request_id: str
+    method: str
+    url: str
+    resource_type: str  # "document" | "script" | "stylesheet" | "xhr" | "fetch" | ...
+    request_headers: dict[str, str]
+    response_status: int
+    response_headers: dict[str, str]
+    response_header_list: list[Header]
+    response_body_preview: str  # <= capture_body_preview_bytes, text only
+    timestamp_ms: float
+    initiator_type: str  # "parser" | "script" | "other"
+
+
+@dataclass
+class _PendingRequest:
+    """Mutable state accumulated between the ``request`` and ``requestfinished`` events."""
+
+    request_id: str
+    method: str
+    url: str
+    resource_type: str
+    request_headers: dict[str, str]
+    timestamp_ms: float
+    initiator_type: str
+    response_status: int = 0
+    response_headers: dict[str, str] = field(default_factory=dict)
+    response_header_list: list[Header] = field(default_factory=list)
+    response_body_preview: str = ""
+
+
+#: Content types that are never meaningful as a text preview.
+_BINARY_PREFIXES = ("image/", "video/", "audio/", "application/octet-stream", "font/")
+_BINARY_EXACT = ("application/pdf", "application/zip", "application/gzip")
+
+
+def _is_binary(content_type: str) -> bool:
+    ct = content_type.lower().split(";", 1)[0].strip()
+    return ct.startswith(_BINARY_PREFIXES) or ct in _BINARY_EXACT
+
+
+class NetworkInterceptor:
+    """Captures network traffic on a Playwright page.
+
+    Attach before ``page.goto()``; read ``records`` after the page has
+    settled.
+    """
+
+    def __init__(self, config: NetworkConfig) -> None:
+        self.records: list[NetworkRecord] = []
+        self._config = config
+        # URL -> pending requests still awaiting their requestfinished event.
+        self._pending: dict[str, list[_PendingRequest]] = {}
+        self._next_id = 0
+
+    # -- attachment ----------------------------------------------------------
+
+    def attach(self, page: Page) -> None:
+        """Register the event handlers. Must be called before ``page.goto()``.
+
+        Handlers are registered on the *page*, not ``page.main_frame``:
+        Playwright's ``Frame.on`` overloads do not accept these event
+        names at runtime (the call is silently dropped), while
+        ``Page.on`` accepts them and fires for the main frame's traffic.
+        """
+        page.on("request", self._on_request)
+        page.on("response", self._on_response)
+        page.on("requestfinished", self._on_request_finished)
+        log.debug("network interceptor attached")
+
+    # -- event handlers ------------------------------------------------------
+
+    def _on_request(self, request: Request) -> None:
+        if request.resource_type == "websocket":
+            log.debug("websocket request (out of scope for v0.x): %s", request.url)
+            return
+        self._next_id += 1
+        pending = _PendingRequest(
+            request_id=f"req-{self._next_id:04d}",
+            method=request.method,
+            url=request.url,
+            resource_type=request.resource_type,
+            request_headers=dict(request.headers),
+            timestamp_ms=time.monotonic() * 1000,
+            initiator_type="other",
+        )
+        self._pending.setdefault(request.url, []).append(pending)
+
+    def _on_response(self, response: Response) -> None:
+        pending = self._pop_pending(response.request.url)
+        if pending is None:
+            return
+        pending.response_status = response.status
+        pending.response_headers = dict(response.headers)
+        # Stash the pending record on the response object so the
+        # requestfinished handler (a different callback) can retrieve it.
+        # The raw header list (with duplicates preserved) is captured
+        # there, because the dict form merges duplicate header names.
+        setattr(response, _WESS_PENDING, pending)
+
+    async def _on_request_finished(self, request: Request) -> None:
+        """Completion hook: pair the finished request with its response.
+
+        Playwright fires ``requestfinished`` after the response body has
+        been downloaded; ``request.response()`` then resolves to the
+        Response object the ``response`` event stashed the pending record
+        on, so no cross-callback state is lost.
+        """
+        response = await request.response()
+        if response is None:
+            return
+        pending = getattr(response, _WESS_PENDING, None)
+        if pending is None:
+            return
+        try:
+            pending.response_header_list = list(await response.headers_array())
+        except Exception:
+            # headers_array() can fail if the response was closed early;
+            # the dict form is still available.
+            pending.response_header_list = [{"name": k, "value": v} for k, v in pending.response_headers.items()]
+        pending.response_body_preview = await self._capture_body(response)
+        self.records.append(
+            NetworkRecord(
+                request_id=pending.request_id,
+                method=pending.method,
+                url=pending.url,
+                resource_type=pending.resource_type,
+                request_headers=pending.request_headers,
+                response_status=pending.response_status,
+                response_headers=pending.response_headers,
+                response_header_list=pending.response_header_list,
+                response_body_preview=pending.response_body_preview,
+                timestamp_ms=pending.timestamp_ms,
+                initiator_type=pending.initiator_type,
+            )
+        )
+
+    # -- body capture --------------------------------------------------------
+
+    async def _capture_body(self, response: Response) -> str:
+        """Return the body preview: first N bytes of text, or a binary placeholder."""
+        limit = self._config.capture_body_preview_bytes
+        content_type = response.headers.get("content-type", "")
+        try:
+            body = await response.body()
+        except Exception as e:
+            log.debug("body capture failed for %s: %s", response.request.url, e)
+            return ""
+        if _is_binary(content_type):
+            return f"[binary: {len(body)} bytes]"
+        return body.decode("utf-8", errors="replace")[:limit]
+
+    # -- helpers ---------------------------------------------------------------
+
+    def _pop_pending(self, url: str) -> _PendingRequest | None:
+        """Pop the oldest pending request for *url* (FIFO per URL)."""
+        queue = self._pending.get(url)
+        if not queue:
+            return None
+        pending = queue.pop(0)
+        if not queue:
+            del self._pending[url]
+        return pending
+
+
+__all__ = ["NetworkInterceptor", "NetworkRecord"]

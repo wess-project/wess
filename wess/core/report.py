@@ -54,6 +54,8 @@ def render_console(findings: list[Finding], console: Console) -> None:
             if f.value_preview:
                 console.print(f"      value: [dim]{f.value_preview}[/dim]")
             console.print(f"      risk: [dim]{f.risk}[/dim]")
+            if f.references:
+                console.print(f"      refs: {'  '.join(f.references)}")
     else:
         console.print("\n  [green]✓[/green] No secrets detected in JS object graph")
 
@@ -70,16 +72,23 @@ _CSV_FIELDS = (
     "detail",
     "value_preview",
     "risk",
+    "references",
 )
 
 
 def render_csv(findings: list[Finding]) -> str:
-    """Render findings as a CSV string (header + one row per finding, excludes matched_pattern)."""
+    """Render findings as a CSV string (header + one row per finding, excludes matched_pattern).
+
+    ``references`` is a ``; ``-joined list of source URLs (empty when the
+    finding has none).
+    """
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=_CSV_FIELDS, lineterminator="\n")
     writer.writeheader()
     for f in findings:
-        writer.writerow({k: v for k, v in asdict(f).items() if k in _CSV_FIELDS})
+        row = {k: v for k, v in asdict(f).items() if k in _CSV_FIELDS}
+        row["references"] = "; ".join(f.references)
+        writer.writerow(row)
     return buf.getvalue()
 
 
@@ -126,6 +135,14 @@ tr:nth-child(even) {{ background: #f9fafb; }}
 """
 
 
+def _references_html(references: tuple[str, ...]) -> str:
+    """Render source URLs as clickable links labelled by their identifier (CVE-…, GHSA-…)."""
+    if not references:
+        return "—"
+    esc = _html.escape
+    return "<br>".join(f'<a href="{esc(u)}">{esc(u.rsplit("/", 1)[-1])}</a>' for u in references)
+
+
 def render_html(findings: list[Finding], url: str) -> str:
     """Render findings as a self-contained HTML document (no JavaScript)."""
     if findings:
@@ -141,12 +158,13 @@ def render_html(findings: list[Finding], url: str) -> str:
                 f"<td>{esc(f.detail)}</td>"
                 f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
                 f"<td>{esc(f.risk)}</td>"
+                f"<td>{_references_html(f.references)}</td>"
                 "</tr>"
             )
         table = (
             "<table>\n<thead><tr>"
             "<th>Severity</th><th>Type</th><th>Confidence</th><th>Location</th>"
-            "<th>Detail</th><th>Value</th><th>Risk</th>"
+            "<th>Detail</th><th>Value</th><th>Risk</th><th>References</th>"
             "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
         )
     else:

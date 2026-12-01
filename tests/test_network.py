@@ -1,0 +1,252 @@
+"""Unit tests for the network interceptor (core/network.py) with a mocked Playwright page.
+
+No browser is launched: the page is an AsyncMock and the request/response
+objects are SimpleNamespace stand-ins carrying only the attributes the
+interceptor reads.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from wess.cli.config import NetworkConfig
+from wess.core.network import NetworkInterceptor, NetworkRecord, _is_binary
+
+
+def make_config(**overrides: Any) -> NetworkConfig:
+    base = {"fingerprint_headers": ["Server"], "suspicious_paths": ["/wp-admin"], "capture_body_preview_bytes": 64}
+    base.update(overrides)
+    return NetworkConfig(**base)
+
+
+def make_request(url: str = "http://example.com/", method: str = "GET", resource_type: str = "document") -> Any:
+    return SimpleNamespace(
+        url=url,
+        method=method,
+        resource_type=resource_type,
+        headers={"user-agent": "test"},
+        initiator="parser",
+        response=AsyncMock(return_value=None),
+    )
+
+
+def make_response(
+    request: Any, status: int = 200, headers: dict[str, str] | None = None, body: bytes = b"hello"
+) -> Any:
+    h = headers or {"content-type": "text/html"}
+    return SimpleNamespace(
+        request=request,
+        status=status,
+        headers=h,
+        headers_array=AsyncMock(return_value=[SimpleNamespace(name=k, value=v) for k, v in h.items()]),
+        body=AsyncMock(return_value=body),
+    )
+
+
+async def _drive(interceptor: NetworkInterceptor, page: Any, request: Any, response: Any) -> None:
+    """Simulate the Playwright event sequence for one request/response pair."""
+    interceptor._on_request(request)
+    interceptor._on_response(response)
+    request.response = AsyncMock(return_value=response)
+    await interceptor._on_request_finished(request)
+
+
+class TestAttach:
+    async def test_registers_all_three_handlers(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+        page.on.assert_any_call("request", interceptor._on_request)
+        page.on.assert_any_call("response", interceptor._on_response)
+        page.on.assert_any_call("requestfinished", interceptor._on_request_finished)
+        assert page.on.call_count == 3
+
+
+class TestEventCapture:
+    async def test_single_request_produces_record(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request(url="http://example.com/index.html")
+        response = make_response(request, status=200, body=b"<html>hi</html>")
+        await _drive(interceptor, page, request, response)
+
+        assert len(interceptor.records) == 1
+        record = interceptor.records[0]
+        assert isinstance(record, NetworkRecord)
+        assert record.request_id == "req-0001"
+        assert record.method == "GET"
+        assert record.url == "http://example.com/index.html"
+        assert record.resource_type == "document"
+        assert record.request_headers == {"user-agent": "test"}
+        assert record.response_status == 200
+        assert record.response_headers["content-type"] == "text/html"
+        assert record.response_body_preview == "<html>hi</html>"
+        assert record.timestamp_ms > 0
+        assert record.initiator_type == "other"
+
+    async def test_multiple_requests_keep_order(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        for i in range(3):
+            request = make_request(url=f"http://example.com/{i}.js", resource_type="script")
+            response = make_response(request, body=b"var x=1;")
+            await _drive(interceptor, page, request, response)
+
+        assert [r.request_id for r in interceptor.records] == ["req-0001", "req-0002", "req-0003"]
+        assert [r.resource_type for r in interceptor.records] == ["script", "script", "script"]
+
+    async def test_concurrent_requests_same_url(self) -> None:
+        # Two in-flight requests to the same URL (e.g. cache-busting query
+        # strings produce different URLs, but retries share one): the
+        # requestfinished events must pair up FIFO.
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        r1 = make_request(url="http://example.com/data")
+        r2 = make_request(url="http://example.com/data")
+        resp1 = make_response(r1, body=b"first")
+        resp2 = make_response(r2, body=b"second")
+        interceptor._on_request(r1)
+        interceptor._on_request(r2)
+        interceptor._on_response(resp1)
+        interceptor._on_response(resp2)
+        r1.response = AsyncMock(return_value=resp1)
+        r2.response = AsyncMock(return_value=resp2)
+        await interceptor._on_request_finished(r1)
+        await interceptor._on_request_finished(r2)
+
+        assert [r.response_body_preview for r in interceptor.records] == ["first", "second"]
+        assert [r.request_id for r in interceptor.records] == ["req-0001", "req-0002"]
+
+    async def test_websocket_requests_are_skipped(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request(url="ws://example.com/socket", resource_type="websocket")
+        interceptor._on_request(request)
+        assert interceptor.records == []
+        assert interceptor._pending == {}
+
+    async def test_response_without_request_is_ignored(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request(url="http://example.com/missing")
+        response = make_response(request)
+        # requestfinished without a preceding request event: the response
+        # carries no stashed pending record, so nothing is recorded.
+        request.response = AsyncMock(return_value=response)
+        await interceptor._on_request_finished(request)
+        assert interceptor.records == []
+
+    async def test_request_finished_without_response_is_ignored(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request(url="http://example.com/noserver")
+        # requestfinished fires but the request has no response (e.g. it
+        # was aborted): nothing is recorded.
+        request.response = AsyncMock(return_value=None)
+        await interceptor._on_request_finished(request)
+        assert interceptor.records == []
+
+
+class TestBodyCapture:
+    async def test_text_body_truncated_to_limit(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config(capture_body_preview_bytes=8))
+        interceptor.attach(page)
+
+        request = make_request()
+        response = make_response(request, body=b"0123456789abcdef")
+        await _drive(interceptor, page, request, response)
+
+        assert interceptor.records[0].response_body_preview == "01234567"
+
+    async def test_binary_body_gets_placeholder(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request(url="http://example.com/logo.png", resource_type="image")
+        response = make_response(request, headers={"content-type": "image/png"}, body=b"\x89PNG" + b"\x00" * 100)
+        await _drive(interceptor, page, request, response)
+
+        assert interceptor.records[0].response_body_preview == "[binary: 104 bytes]"
+
+    async def test_binary_placeholder_for_pdf(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request(url="http://example.com/doc.pdf")
+        response = make_response(request, headers={"content-type": "application/pdf"}, body=b"%PDF-1.4")
+        await _drive(interceptor, page, request, response)
+
+        assert interceptor.records[0].response_body_preview == "[binary: 8 bytes]"
+
+    async def test_body_fetch_failure_yields_empty_preview(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request()
+        response = make_response(request)
+        response.body = AsyncMock(side_effect=Exception("stream closed"))
+        await _drive(interceptor, page, request, response)
+
+        assert interceptor.records[0].response_body_preview == ""
+
+    async def test_non_utf8_body_decoded_with_replacement(self) -> None:
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        request = make_request()
+        response = make_response(request, body=b"\xff\xfe invalid")
+        await _drive(interceptor, page, request, response)
+
+        assert "\ufffd" in interceptor.records[0].response_body_preview
+
+
+class TestIsBinary:
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            "image/png",
+            "image/jpeg; charset=binary",
+            "video/mp4",
+            "audio/ogg",
+            "application/octet-stream",
+            "font/woff2",
+            "application/pdf",
+            "application/zip",
+        ],
+    )
+    def test_binary_types(self, content_type: str) -> None:
+        assert _is_binary(content_type)
+
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            "text/html",
+            "text/html; charset=utf-8",
+            "application/json",
+            "text/plain",
+            "",
+        ],
+    )
+    def test_text_types(self, content_type: str) -> None:
+        assert not _is_binary(content_type)

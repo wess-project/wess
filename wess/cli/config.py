@@ -121,6 +121,12 @@ class CacheConfig(BaseModel):
     nvd_api_key: str = ""
     sync_timeout_seconds: int = Field(default=1, gt=0)  # sentinel: real value in default.yaml
 
+    @field_validator("db_path")
+    @classmethod
+    def _expand_db_path(cls, value: Path) -> Path:
+        """Resolve ``~`` so scan and sync always open the same file."""
+        return value.expanduser()
+
 
 class ScanConfig(BaseModel):
     """Top-level scan configuration."""

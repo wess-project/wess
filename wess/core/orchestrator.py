@@ -1,4 +1,9 @@
-"""Scan orchestration: browser lifecycle → JS walk → report.
+"""Scan orchestration: browser lifecycle → network capture → JS walk →
+secret + vulnerability matching → report.
+
+v0.2 adds passive network capture: the interceptor attaches before
+navigation, and after the walk the captured records are matched for
+server fingerprints, suspicious paths, and offline CVE lookups.
 
 Exit codes:
     0 = scan completed (no findings, or findings below --fail-on threshold)
@@ -15,8 +20,10 @@ from rich.console import Console
 
 from wess.cli.config import ScanConfig
 from wess.core.browser import BrowserController
+from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
 from wess.core.scanner.secret import Finding, SecretScanner
+from wess.core.scanner.vuln import VulnMatcher, open_cve_db
 from wess.core.walker import walk_and_match
 from wess.utils.logging import get_logger
 
@@ -69,15 +76,29 @@ async def run_scan(config: ScanConfig, console: Console, output_format: str = "c
         log.exception("browser start failed")
         return 2
 
+    # Open the CVE cache (offline lookups only). A missing cache is the
+    # normal pre-sync state: the scan continues without CVE data.
+    cve_db = open_cve_db(config.cache.db_path)
+
     try:
         async with ctrl:
+            # Attach network capture BEFORE navigation so no request is missed.
+            interceptor = NetworkInterceptor(config.network)
+            interceptor.attach(ctrl.page)
+
             await ctrl.navigate(url)
             title = await ctrl.title()
             console.print(f"  [green]✓[/green] Page loaded: [italic]{title}[/italic]")
+            log.warning("captured %d network record(s)", len(interceptor.records))
 
             # JS object graph traversal + secret matching (in-browser).
             raw_findings = await walk_and_match(ctrl.page, config.walker, config.secrets)
             findings = SecretScanner().scan(raw_findings)
+
+            # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
+            vuln_findings = VulnMatcher(config.network, db=cve_db).match(interceptor.records)
+            findings.extend(vuln_findings)
+            findings.sort(key=lambda f: f.confidence, reverse=True)
 
             if output_format == "console":
                 render_report(findings, format="console", console=console, url=url)

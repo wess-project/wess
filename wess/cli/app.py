@@ -222,7 +222,7 @@ def sync_cache(
         overrides = {"cache": {"db_path": db_path}}
     cfg = _load_or_exit(None, overrides)
 
-    db_path_resolved = cfg.cache.db_path.expanduser()
+    db_path_resolved = cfg.cache.db_path
     try:
         db = CveDatabase(db_path_resolved)
     except Exception as e:

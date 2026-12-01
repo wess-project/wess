@@ -22,6 +22,7 @@ def make_finding(
     matched_pattern: str = "AKIA[A-Z0-9]{16}",
     source: str = "js_walk",
     risk: str = "A live secret value was exposed in the page's JS object graph.",
+    references: tuple[str, ...] = (),
 ) -> Finding:
     return Finding(
         finding_type=finding_type,
@@ -33,6 +34,7 @@ def make_finding(
         matched_pattern=matched_pattern,
         source=source,
         risk=risk,
+        references=references,
     )
 
 
@@ -62,6 +64,19 @@ class TestRenderConsole:
         console = make_console()
         render_console([make_finding(severity="critical")], console)
         assert "CRITICAL" in console.export_text()
+
+    def test_references_printed(self) -> None:
+        console = make_console()
+        f = make_finding(references=("https://nvd.nist.gov/vuln/detail/CVE-2024-0001",))
+        render_console([f], console)
+        text = console.export_text()
+        assert "refs:" in text
+        assert "https://nvd.nist.gov/vuln/detail/CVE-2024-0001" in text
+
+    def test_no_refs_line_without_references(self) -> None:
+        console = make_console()
+        render_console([make_finding()], console)
+        assert "refs:" not in console.export_text()
 
 
 class TestRenderCsv:
@@ -94,6 +109,22 @@ class TestRenderCsv:
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)
         assert rows[0]["detail"] == 'He said "hello", ok?'
+
+    def test_references_column(self) -> None:
+        f = make_finding(
+            references=(
+                "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
+                "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
+            )
+        )
+        rows = list(csv.DictReader(io.StringIO(render_csv([f]))))
+        assert rows[0]["references"] == (
+            "https://nvd.nist.gov/vuln/detail/CVE-2024-0001; https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
+        )
+
+    def test_references_empty_when_absent(self) -> None:
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()]))))
+        assert rows[0]["references"] == ""
 
     def test_matched_pattern_excluded(self) -> None:
         text = render_csv([make_finding()])
@@ -132,8 +163,18 @@ class TestRenderJson:
             "detail",
             "value_preview",
             "risk",
+            "references",
         }
         assert set(data[0].keys()) == expected_keys
+
+    def test_references_array(self) -> None:
+        f = make_finding(references=("https://nvd.nist.gov/vuln/detail/CVE-2024-0001",))
+        data = json.loads(render_json([f]))
+        assert data[0]["references"] == ["https://nvd.nist.gov/vuln/detail/CVE-2024-0001"]
+
+    def test_references_empty_array_when_absent(self) -> None:
+        data = json.loads(render_json([make_finding()]))
+        assert data[0]["references"] == []
 
     def test_matched_pattern_excluded(self) -> None:
         data = json.loads(render_json([make_finding()]))
@@ -191,6 +232,23 @@ class TestRenderHtml:
     def test_source_column_excluded(self) -> None:
         html = render_html([make_finding()], "https://example.com")
         assert "<th>Source</th>" not in html
+
+    def test_references_rendered_as_links(self) -> None:
+        f = make_finding(
+            references=(
+                "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
+                "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
+            )
+        )
+        html = render_html([f], "https://example.com")
+        assert "<th>References</th>" in html
+        assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2024-0001">CVE-2024-0001</a>' in html
+        assert '<a href="https://github.com/advisories/GHSA-aaaa-bbbb-cccc">GHSA-aaaa-bbbb-cccc</a>' in html
+
+    def test_references_empty_placeholder(self) -> None:
+        html = render_html([make_finding()], "https://example.com")
+        assert "<th>References</th>" in html
+        assert "<td>—</td></tr>" in html  # references cell placeholder, no links
 
 
 class TestRenderReport:

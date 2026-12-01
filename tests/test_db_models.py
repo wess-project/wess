@@ -178,9 +178,7 @@ class TestLookup:
     def test_exact_match_min_equals_max(self, db: CveDatabase) -> None:
         # version_min == version_max is an exact match (the dominant NVD CPE
         # pattern): only the stored version is affected.
-        db.upsert_cves(
-            [CveRow("CVE-2024-0001", "apache httpd", "2.4.49", "2.4.49", 9.8, "desc", "2024-01-01", "nvd")]
-        )
+        db.upsert_cves([CveRow("CVE-2024-0001", "apache httpd", "2.4.49", "2.4.49", 9.8, "desc", "2024-01-01", "nvd")])
         assert len(db.lookup_cves("apache httpd", "2.4.49")) == 1
         # A newer version does NOT match an exact-match row.
         assert db.lookup_cves("apache httpd", "2.4.50") == []
@@ -319,6 +317,57 @@ class TestAliasResolution:
             ]
         )
         assert db.resolve_product("newvendor") == "newproduct"
+
+    @staticmethod
+    def _row(cve_id: str, product: str, vendor: str, product_name: str) -> CveRow:
+        return CveRow(
+            cve_id,
+            product,
+            "1.0",
+            "2.0",
+            5.0,
+            "desc",
+            "2024-01-01",
+            "nvd",
+            vendor=vendor,
+            product_name=product_name,
+        )
+
+    def test_ambiguous_vendor_token_not_mapped(self, db: CveDatabase) -> None:
+        # Several products share the vendor: the bare token must not
+        # resolve to an arbitrary one, while full pair keys still work.
+        db.upsert_cves(
+            [
+                self._row("CVE-2024-0001", "acme widget", "acme", "widget"),
+                self._row("CVE-2024-0002", "acme gadget", "acme", "gadget"),
+            ]
+        )
+        assert db.resolve_product("acme") is None
+        assert db.resolve_product("acme widget") == "acme widget"
+        assert db.resolve_product("acme gadget") == "acme gadget"
+
+    def test_flagship_product_wins_vendor_token(self, db: CveDatabase) -> None:
+        # product_name == vendor identifies the vendor's flagship; it
+        # claims the bare token regardless of insertion order.
+        db.upsert_cves(
+            [
+                self._row("CVE-2024-0001", "foo bar", "foo", "bar"),
+                self._row("CVE-2024-0002", "foo foo", "foo", "foo"),
+            ]
+        )
+        assert db.resolve_product("foo") == "foo foo"
+
+    def test_curated_apache_vendor_token(self, db: CveDatabase) -> None:
+        # A "Server: Apache/2.4.x" header means HTTP Server, even when
+        # other Apache products (e.g. Roller) are also in the cache.
+        db.upsert_cves(
+            [
+                self._row("CVE-2024-0001", "apache roller", "apache", "roller"),
+                self._row("CVE-2024-0002", "apache http_server", "apache", "http_server"),
+            ]
+        )
+        assert db.resolve_product("Apache") == "apache http_server"
+        assert db.resolve_product("apache roller") == "apache roller"
 
 
 class TestSyncState:

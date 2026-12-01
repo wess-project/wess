@@ -38,7 +38,13 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """Serve files from PAGES_DIR; /path/to/page.html -> PAGES_DIR/page.html."""
+    """Serve files from PAGES_DIR; /path/to/page.html -> PAGES_DIR/page.html.
+
+    Special routes (v0.2):
+    - ``/apache``: serves the index page with a ``Server: Apache/2.4.49
+      (Ubuntu)`` header for fingerprinting tests.
+    - ``/wp-admin``: a 200 HTML response on a suspicious path.
+    """
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
@@ -54,6 +60,10 @@ class _Handler(BaseHTTPRequestHandler):
             while True:
                 time.sleep(1)
             return
+        if path == "/wp-admin":
+            self._send_html(b"<html><head><title>wp-admin</title></head><body>admin</body></html>")
+            return
+        server_header = "Apache/2.4.49 (Ubuntu)" if path == "/apache.html" else "WessTestServer/1.0"
         target = PAGES_DIR / path.lstrip("/")
         if not target.is_file():
             self.send_error(404, "not found")
@@ -62,6 +72,14 @@ class _Handler(BaseHTTPRequestHandler):
         ctype = "text/html" if target.suffix == ".html" else "application/octet-stream"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Server", server_header)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, body: bytes) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Server", "WessTestServer/1.0")
         self.end_headers()

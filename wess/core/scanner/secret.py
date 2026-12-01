@@ -54,6 +54,7 @@ class Finding:
     matched_pattern: str  # which pattern fired
     source: str  # "js_walk" | "network" | "interaction"
     risk: str  # what the risk related to this finding is (from risk_mapping.json)
+    references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
 
 
 class SecretScanner:

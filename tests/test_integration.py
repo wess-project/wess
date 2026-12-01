@@ -77,7 +77,6 @@ class TestOrchestratorIntegration:
         output = console.export_text()
         assert "Wess Fixture Home" in output
         assert "Scan complete" in output
-        assert "no findings" in output
 
     async def test_scan_unreachable_returns_2(self) -> None:
         cfg = make_cfg("http://127.0.0.1:1/", timeout_seconds=3)
@@ -278,3 +277,45 @@ class TestReportFileOutput:
         assert code == 0
         files = list(nested.glob("*-scan-report.csv"))
         assert len(files) == 1
+
+
+class TestVulnScan:
+    """v0.2: passive network capture yields header, path, and CVE findings."""
+
+    async def test_apache_header_and_wp_admin_path(self, fixture_server: Any, tmp_path: Any) -> None:
+        """The /apache fixture serves an Apache Server header and references
+        /wp-admin; a scan must yield vuln_header, vuln_path, and cve_match
+        findings against the seeded CVE database."""
+        from wess.db.models import CveDatabase, CveRow
+
+        db_path = tmp_path / "cve.db"
+        database = CveDatabase(db_path)
+        database.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "Apache HTTP Server",
+                    "2.4.0",
+                    "2.4.50",
+                    9.8,
+                    "Remote code execution via mod_cgi",
+                    "2024-01-15",
+                    "nvd",
+                    vendor="Apache",
+                    product_name="HTTP Server",
+                    severity_label="critical",
+                )
+            ]
+        )
+        database.close()
+
+        cfg = make_cfg(f"{fixture_server.base_url}/apache.html", cache={"db_path": str(db_path)})
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        text = console.export_text()
+        assert "vuln_header" in text
+        assert "Apache/2.4.49" in text
+        assert "vuln_path" in text
+        assert "cve_match" in text
+        assert "CVE-2024-0001" in text

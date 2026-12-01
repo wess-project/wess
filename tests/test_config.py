@@ -39,17 +39,47 @@ class TestDefaults:
         assert cfg.walker.skip_prototypes is True
         assert cfg.walker.follow_iframes is True
         assert cfg.walker.follow_shadow_dom is True
-        assert cfg.network.fingerprint_headers == ["Server", "X-Powered-By", "X-AspNet-Version"]
+        assert cfg.network.fingerprint_headers == [
+            "Server",
+            "X-Powered-By",
+            "X-AspNet-Version",
+            "X-AspNetMvc-Version",
+            "X-Php-Version",
+            "X-OWA-Version",
+            "X-Generator",
+        ]
         assert cfg.network.suspicious_paths == [
             "/\\.env",
             "/\\.git",
+            "/\\.svn",
+            "/\\.hg",
             "/admin",
             "/wp-admin",
-            "/config\\.php",
+            "/wp-login",
+            "/wp-content",
+            "/xmlrpc\\.php",
+            "/administrator",
             "/phpmyadmin",
+            "/phpinfo",
+            "/config\\.php",
             "/actuator",
             "/swagger",
             "/debug",
+            "/server-status",
+            "/server-info",
+            "/\\.ssh",
+            "/\\.aws",
+            "/\\.npmrc",
+            "/\\.git-credentials",
+            "/\\.netrc",
+            "/\\.htpasswd",
+            "/\\.dockerenv",
+            "/secrets\\.(yml|yaml)",
+            "/credentials\\.json",
+            "/key\\.pem",
+            "/server\\.key",
+            "/private\\.key",
+            "/\\.env\\.(bak|old|local|production|development|dist)",
         ]
         assert cfg.secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
         assert cfg.secrets.value_patterns == [

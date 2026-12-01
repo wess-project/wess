@@ -16,9 +16,9 @@ precedence rules and the validation constraints table.
 |---|---|---|---|
 | `target_url` | str | `""` (required at scan time) | The page to scan. Must be an absolute `http(s)` URL. Usually passed as the `scan <url>` argument rather than in a config file. |
 | `timeout_seconds` | int | `30` | Page load timeout (`page.goto` + the `networkidle` settle wait). Higher values help slow pages; the walk proceeds with partial state if `networkidle` never settles, so this mostly bounds the initial navigation. |
-| `request_delay_ms` | int | `500` | Delay between requests. Reserved for v0.2 network analysis; has no effect in v0.1. |
+| `request_delay_ms` | int | `500` | Delay between requests. Reserved for v0.3 active mode; has no effect in v0.2. |
 | `headless` | bool | `true` | Run Chromium headless. `false` shows the browser window (useful for debugging what the walker sees). |
-| `active` | bool | `false` | Interaction mode (clicking, form filling). Reserved for v0.3; has no effect in v0.1. |
+| `active` | bool | `false` | Interaction mode (clicking, form filling). Reserved for v0.3; has no effect in v0.2. |
 | `output_dir` | path | `./reports` | Directory for non-console report files. Created if missing; must be writable. |
 | `user_agent` | str | `Wess-Audit-Tool/0.1 (...)` | User-Agent sent by the browser. Must be non-empty. |
 
@@ -38,17 +38,24 @@ code 2) and, as defense in depth, skipped in-browser if they slip through.
 | `entropy_min_length` | int | `16` | Minimum string length for the entropy check to apply. Shorter strings are never entropy-flagged regardless of their entropy. |
 | `exclusions` | list[str] | `[]` | If a key **or** value matches any exclusion pattern, no finding is produced. Checked before the other matchers, so exclusions win. Use for known-safe values (e.g. `"placeholder"`, demo keys). |
 
-## `network` (`NetworkConfig`) — reserved, effective in v0.2
+## `network` (`NetworkConfig`)
 
-Network analysis is not implemented in v0.1. These fields are validated and
-accepted now so config files for v0.2 don't need reworking, but **none of
-them has any effect yet**.
+Controls the passive network capture and vulnerability matching that runs
+during every scan. A network interceptor is attached to the page before
+navigation; every request made while the page loads is recorded (method,
+URL, resource type, request/response headers, body preview) and matched
+against these settings.
 
-| Field | Type | Default | Planned impact (v0.2) |
+| Field | Type | Default | Impact |
 |---|---|---|---|
-| `fingerprint_headers` | list[str] | `Server`, `X-Powered-By`, `X-AspNet-Version` | Response headers inspected for fingerprinting/information-leak findings (`vuln_header`). |
-| `suspicious_paths` | list[str] | 9 sensitive-path patterns (`.env`, `.git`, `/admin`, …) | Request paths matched for sensitive-endpoint findings (`vuln_path`). JS-compatible regex. |
-| `capture_body_preview_bytes` | int | `4096` | Max bytes of a response body captured as a preview for findings. Larger → more complete previews, more memory per captured response. |
+| `fingerprint_headers` | list[str] | `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`, `X-Generator` | Response header names inspected for `Product/Version` fingerprints (e.g. `Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version `2.4.49`). Each unique product/version pair yields a `vuln_header` finding (info, confidence 0.8). When a CVE cache is available the pair is also resolved against the cache for `cve_match` findings. |
+| `suspicious_paths` | list[str] | 31 sensitive-path patterns (`.env`, `.git`, `.svn`, `.hg`, `/admin`, `/wp-admin`, `/wp-login`, `/wp-content`, `/xmlrpc.php`, `/administrator`, `/phpmyadmin`, `/phpinfo`, `/config.php`, `/actuator`, `/swagger`, `/debug`, `/server-status`, `/server-info`, `.ssh`, `.aws`, `.npmrc`, `.git-credentials`, `.netrc`, `.htpasswd`, `.dockerenv`, `secrets.yml/yaml`, `credentials.json`, `key.pem`, `server.key`, `private.key`, `.env.bak/old/local/production/development/dist`) | Regexes searched against each request URL (scheme and host stripped). A match yields a `vuln_path` finding (medium, confidence 0.7); the first matching pattern wins per record. Invalid patterns are skipped with a warning. |
+| `capture_body_preview_bytes` | int | `4096` | Max bytes of a text response body captured as a preview. Binary responses (images, video, PDF, zip, …) are stored as a `[binary: N bytes]` placeholder instead. Larger → more complete previews, more memory per captured response. |
+
+The interceptor captures all resource types (`document`, `script`, `style`,
+`image`, `fetch`, …). WebSocket connections are logged at debug level and
+skipped. If a response body cannot be fetched (stream closed), the preview
+is empty rather than an error.
 
 ## `walker` (`WalkerConfig`)
 
@@ -64,16 +71,37 @@ performance knobs: the walk runs in the page context and its cost scales with
 | `follow_iframes` | bool | `true` | Descend into same-origin iframes (cross-origin iframes throw on access and are skipped). `false` limits the walk to the top frame. |
 | `follow_shadow_dom` | bool | `true` | Descend into open `shadowRoot`s. Reading `shadowRoot` is guarded: cross-origin frames throw `SecurityError` and are skipped. `false` skips shadow roots entirely. |
 
-## `cache` (`CacheConfig`) — CVE sync cache (v0.2a)
+## `cache` (`CacheConfig`)
 
-Controls the local CVE cache used by `wess sync-cache` and (from v0.2b)
-offline CVE lookups during scans.
+Controls the local CVE cache populated by `wess sync-cache` and queried
+offline by `wess scan` for `cve_match` findings.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded per-user at use time. |
+| `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded per-user at use time. At scan start the DB is opened if it exists; a missing file means no CVE lookups (header and path findings still work). A corrupt or locked file is logged as a warning and the scan degrades to no CVE lookups. |
 | `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent and the rate limit rises from 5 to 50 requests/5s (page sleep drops from 0.6s to 0.15s). Obtain a key at https://nvd.nist.gov/developers. |
 | `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD or GitHub Advisory. |
+
+### Offline CVE lookup during scans
+
+After the network interceptor has fingerprinted a `Product/Version` pair
+from a response header, the scan resolves it against the cache:
+
+1. **Product resolution** — the header token (e.g. `Apache`) is matched
+   against the cache's product aliases (vendor, `vendor product_name`,
+   package name). An unknown product yields no CVE findings.
+2. **Range check** — the version is compared against every CVE row for the
+   resolved product using semver range semantics (min inclusive, max
+   exclusive unless `version_max_inclusive`). A version inside a range
+   yields a `cve_match` finding (confidence 0.9) with severity from the
+   row's `severity_label` or CVSS score bands (≥9 critical, ≥7 high, ≥4
+   medium, else low).
+3. **Adjacent versions** — when no CVE range contains the version, rows
+   whose range boundary is within ±1 patch of the version (3-component
+   versions only) yield an informational `cve_match` (confidence 0.4) so
+   the user knows the version is close to a known-vulnerable range.
+
+The lookup is fully offline: the scan never contacts NVD or GitHub.
 
 ### Cache row provenance
 
