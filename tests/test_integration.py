@@ -258,8 +258,12 @@ class TestReportFileOutput:
         content = files[0].read_text()
         assert "<!DOCTYPE html>" in content
         assert "<table>" in content
-        assert "<script" not in content.lower()
         assert "<th>Risk</th>" in content
+        # Sort/search controls ship inline: no external scripts, no leaked internals.
+        assert 'id="wess-search"' in content
+        assert "<script>" in content
+        assert "<script src" not in content.lower()
+        assert "AKIA[A-Z0-9]" not in content
 
     async def test_console_writes_no_file(self, fixture_server: Any, tmp_path: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")

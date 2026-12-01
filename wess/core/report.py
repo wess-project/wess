@@ -20,8 +20,6 @@ from wess.core.scanner.secret import Finding
 #: Output format identifiers accepted by ``--output-format``.
 OUTPUT_FORMATS = ("console", "csv", "json", "html")
 
-_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
-
 
 def _severity_color(severity: str) -> str:
     return {"critical": "red", "high": "red", "medium": "yellow", "low": "cyan", "info": "white"}.get(severity, "white")

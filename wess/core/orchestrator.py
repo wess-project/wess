@@ -22,7 +22,7 @@ from wess.cli.config import ScanConfig
 from wess.core.browser import BrowserController
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
-from wess.core.scanner.secret import Finding, SecretScanner
+from wess.core.scanner.secret import Finding, SecretScanner, severity_rank, sort_findings
 from wess.core.scanner.vuln import VulnMatcher, open_cve_db
 from wess.core.walker import walk_and_match
 from wess.utils.logging import get_logger
@@ -42,8 +42,7 @@ def _severity_summary(findings: list[Finding]) -> str:
     counts: dict[str, int] = {}
     for f in findings:
         counts[f.severity] = counts.get(f.severity, 0) + 1
-    order = ["critical", "high", "medium", "low", "info"]
-    parts = [f"{counts[s]} {s}" for s in order if s in counts]
+    parts = [f"{counts[s]} {s}" for s in sorted(counts, key=severity_rank)]
     return ", ".join(parts)
 
 
@@ -98,7 +97,7 @@ async def run_scan(config: ScanConfig, console: Console, output_format: str = "c
             # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
             vuln_findings = VulnMatcher(config.network, db=cve_db).match(interceptor.records)
             findings.extend(vuln_findings)
-            findings.sort(key=lambda f: f.confidence, reverse=True)
+            sort_findings(findings)
 
             if output_format == "console":
                 render_report(findings, format="console", console=console, url=url)

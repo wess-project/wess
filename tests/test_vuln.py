@@ -315,6 +315,112 @@ class TestCveLookup:
         assert cve_findings[0].severity == "critical"  # 9.5 >= 9.0
 
 
+class TestCveSeverityLabels:
+    """CVE-cache severity labels are normalised onto the canonical report scale."""
+
+    async def test_feed_severity_labels_are_normalised(self, db: CveDatabase) -> None:
+        # NVD stores baseSeverity uppercase and GitHub Advisory "MODERATE";
+        # the finding must carry the canonical label so it ranks and colours
+        # like the scanner's own severities.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0006",
+                    "Test Product",
+                    "1.0.0",
+                    "2.0.0",
+                    7.5,
+                    "uppercase label from NVD",
+                    "2024-05-01",
+                    "nvd",
+                    vendor="Test",
+                    product_name="Product",
+                    severity_label="HIGH",
+                ),
+                CveRow(
+                    "CVE-2024-0007",
+                    "Test Product",
+                    "2.0.0",
+                    "3.0.0",
+                    5.0,
+                    "GHSA wording for medium",
+                    "2024-05-02",
+                    "github-advisory",
+                    vendor="Test",
+                    product_name="Product",
+                    severity_label="MODERATE",
+                ),
+                CveRow(
+                    "CVE-2024-0008",
+                    "Test Product",
+                    "3.0.0",
+                    "4.0.0",
+                    9.1,
+                    "unscored label falls through to CVSS",
+                    "2024-05-03",
+                    "nvd",
+                    vendor="Test",
+                    product_name="Product",
+                    severity_label="UNKNOWN",
+                ),
+            ]
+        )
+        matcher = VulnMatcher(make_config(), db=db)
+        records = [
+            make_record(url="http://example.com/a", response_headers={"Server": "Test/1.5.0"}),
+            make_record(url="http://example.com/b", response_headers={"Server": "Test/2.5.0"}),
+            make_record(url="http://example.com/c", response_headers={"Server": "Test/3.5.0"}),
+        ]
+
+        findings = matcher.match(records)
+        cve_findings = [f for f in findings if f.finding_type == "cve_match"]
+        assert len(cve_findings) == 3
+        severities = [f.severity for f in cve_findings]
+        assert "high" in severities
+        assert "medium" in severities
+        assert "critical" in severities  # UNKNOWN label -> CVSS 9.1 >= 9.0
+        assert "HIGH" not in severities and "MODERATE" not in severities
+
+    async def test_cache_labels_sort_with_canonical_severities(self, db: CveDatabase) -> None:
+        # A HIGH-cached CVE must be emitted before the lowercase-label mediums.
+        matcher = VulnMatcher(make_config(), db=db)
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0009",
+                    "Test Product",
+                    "1.0.0",
+                    "2.0.0",
+                    8.1,
+                    "cached as HIGH",
+                    "2024-06-01",
+                    "nvd",
+                    vendor="Test",
+                    product_name="Product",
+                    severity_label="HIGH",
+                ),
+                CveRow(
+                    "CVE-2024-0010",
+                    "Test Product",
+                    "1.0.0",
+                    "2.0.0",
+                    5.0,
+                    "cached as medium",
+                    "2024-06-02",
+                    "nvd",
+                    vendor="Test",
+                    product_name="Product",
+                    severity_label="medium",
+                ),
+            ]
+        )
+        records = [make_record(response_headers={"Server": "Test/1.5.0"})]
+
+        findings = matcher.match(records)
+        cve_findings = [f for f in findings if f.finding_type == "cve_match"]
+        assert [f.severity for f in cve_findings] == ["high", "medium"]
+
+
 class TestSuspiciousPaths:
     async def test_wp_admin_path_yields_finding(self, db: CveDatabase) -> None:
         matcher = VulnMatcher(make_config(), db=db)

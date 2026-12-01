@@ -369,6 +369,42 @@ class TestAliasResolution:
         assert db.resolve_product("Apache") == "apache http_server"
         assert db.resolve_product("apache roller") == "apache roller"
 
+    def test_resolve_queries_never_scan_the_table(self, db: CveDatabase) -> None:
+        # Regression guard for the v0.1 acceptance #2/#5 time budget: every
+        # query resolve_product issues must be a seek on an alias index.
+        # Building the alias mapping by scanning server_cves instead costs
+        # seconds per cache open once the cache holds a full NVD import.
+        db.upsert_cves(
+            [
+                self._row("CVE-2024-0001", "apache http_server", "apache", "http_server"),
+                CveRow(
+                    "CVE-2024-0002",
+                    "npm/express",
+                    "1.0.0",
+                    "2.0.0",
+                    7.5,
+                    "desc",
+                    "2024-01-01",
+                    "github-advisory",
+                    ecosystem="npm",
+                    package_name="express",
+                ),
+            ]
+        )
+        traced: list[str] = []
+        db._conn.set_trace_callback(traced.append)
+        try:
+            for token in ("Apache", "apache http_server", "express", "unheard-of"):
+                db.resolve_product(token)
+        finally:
+            db._conn.set_trace_callback(None)
+        selects = [sql for sql in traced if sql.lstrip().upper().startswith("SELECT")]
+        assert len(selects) >= 4
+        for sql in selects:
+            plan = " ".join(str(row[3]) for row in db._conn.execute(f"EXPLAIN QUERY PLAN {sql}"))
+            assert "SCAN server_cves" not in plan, f"{sql}\n-> {plan}"
+            assert "USING" in plan, f"{sql}\n-> {plan}"
+
 
 class TestSyncState:
     def test_set_and_get(self, db: CveDatabase) -> None:

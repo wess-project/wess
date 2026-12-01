@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from wess.core.scanner.secret import Finding, SecretScanner, risk_for
+from wess.core.scanner.secret import (
+    Finding,
+    SecretScanner,
+    normalize_severity,
+    risk_for,
+    severity_rank,
+    sort_findings,
+)
 
 
 def make_raw(
@@ -50,7 +57,7 @@ class TestSecretScanner:
         assert findings[0].finding_type == "secret_value"
         assert findings[1].finding_type == "secret_key"
 
-    def test_results_sorted_by_descending_confidence(self) -> None:
+    def test_same_severity_sorted_by_descending_confidence(self) -> None:
         raws = [
             make_raw(finding_type="secret_key", confidence=0.3),
             make_raw(finding_type="secret_value", confidence=0.9),
@@ -58,6 +65,15 @@ class TestSecretScanner:
         ]
         findings = SecretScanner().scan(raws)
         assert [f.confidence for f in findings] == [0.9, 0.7, 0.3]
+
+    def test_severity_outranks_confidence(self) -> None:
+        """A (low, 0.9) finding must rank below a (high, 0.7) finding."""
+        raws = [
+            make_raw(finding_type="secret_key", severity="low", confidence=0.9),
+            make_raw(finding_type="secret_value", severity="high", confidence=0.7),
+        ]
+        findings = SecretScanner().scan(raws)
+        assert [(f.severity, f.confidence) for f in findings] == [("high", 0.7), ("low", 0.9)]
 
     def test_equal_confidence_preserves_input_order(self) -> None:
         raws = [
@@ -103,6 +119,112 @@ class TestSecretScanner:
             pass
         else:
             raise AssertionError("expected FrozenInstanceError")
+
+
+class TestSortFindings:
+    """Ranking rules for the merged finding list (severity first, confidence second)."""
+
+    @staticmethod
+    def make_finding(severity: str, confidence: float, location: str = "loc") -> Finding:
+        return Finding(
+            finding_type="secret_value",
+            severity=severity,
+            confidence=confidence,
+            location=location,
+            detail="d",
+            value_preview="v",
+            matched_pattern="p",
+            source="js_walk",
+            risk="r",
+        )
+
+    def test_severity_dominates_confidence(self) -> None:
+        findings = [
+            self.make_finding("info", 1.0, "info"),
+            self.make_finding("low", 0.9, "low"),
+            self.make_finding("medium", 0.95, "medium"),
+            self.make_finding("critical", 0.1, "critical"),
+            self.make_finding("high", 0.7, "high"),
+        ]
+        sort_findings(findings)
+        assert [f.location for f in findings] == ["critical", "high", "medium", "low", "info"]
+
+    def test_confidence_breaks_severity_ties(self) -> None:
+        findings = [
+            self.make_finding("high", 0.4, "low-conf"),
+            self.make_finding("high", 0.95, "high-conf"),
+        ]
+        sort_findings(findings)
+        assert [f.location for f in findings] == ["high-conf", "low-conf"]
+
+    def test_unknown_severity_sorts_last(self) -> None:
+        findings = [
+            self.make_finding("nonsense", 1.0, "unknown"),
+            self.make_finding("info", 0.1, "info"),
+        ]
+        sort_findings(findings)
+        assert [f.location for f in findings] == ["info", "unknown"]
+
+    def test_ties_keep_input_order(self) -> None:
+        findings = [
+            self.make_finding("medium", 0.6, "first"),
+            self.make_finding("medium", 0.6, "second"),
+        ]
+        sort_findings(findings)
+        assert [f.location for f in findings] == ["first", "second"]
+
+    def test_severity_rank_is_ordered(self) -> None:
+        ranks = [severity_rank(s) for s in ("critical", "high", "medium", "low", "info")]
+        assert ranks == sorted(ranks)
+        assert severity_rank("unknown") > severity_rank("info")
+
+    def test_rank_ignores_label_case(self) -> None:
+        assert severity_rank("HIGH") == severity_rank("high")
+        assert severity_rank("MEDIUM") == severity_rank("medium")
+
+    def test_mixed_case_severities_interleave(self) -> None:
+        # Regression: CVE-cache findings carry the feed's uppercase label
+        # ("HIGH") while the scanners emit lowercase ones; the HIGH finding
+        # must not sink below the MEDIUM/LOW rows.
+        findings = [
+            self.make_finding("MEDIUM", 0.9, "medium"),
+            self.make_finding("LOW", 0.9, "low"),
+            self.make_finding("HIGH", 0.9, "high"),
+        ]
+        sort_findings(findings)
+        assert [f.location for f in findings] == ["high", "medium", "low"]
+
+
+class TestNormalizeSeverity:
+    """CVE-cache severity labels mapped onto the canonical report scale."""
+
+    def test_canonical_labels_are_lowercased(self) -> None:
+        assert normalize_severity("HIGH") == "high"
+        assert normalize_severity("Critical") == "critical"
+        assert normalize_severity(" medium ") == "medium"
+
+    def test_feed_synonyms_map_onto_canonical_labels(self) -> None:
+        # GitHub Advisory calls medium "MODERATE"; NVD has an "INFORMATIONAL" tier.
+        assert normalize_severity("MODERATE") == "medium"
+        assert normalize_severity("moderate") == "medium"
+        assert normalize_severity("INFORMATIONAL") == "info"
+
+    def test_blank_and_unscored_labels_are_not_severities(self) -> None:
+        assert normalize_severity(None) is None
+        assert normalize_severity("") is None
+        assert normalize_severity("   ") is None
+        assert normalize_severity("UNKNOWN") is None
+        assert normalize_severity("NONE") is None
+        assert normalize_severity("nonsense") is None
+
+    def test_scanner_orders_cache_and_scanner_labels(self) -> None:
+        # A cache-sourced "HIGH" CVE finding outranks a scanner "medium" at equal confidence.
+        findings = [
+            TestSortFindings.make_finding("medium", 0.9, "scanner"),
+            TestSortFindings.make_finding("HIGH", 0.9, "cache"),
+        ]
+        sort_findings(findings)
+        assert [f.location for f in findings] == ["cache", "scanner"]
 
 
 class TestRiskMapping:

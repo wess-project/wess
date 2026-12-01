@@ -11,9 +11,10 @@ list:
 2. **CVE lookup** - each fingerprinted product is resolved to a canonical
    product string via :meth:`CveDatabase.resolve_product` and looked up
    with :meth:`CveDatabase.lookup_cves`. Matching CVEs yield ``cve_match``
-   findings (severity from the CVE's ``severity_label``, falling back to
-   the CVSS score). Versions adjacent to the vulnerable range (±1 patch)
-   yield a lower-confidence ``info`` finding instead.
+   findings (severity from the CVE's ``severity_label`` normalised onto the
+   canonical scale, falling back to the CVSS score). Versions adjacent to the
+   vulnerable range (±1 patch) yield a lower-confidence ``info`` finding
+   instead.
 3. **Suspicious paths** - every request URL path is matched against the
    configured ``suspicious_paths`` regex list; a hit yields a
    ``vuln_path`` finding.
@@ -31,7 +32,7 @@ from pathlib import Path
 
 from wess.cli.config import NetworkConfig
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret import Finding, risk_for
+from wess.core.scanner.secret import Finding, normalize_severity, risk_for, severity_rank
 from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import get_logger
 
@@ -39,9 +40,6 @@ log = get_logger("vuln")
 
 #: PLAN §3.3: product/version extraction from Server-style headers.
 _FINGERPRINT_RE = re.compile(r"(\w[\w.-]*)/(\d+\.\d+[\w.]*)")
-
-#: Severity order used when ranking CVEs inside a finding.
-_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 _CONF_HEADER = 0.8
 _CONF_CVE = 0.9
@@ -71,9 +69,16 @@ def fingerprint_header(value: str) -> _Fingerprint | None:
 
 
 def _severity_for(row: CveRow) -> str:
-    """Severity for a CVE row: stored label first, else the CVSS score."""
-    if row.severity_label:
-        return row.severity_label
+    """Severity for a CVE row: the stored feed label, normalised.
+
+    Feeds publish ``HIGH`` / ``MODERATE`` while findings use the canonical
+    scale, so the label is mapped through :func:`normalize_severity`; labels
+    outside that scale (``UNKNOWN``) or a missing label fall back to the CVSS
+    score bands below.
+    """
+    label = normalize_severity(row.severity_label)
+    if label is not None:
+        return label
     if row.cvss_score is None:
         return "medium"
     if row.cvss_score >= 9.0:
@@ -216,7 +221,7 @@ class VulnMatcher:
         if not rows:
             # No exact match: check for adjacent-version (±1 patch) hits.
             return self._adjacent_findings(record, fp, product)
-        rows.sort(key=lambda r: (_SEVERITY_ORDER.get(_severity_for(r), 5), -(r.cvss_score or 0)))
+        rows.sort(key=lambda r: (severity_rank(_severity_for(r)), -(r.cvss_score or 0)))
         findings = [
             Finding(
                 finding_type="cve_match",

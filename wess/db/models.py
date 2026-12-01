@@ -7,7 +7,9 @@ NVD rows carry the CPE ``vendor``/``product_name`` (product string
 ``"vendor product_name"``), GitHub rows carry ``ecosystem``/
 ``package_name`` (product string ``"ecosystem/name"``), and
 :meth:`CveDatabase.resolve_product` maps a header token (e.g. ``Apache``)
-to the canonical product string via an in-memory alias dict.  A bare
+to the canonical product string with a targeted query per token against
+the ``idx_alias_*`` expression indexes (results memoised for the life of
+the connection).  A bare
 vendor token is only mapped when unambiguous (flagship product or the
 vendor's single product); ambiguous vendors such as ``apache`` resolve
 through curated server-header tokens instead of an arbitrary product.
@@ -59,6 +61,12 @@ CREATE TABLE IF NOT EXISTS server_cves (
 );
 CREATE INDEX IF NOT EXISTS idx_cve_product ON server_cves(product);
 CREATE INDEX IF NOT EXISTS idx_cve_vendor ON server_cves(vendor, product_name);
+-- Header-token alias lookups (CveDatabase.resolve_product) key on the
+-- lowercased vendor/product_name/package_name, which the plain indexes
+-- above cannot serve; without these the only way to build the alias
+-- mapping is a full-table DISTINCT scan (seconds on a full NVD cache).
+CREATE INDEX IF NOT EXISTS idx_alias_vendor ON server_cves(lower(vendor), lower(product_name), product);
+CREATE INDEX IF NOT EXISTS idx_alias_pkg ON server_cves(lower(package_name), ecosystem, product);
 
 CREATE TABLE IF NOT EXISTS sync_state (
     source             TEXT PRIMARY KEY,
@@ -153,59 +161,91 @@ class CveDatabase:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        self._aliases: dict[str, str] = self._load_aliases()
+        self._alias_cache: dict[str, str | None] = {}
 
     # -- alias resolution ------------------------------------------------------
-
-    def _load_aliases(self) -> dict[str, str]:
-        """Build the header-token → canonical-product mapping.
-
-        Keys are the lowercased GitHub package name, the lowercased
-        ``"vendor product_name"`` pair, and — only when unambiguous —
-        the lowercased CPE vendor.  A bare vendor token is ambiguous
-        when the vendor ships many products (CPE vendor ``apache``
-        covers ``http_server``, ``roller``, ...); it then resolves via
-        the flagship product (``product_name`` equal to the vendor,
-        e.g. ``nginx``) or a curated :data:`_SERVER_TOKEN_PRODUCTS`
-        entry, and stays unmapped otherwise — an ambiguous token must
-        never match an arbitrary product of its vendor.
-        """
-        aliases: dict[str, str] = {}
-        flagship: dict[str, str] = {}
-        vendor_products: dict[str, set[str]] = {}
-        pairs: dict[tuple[str, str], str] = {}
-        for row in self._conn.execute(
-            "SELECT DISTINCT vendor, product_name, product, ecosystem, package_name FROM server_cves"
-        ):
-            if row["ecosystem"] and row["package_name"]:
-                aliases[row["package_name"].lower()] = row["product"]
-            if not row["vendor"] or not row["product_name"]:
-                continue
-            aliases[f"{row['vendor']} {row['product_name']}".lower()] = row["product"]
-            vendor = row["vendor"].lower()
-            product_name = row["product_name"].lower()
-            pairs[(vendor, product_name)] = row["product"]
-            vendor_products.setdefault(vendor, set()).add(row["product"])
-            if product_name == vendor:
-                flagship[vendor] = row["product"]
-        for vendor, products in vendor_products.items():
-            canonical = flagship.get(vendor)
-            if canonical is None and len(products) == 1:
-                canonical = next(iter(products))
-            if canonical is not None:
-                aliases.setdefault(vendor, canonical)
-        for token, (vendor, product_name) in _SERVER_TOKEN_PRODUCTS.items():
-            canonical = pairs.get((vendor, product_name))
-            if canonical is not None:
-                aliases[token] = canonical
-        return aliases
 
     def resolve_product(self, header_token: str) -> str | None:
         """Map a header token (e.g. ``Apache``) to a canonical product string.
 
-        Returns ``None`` when the token is unknown.  Case-insensitive.
+        Returns ``None`` when the token is unknown.  Case-insensitive
+        within ASCII: the comparison uses SQL ``lower()`` (see the
+        ``idx_alias_*`` indexes), which folds ASCII only, while NVD CPE
+        vendors/products and GitHub ecosystem/package identifiers are
+        ASCII.
+
+        A token is resolved by a handful of indexed queries and the answer
+        memoised for the life of the connection, so opening a cache with
+        near a million rows costs nothing until a fingerprint header is
+        actually matched.  Candidates are tried in the precedence order of
+        the keys the cache can carry: curated
+        :data:`_SERVER_TOKEN_PRODUCTS` pair, then the
+        ``"vendor product_name"`` pair, then the GitHub package name, then
+        the bare vendor (:meth:`_canonical_for_vendor`).
         """
-        return self._aliases.get(header_token.lower())
+        token = header_token.lower()
+        if not token:
+            return None
+        if token not in self._alias_cache:
+            self._alias_cache[token] = self._resolve_token(token)
+        return self._alias_cache[token]
+
+    def _resolve_token(self, token: str) -> str | None:
+        """Resolve one lowercased, non-empty header token."""
+        curated = _SERVER_TOKEN_PRODUCTS.get(token)
+        if curated is not None:
+            product = self._product_for_pair(curated[0], curated[1])
+            if product is not None:
+                return product
+        words = token.split(" ")
+        for split in range(1, len(words)):
+            vendor = " ".join(words[:split])
+            product_name = " ".join(words[split:])
+            if not vendor or not product_name:
+                continue
+            product = self._product_for_pair(vendor, product_name)
+            if product is not None:
+                return product
+        row = self._conn.execute(
+            "SELECT product FROM server_cves"
+            " WHERE lower(package_name) = ? AND ecosystem IS NOT NULL AND ecosystem <> ''"
+            " LIMIT 1",
+            (token,),
+        ).fetchone()
+        if row is not None:
+            return str(row["product"])
+        return self._canonical_for_vendor(token)
+
+    def _product_for_pair(self, vendor: str, product_name: str) -> str | None:
+        """Product stored for the CPE *vendor* / *product_name* pair."""
+        row = self._conn.execute(
+            "SELECT product FROM server_cves WHERE lower(vendor) = ? AND lower(product_name) = ? LIMIT 1",
+            (vendor, product_name),
+        ).fetchone()
+        return None if row is None else str(row["product"])
+
+    def _canonical_for_vendor(self, vendor: str) -> str | None:
+        """Canonical product for a bare vendor token, ``None`` when ambiguous.
+
+        A bare vendor token is ambiguous when the vendor ships many
+        products (CPE vendor ``apache`` covers ``http_server``, ``roller``,
+        ...); it then resolves to the flagship product (``product_name``
+        equal to the vendor) or, when the vendor has exactly one product,
+        to that product, and stays unmapped otherwise — an ambiguous token
+        must never match an arbitrary product of its vendor.
+        """
+        flagship = self._product_for_pair(vendor, vendor)
+        if flagship is not None:
+            return flagship
+        rows = self._conn.execute(
+            "SELECT DISTINCT product FROM server_cves"
+            " WHERE lower(vendor) = ? AND lower(product_name) IS NOT NULL AND lower(product_name) <> ''"
+            " LIMIT 2",
+            (vendor,),
+        ).fetchall()
+        if len(rows) == 1:
+            return str(rows[0]["product"])
+        return None
 
     # -- upsert ----------------------------------------------------------------
 
@@ -266,7 +306,7 @@ class CveDatabase:
             ],
         )
         self._conn.commit()
-        self._aliases = self._load_aliases()
+        self._alias_cache.clear()
         return len(rows)
 
     # -- lookup ----------------------------------------------------------------

@@ -22,6 +22,13 @@ log = get_logger("secret")
 
 _RISK_MAPPING_PATH = Path(__file__).parent.parent.parent / "config" / "risk_mapping.json"
 
+#: Severity ranking used to order findings: lower rank = more severe.
+#: Severities are canonical (lowercase); see :func:`normalize_severity`.
+_SEVERITY_ORDER: dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+#: Upstream feed spellings that mean a canonical severity under another name.
+_SEVERITY_ALIASES: dict[str, str] = {"moderate": "medium", "informational": "info"}
+
 _FALLBACK_RISK = "A security finding was detected; review the detail and location for context."
 
 
@@ -57,6 +64,50 @@ class Finding:
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
 
 
+def normalize_severity(severity: str | None) -> str | None:
+    """Map a severity label onto the canonical scale, case-insensitively.
+
+    The CVE cache stores the label the feed published (NVD ``baseSeverity``,
+    GitHub Advisory ``severity``), so labels arrive as ``HIGH`` or ``MODERATE``
+    while the scanners emit ``high`` / ``medium``. Returns ``None`` for blank or
+    unrecognised labels (``""``, ``"UNKNOWN"``) so callers fall back to their own
+    default instead of ranking an unrecognised label as a severity.
+    """
+    if not severity:
+        return None
+    key = severity.strip().lower()
+    if key in _SEVERITY_ORDER:
+        return key
+    return _SEVERITY_ALIASES.get(key)
+
+
+def severity_rank(severity: str) -> int:
+    """Return the sort rank for a severity (0 = most severe); unknown severities rank last.
+
+    Case-insensitive: ``"HIGH"`` and ``"high"`` rank alike.
+    """
+    canonical = normalize_severity(severity)
+    if canonical is None:
+        return len(_SEVERITY_ORDER)
+    return _SEVERITY_ORDER[canonical]
+
+
+def _finding_sort_key(finding: Finding) -> tuple[int, float]:
+    """Sort key: severity first (most severe first), then confidence (highest first)."""
+    return (severity_rank(finding.severity), -finding.confidence)
+
+
+def sort_findings(findings: list[Finding]) -> None:
+    """Sort findings in place by descending (severity, confidence).
+
+    A higher-severity finding always outranks a lower-severity one, whatever
+    their confidences: ``(high, 0.7)`` comes before ``(low, 0.9)``. Within one
+    severity level the higher confidence wins. The sort is stable, so findings
+    equal on both keys keep their input order.
+    """
+    findings.sort(key=_finding_sort_key)
+
+
 class SecretScanner:
     """Thin adapter: converts in-browser JS finding dicts into Finding dataclasses."""
 
@@ -70,7 +121,9 @@ class SecretScanner:
         The ``risk`` field is derived from the finding type via the risk
         mapping file; it is not read from the raw dict.
 
-        Results are sorted by descending confidence (highest first).
+        Results are sorted by descending (severity, confidence): the most
+        severe findings come first, and within one severity level the highest
+        confidence wins (see :func:`sort_findings`).
         """
         findings: list[Finding] = []
         for raw in raw_findings:
@@ -92,8 +145,8 @@ class SecretScanner:
             except (KeyError, TypeError, ValueError) as e:
                 log.debug("skipping malformed finding entry %r: %s", raw, e)
                 continue
-        findings.sort(key=lambda f: f.confidence, reverse=True)
+        sort_findings(findings)
         return findings
 
 
-__all__ = ["Finding", "SecretScanner", "risk_for"]
+__all__ = ["Finding", "SecretScanner", "normalize_severity", "risk_for", "severity_rank", "sort_findings"]

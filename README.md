@@ -119,14 +119,14 @@ Wess scanning https://example.com
   ✓ Page loaded: Example Domain
 
 2 finding(s)
-  MEDIUM   secret_key at apiKey (confidence 0.5)
-      Key 'apiKey' matches secret pattern
-      value: AKIAIOSFODNN7EXAMPLE
-      risk: A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client.
   HIGH     secret_value at apiKey (confidence 0.9)
       Value matches known secret format
       value: AKIAIOSFODNN7EXAMPLE
       risk: A live secret value (API key, token, or private key) was exposed in the page's JS object graph and can be used directly for unauthorized access.
+  MEDIUM   secret_key at apiKey (confidence 0.5)
+      Key 'apiKey' matches secret pattern
+      value: AKIAIOSFODNN7EXAMPLE
+      risk: A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client.
 
 Scan complete — 1 high, 1 medium
 ```
@@ -154,6 +154,21 @@ Scan complete — 1 high, 1 medium
 | `csv` | CSV table with one row per finding (header + data) |
 | `json` | Pretty-printed JSON array of finding objects |
 | `html` | Self-contained single-file HTML report (no JavaScript) with a color-coded findings table |
+
+Findings are ranked by descending `(severity, confidence)`: `critical`
+first through `info` last, and within one severity level the higher
+confidence first. Severity dominates confidence, so a `high` finding at
+confidence 0.7 is listed above a `low` finding at confidence 0.9. Findings
+unknown to the severity scale sort last within their confidence order. All
+four formats list findings in this order.
+
+Severity labels are canonical (`critical`, `high`, `medium`, `low`, `info`)
+in every report. Labels cached from the CVE feeds are normalised onto that
+scale — NVD's `HIGH` becomes `high` and GitHub Advisory's `MODERATE` becomes
+`medium` — so a CVE finding ranks and is coloured like any other finding of
+the same severity. `csv` and `json` therefore report the canonical spelling
+rather than the feed's; a CVE whose stored label is unrecognised (for example
+`UNKNOWN`) falls back to its CVSS score.
 
 Every finding carries a `risk` field describing what the risk related to
 the finding is. The text is looked up from `wess/config/risk_mapping.json`
@@ -422,8 +437,9 @@ Constraints enforced per field:
      or a curated server-header product (HTTP Server — never an
      unrelated product like Apache Roller). A version inside a CVE's
      range yields a
-     `cve_match` finding (confidence 0.9, severity from the CVE's CVSS
-     score or label); a version adjacent to a range boundary (±1 patch)
+     `cve_match` finding (confidence 0.9, severity from the CVE's cached
+     severity label, normalised to the canonical scale, or its CVSS score);
+     a version adjacent to a range boundary (±1 patch)
      yields an informational `cve_match` (confidence 0.4). Each
      `cve_match` carries `references` — the NVD detail URL and, when
      cached, the GitHub Advisory URL for the CVE — shown in every
@@ -432,6 +448,9 @@ Constraints enforced per field:
 6. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from `risk_mapping.json` by finding type.
+   Findings are ranked by descending `(severity, confidence)`: the most
+   severe finding wins, and confidence only breaks ties within one
+   severity level (see [Output formats](#output-formats)).
 
 ## Running Tests
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 
 from rich.console import Console
 
@@ -197,14 +198,37 @@ class TestRenderHtml:
         assert "<th>Risk</th>" in html
         assert "A live secret value was exposed" in html
 
-    def test_no_javascript(self) -> None:
+    def test_sort_and_search_controls_present(self) -> None:
         html = render_html([make_finding()], "https://example.com")
-        assert "<script" not in html.lower()
+        assert 'id="wess-search"' in html
+        assert 'id="wess-status"' in html
+        assert "<script>" in html
+
+    def test_script_is_inline_only(self) -> None:
+        html = render_html([make_finding()], "https://example.com")
+        assert "<script src" not in html.lower()
+        assert "<script>" in html
+        # Sorting and filtering read the rendered cells, so the script must not
+        # carry a copy of the findings (that would leak the excluded fields).
+        script = html[html.index("<script>") : html.index("</script>")]
+        assert "AKIA[A-Z0-9]{16}" not in script
+        assert "js_walk" not in script
+
+    def test_severity_cells_carry_sort_rank(self) -> None:
+        html = render_html(
+            [make_finding(severity="info"), make_finding(severity="critical")],
+            "https://example.com",
+        )
+        # Each severity cell advertises the rank JS sorts on, so an ascending
+        # severity sort ranks like sort_findings (critical first), not A-Z.
+        assert re.findall(r'<td data-sort="(\d+)"', html) == ["4", "0"]
 
     def test_empty_findings(self) -> None:
         html = render_html([], "https://example.com")
         assert "No secrets detected" in html
         assert "<table>" not in html
+        assert 'id="wess-search"' not in html
+        assert "<script>" not in html
 
     def test_html_escaping(self) -> None:
         f = make_finding(location="<script>alert(1)</script>")
