@@ -316,9 +316,14 @@ def sync_cache(
     if by_source:
         console.print("[dim]sources:[/dim] " + ", ".join(f"{src}={n}" for src, n in sorted(by_source.items())))
     if sample_row is not None:
-        console.print(f"[dim]e.g. {sample_row.cve_id} → {sample_row.nvd_url()}")
-        if sample_row.github_advisory_url():
-            console.print(f"[dim]     {sample_row.cve_id} → {sample_row.github_advisory_url()}[/dim]")
+        urls = [sample_row.nvd_url()] if sample_row.is_cve else []
+        gh_url = sample_row.github_advisory_url()
+        if gh_url:
+            urls.append(gh_url)
+        if urls:
+            console.print(f"[dim]e.g. {sample_row.cve_id} → {urls[0]}[/dim]")
+            for extra in urls[1:]:
+                console.print(f"[dim]     {sample_row.cve_id} → {extra}[/dim]")
 
     raise typer.Exit(code=0 if result.error is None else 2)
 

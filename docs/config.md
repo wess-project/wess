@@ -48,8 +48,8 @@ against these settings.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `fingerprint_headers` | list[str] | `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`, `X-Generator` | Response header names inspected for `Product/Version` fingerprints (e.g. `Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version `2.4.49`). Each unique product/version pair yields a `vuln_header` finding (info, confidence 0.8). When a CVE cache is available the pair is also resolved against the cache for `cve_match` findings. |
-| `suspicious_paths` | list[str] | 31 sensitive-path patterns (`.env`, `.git`, `.svn`, `.hg`, `/admin`, `/wp-admin`, `/wp-login`, `/wp-content`, `/xmlrpc.php`, `/administrator`, `/phpmyadmin`, `/phpinfo`, `/config.php`, `/actuator`, `/swagger`, `/debug`, `/server-status`, `/server-info`, `.ssh`, `.aws`, `.npmrc`, `.git-credentials`, `.netrc`, `.htpasswd`, `.dockerenv`, `secrets.yml/yaml`, `credentials.json`, `key.pem`, `server.key`, `private.key`, `.env.bak/old/local/production/development/dist`) | Regexes searched against each request URL (scheme and host stripped). A match yields a `vuln_path` finding (medium, confidence 0.7); the first matching pattern wins per record. Invalid patterns are skipped with a warning. |
+| `fingerprint_headers` | list[str] | `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`, `X-Generator`, `X-Jenkins`, `MicrosoftSharePointTeamServices`, `Liferay-Portal`, `X-CF-Powered-By`, `X-Turbo-Powered-By` | Response header names inspected for product/version fingerprints. Recognised value forms: slash (`Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version `2.4.49`), spaced (`Drupal 9.5.11`, `Joomla! 4.2.7`) and parenthesised (`Jetty(9.4.9.v20180320)`). For version-only headers (`X-Jenkins: 2.426.3`) a built-in map takes the product from the header name. Each unique product/version pair yields a `vuln_header` finding (info, confidence 0.8). When a CVE cache is available the pair is also resolved against the cache for `cve_match` findings. |
+| `suspicious_paths` | list[str] | 96 sensitive-path patterns (`.env`, `.git`, `.svn`, `.hg`, `/admin`, `/wp-admin`, `/wp-login`, `/wp-content`, `/xmlrpc.php`, `/administrator`, `/phpmyadmin`, `/phpinfo`, `/config.php`, `/actuator`, `/swagger`, `/debug`, `/server-status`, `/server-info`, `.ssh`, `.aws`, `.npmrc`, `.git-credentials`, `.netrc`, `.htpasswd`, `.dockerenv`, `secrets.yml/yaml/json`, `credentials.json`, `key.pem`, `server.key`, `private.key`, `.env.bak/old/local/production/development/dist`, Tomcat `/manager/html` + `/host-manager`, `/web-console`, `/invoker`, `/solr`, `/jolokia`, `/h2-console`, `/nacos`, `/otrs`, `/nagios`, `/zabbix`, `/jenkins`, `/hudson`, `/teamcity`, `/glpi`, `/moodle`, `/wiki/`, `/dokuwiki`, `/typo3`, `/index.php/admin`, `/owa`, `/autodiscover`, `/cpanel`, `/webmail`, `/webmin`, `/pma`, `/adminer`, `/mysql`, `/kibana`, `/grafana`, `/jira`, `/confluence`, `/axis2`, `/druid`, `/cgi-bin`, `/graphql`, `/metrics`, `/_cat/`, `/heapdump`, `/api-docs`, `/_profiler`, `/telescope`, `/login.action`, `/php.ini`, `/install.php`, `/wp-json`, `/configuration.php`, `/WEB-INF`, `composer.json`, `package.json`, `web.config`, `vendor/composer`, `phpunit.phar`, `.bash_history`, `.mysql_history`, `.kube`, `.terraform.tfstate`, `.DS_Store`, `.vscode`, `.htaccess`, `.docker/config`, `id_rsa`, `database.sqlite`, `backup.(sql/tar/zip/7z)`, `dump.sql`) | Regexes searched against each request URL (scheme and host stripped). A match yields a `vuln_path` finding (medium, confidence 0.7); the first matching pattern wins per record. Invalid patterns are skipped with a warning. |
 | `capture_body_preview_bytes` | int | `4096` | Max bytes of a text response body captured as a preview. Binary responses (images, video, PDF, zip, …) are stored as a `[binary: N bytes]` placeholder instead. Larger → more complete previews, more memory per captured response. |
 
 The interceptor captures all resource types (`document`, `script`, `style`,
@@ -109,15 +109,23 @@ Every `server_cves` row stores which feed(s) reported the CVE:
 
 - `source` — `nvd`, `github-advisory`, or `nvd+github-advisory` (the same
   `(cve_id, product)` upserted from both feeds merges into a single dual-source row;
-  re-syncing the same feed keeps the existing value).
+  re-syncing the same feed keeps the existing value). The enrichment
+  columns below are merged with `COALESCE`, so re-syncing one feed never
+  blanks data contributed by the other.
 - `ghsa_id` — the GitHub Security Advisory identifier (e.g.
   `GHSA-abcd-efgh-ijkl`), captured when the CVE arrives via the GitHub
   feed and retained by later NVD re-syncs. `NULL` for NVD-only rows.
 
-No URL strings are stored: the NVD detail URL is derived from `cve_id` and
-the GitHub advisory URL from `ghsa_id`, both reconstructed at the
-application layer via `CveRow.nvd_url()` and
-`CveRow.github_advisory_url()`.
+Advisories whose CVE id has not been assigned yet are cached under their
+`GHSA` id (`cve_id = ghsa_id = GHSA-…`); `CveRow.is_cve` flags such rows
+and report layers omit the NVD link for them. Rejected NVD entries
+(`vulnStatus: Rejected`) and withdrawn advisories (`withdrawn_at`) are
+skipped at sync time and never stored.
+
+The NVD detail URL and the GitHub advisory URL are not stored: they are
+derived from `cve_id` and `ghsa_id` at the application layer via
+`CveRow.nvd_url()` and `CveRow.github_advisory_url()`. The feeds' own
+reference URLs *are* stored, in the `references` column (see below).
 
 ### Cache row columns
 
@@ -133,13 +141,26 @@ application layer via `CveRow.nvd_url()` and
 | `version_min` | both | Lower bound (inclusive). Empty = unbounded. |
 | `version_max` | both | Upper bound. Exclusive unless `version_max_inclusive=1`. Empty = unbounded. |
 | `version_max_inclusive` | both | `1` when the upper bound is inclusive (NVD `versionEndIncluding`, GitHub `<=`/`=`). |
-| `cvss_score` | both | CVSS v3 score. NVD: from `cvssData`. GitHub: from `cvss_severities.cvss_v3.score` or severity fallback. |
-| `severity_label` | both | NVD: `cvssData.baseSeverity`. GitHub: `severity.upper()`. |
+| `cvss_score` | both | CVSS base score. NVD: `metrics.cvssMetricV31/V40/V30/V2 → cvssData.baseScore` (Primary entry preferred). GitHub: `cvss_severities.cvss_v3/v4.score`, else severity fallback (`low` 2.0 / `medium` 5.0 / `high` 7.0 / `critical` 9.0). |
+| `severity_label` | both | NVD: `cvssData.baseSeverity` (or the v2 wrapper's `severity`). GitHub: `severity.upper()` (or the CVSS entry's `baseSeverity`). |
+| `cvss_vector` | both | CVSS vector string (`cvssData.vectorString` / `vector_string`). |
+| `cwe_id` | both | Weakness identifier, e.g. `CWE-79`. NVD: first `CWE-nnn` in `weaknesses[].description[].value` (placeholders like `NVD-CWE-Other` are ignored). GitHub: `cwes[0].cwe_id`. |
+| `cwe_name` | GitHub | Human-readable CWE name from `cwes[0].name`. `NULL` for NVD rows (NVD lists ids only). |
+| `fixed_version` | GitHub | `first_patched_version` of the advisory's vulnerability entry — the first version no longer affected. |
+| `epss_score` | GitHub | EPSS exploitation probability, `0.0–1.0` (`epss.percentage`). |
+| `epss_percentile` | GitHub | EPSS percentile among all scored CVEs, `0.0–1.0` (`epss.percentile`). |
+| `references` | both | Feed-provided reference URLs, newline-joined. NVD: `references[].url` with `Exploit`/`Patch`/`Vendor Advisory`-tagged entries first; GitHub: the advisory `html_url`. Capped at 10. `references` is a SQL keyword — quote it as `"references"` in raw queries. |
 | `description` | both | NVD: English description. GitHub: `summary`. |
 | `published_date` | both | ISO-8601 timestamp. |
 | `source` | both | Feed provenance (see above). |
 | `ghsa_id` | GitHub | Advisory ID (see above). |
 | `synced_at` | both | Last upsert timestamp (auto-set). |
+
+Cache databases written by earlier versions are upgraded automatically:
+opening one issues `ALTER TABLE … ADD COLUMN` for every enrichment column
+that is missing. `_SCHEMA_VERSION` is unchanged, so existing caches need
+no deletion or re-download — but they only gain the new fields' data on
+the next `wess sync-cache`.
 
 ### Resume checkpoint
 

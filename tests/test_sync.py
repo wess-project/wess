@@ -63,7 +63,7 @@ def _nvd_vuln(
         ],
     }
     if score is not None:
-        cve["metrics"] = {"cvssMetricV31": [{"cvssData": {"score": score}}]}
+        cve["metrics"] = {"cvssMetricV31": [{"type": "Primary", "cvssData": {"baseScore": score}}]}
     return {"cve": cve}
 
 
@@ -101,7 +101,9 @@ def _nvd_vuln_multi_product(
         ],
     }
     if score is not None:
-        cve["metrics"] = {"cvssMetricV31": [{"cvssData": {"score": score, "baseSeverity": "CRITICAL"}}]}
+        cve["metrics"] = {
+            "cvssMetricV31": [{"type": "Primary", "cvssData": {"baseScore": score, "baseSeverity": "CRITICAL"}}]
+        }
     return {"cve": cve}
 
 
@@ -221,7 +223,7 @@ class TestNvdSync:
                 "published": "2024-01-01",
                 "lastModified": "2024-01-01",
                 "descriptions": [{"lang": "en", "value": "Range vuln"}],
-                "metrics": {"cvssMetricV31": [{"cvssData": {"score": 7.5}}]},
+                "metrics": {"cvssMetricV31": [{"type": "Primary", "cvssData": {"baseScore": 7.5}}]},
                 "configurations": [
                     {
                         "nodes": [
@@ -338,6 +340,130 @@ class TestNvdSync:
             ("nvd", 1, 1, True),
         ]
 
+    async def test_real_api_cvss_cwe_and_references_extracted(self, db: CveDatabase) -> None:
+        """API 2.0 ships ``baseScore``/``baseSeverity``/``vectorString`` (not ``score``).
+
+        A Secondary metric must not override the Primary one; the CWE id and
+        the ranked, deduped reference URLs must be stored.
+        """
+        vuln = _nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49", 6.1)
+        vuln["cve"]["metrics"] = {
+            "cvssMetricV31": [
+                {
+                    "type": "Secondary",
+                    "cvssData": {"baseScore": 9.9, "baseSeverity": "CRITICAL", "vectorString": "SECONDARY"},
+                },
+                {
+                    "type": "Primary",
+                    "cvssData": {
+                        "baseScore": 6.1,
+                        "baseSeverity": "MEDIUM",
+                        "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                    },
+                },
+            ]
+        }
+        vuln["cve"]["weaknesses"] = [
+            {"source": "nvd@nist.gov", "type": "Primary", "description": [{"lang": "en", "value": "CWE-79"}]}
+        ]
+        vuln["cve"]["references"] = [
+            {"source": "someone@example.com", "url": "https://bug.example/1"},
+            {"source": "nvd@nist.gov", "url": "https://bug.example/1", "tags": ["Exploit"]},
+            {"source": "cert@example.com", "url": "https://cert.example/advisory", "tags": ["Vendor Advisory"]},
+        ]
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("apache http-server", "2.4.49")
+        assert len(rows) == 1
+        # Primary wins over the Secondary entry that came first.
+        assert rows[0].cvss_score == 6.1
+        assert rows[0].severity_label == "MEDIUM"
+        assert rows[0].cvss_vector == "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+        assert rows[0].cwe_id == "CWE-79"
+        # Tagged URLs rank first; the duplicate untagged copy is dropped.
+        assert rows[0].references == ("https://cert.example/advisory", "https://bug.example/1")
+
+    async def test_cvss_v2_fallback_uses_wrapper_severity(self, db: CveDatabase) -> None:
+        """V2 metrics carry ``baseSeverity`` on the wrapper, not inside cvssData."""
+        vuln = _nvd_vuln("CVE-2024-0002", "apache", "http-server", "2.4.49", 6.8)
+        vuln["cve"]["metrics"] = {"cvssMetricV2": [{"baseSeverity": "HIGH", "cvssData": {"baseScore": 6.8}}]}
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("apache http-server", "2.4.49")
+        assert rows[0].cvss_score == 6.8
+        assert rows[0].severity_label == "HIGH"
+
+    async def test_rejected_cve_skipped(self, db: CveDatabase) -> None:
+        """Rejected CVEs are noise; they must not enter the cache."""
+        vuln = _nvd_vuln("CVE-2024-0003", "apache", "http-server", "2.4.49", 5.0)
+        vuln["cve"]["vulnStatus"] = "Rejected"
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.fetched == 1
+        assert result.inserted == 0
+        assert db.count_cves() == 0
+
+    async def test_cwe_placeholder_values_not_stored(self, db: CveDatabase) -> None:
+        """``NVD-CWE-Other`` / ``NVD-CWE-noinfo`` are placeholders, not CWE ids."""
+        vuln = _nvd_vuln("CVE-2024-0004", "apache", "http-server", "2.4.49", 5.0)
+        vuln["cve"]["weaknesses"] = [
+            {"source": "nvd@nist.gov", "type": "Secondary", "description": [{"lang": "en", "value": "NVD-CWE-noinfo"}]}
+        ]
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("apache http-server", "2.4.49")
+        assert rows[0].cwe_id is None
+
+    async def test_references_capped_and_deduped(self, db: CveDatabase) -> None:
+        """NVD lists dozens of duplicate-laden URLs; keep the cap and dedupe."""
+        vuln = _nvd_vuln("CVE-2024-0005", "apache", "http-server", "2.4.49", 5.0)
+        refs = [{"source": f"s{i}@example.com", "url": f"https://src{i}.example.com/x"} for i in range(30)]
+        refs.append({"source": "dup@example.com", "url": "https://src0.example.com/x"})
+        vuln["cve"]["references"] = refs
+        page = _nvd_page([vuln], total=1)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("nvd")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("apache http-server", "2.4.49")
+        assert rows[0].references == tuple(f"https://src{i}.example.com/x" for i in range(10))
+
 
 # ---------------------------------------------------------------------------
 # GitHub Advisory sync tests
@@ -392,9 +518,11 @@ class TestGithubSync:
         assert result.pages == 2
         assert db.count_cves() == 2
 
-    async def test_advisory_without_cve_skipped(self, db: CveDatabase) -> None:
+    async def test_advisory_without_cve_cached_under_ghsa_id(self, db: CveDatabase) -> None:
+        """Advisories with no CVE id yet are still useful; cache them by GHSA id."""
         adv = {
             "cve_id": None,
+            "ghsa_id": "GHSA-yyyy-yyyy-yyyy",
             "identifiers": [{"value": "GHSA-yyyy-yyyy-yyyy", "type": "GHSA"}],
             "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "x"}, "vulnerable_version_range": "*"}],
             "severity": "low",
@@ -409,7 +537,10 @@ class TestGithubSync:
         result = await sync.sync("github-advisory")
 
         assert result.fetched == 1
-        assert result.inserted == 0
+        assert result.inserted == 1
+        row = db._conn.execute("SELECT cve_id, ghsa_id FROM server_cves").fetchone()
+        assert row["cve_id"] == "GHSA-yyyy-yyyy-yyyy"
+        assert row["ghsa_id"] == "GHSA-yyyy-yyyy-yyyy"
 
     async def test_cvss_score_falls_back_to_severity(self, db: CveDatabase) -> None:
         # cvss_v3.score of 0.0 means "no score" — the severity label must be used.
@@ -427,6 +558,71 @@ class TestGithubSync:
         rows = db.lookup_cves("npm/express", "1.0.0")
         assert len(rows) == 1
         assert rows[0].cvss_score == 7.5
+
+    async def test_advisory_enrichment_fields(self, db: CveDatabase) -> None:
+        """CWE pair, EPSS pair, first patched version and html_url are captured."""
+        adv = _gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0, < 4.18.0", "high", 7.5)
+        adv["cwes"] = [{"cwe_id": "CWE-79", "name": "Cross-site Scripting"}]
+        adv["epss"] = {"percentage": 0.94, "percentile": 0.99}
+        adv["html_url"] = "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"
+        adv["vulnerabilities"][0]["first_patched_version"] = "4.18.2"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[adv])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("github-advisory")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("npm/express", "4.17.0")
+        assert len(rows) == 1
+        assert rows[0].cwe_id == "CWE-79"
+        assert rows[0].cwe_name == "Cross-site Scripting"
+        assert rows[0].epss_score == 0.94
+        assert rows[0].epss_percentile == 0.99
+        assert rows[0].fixed_version == "4.18.2"
+        assert rows[0].references == ("https://github.com/advisories/GHSA-xxxx-xxxx-xxxx",)
+
+    async def test_cvss_v4_used_when_v3_score_zero(self, db: CveDatabase) -> None:
+        """GHSA ships a zeroed cvss_v3 for some advisories with a real cvss_v4."""
+        adv = _gh_advisory("CVE-2024-0001", "express", "npm", "*", "high")
+        adv["cvss_severities"] = {
+            "cvss_v3": {"vector_string": None, "score": 0.0},
+            "cvss_v4": {
+                "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
+                "score": 6.9,
+            },
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[adv])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("github-advisory")
+
+        assert result.inserted == 1
+        rows = db.lookup_cves("npm/express", "1.0.0")
+        assert len(rows) == 1
+        assert rows[0].cvss_score == 6.9
+        assert rows[0].cvss_vector == "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"
+
+    async def test_withdrawn_advisory_skipped(self, db: CveDatabase) -> None:
+        """Withdrawn advisories were retracted upstream; keep them out of the cache."""
+        adv = _gh_advisory("CVE-2024-0001", "express", "npm", "*", "high", 7.5)
+        adv["withdrawn_at"] = "2024-06-01T00:00:00Z"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[adv])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = CveSync(db, client=client)
+        result = await sync.sync("github-advisory")
+
+        assert result.fetched == 1
+        assert result.inserted == 0
+        assert db.count_cves() == 0
 
     async def test_http_error(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)

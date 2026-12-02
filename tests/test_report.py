@@ -6,9 +6,11 @@ import csv
 import io
 import json
 import re
+from typing import Any
 
 from rich.console import Console
 
+from wess.core.cve import CveDetail
 from wess.core.report import OUTPUT_FORMATS, render_console, render_csv, render_html, render_json, render_report
 from wess.core.scanner.secret import Finding
 
@@ -18,12 +20,13 @@ def make_finding(
     severity: str = "high",
     confidence: float = 0.9,
     location: str = "window.apiKey",
-    detail: str = "Value matches known secret format",
+    detail: str = "Matched pattern: AWS Access Key",
     value_preview: str = "AKIAIOSFODNN7EXAMPLE",
-    matched_pattern: str = "AKIA[A-Z0-9]{16}",
+    matched_pattern: str = r"AKIA[A-Z0-9]{16}",
     source: str = "js_walk",
     risk: str = "A live secret value was exposed in the page's JS object graph.",
     references: tuple[str, ...] = (),
+    cve: CveDetail | None = None,
 ) -> Finding:
     return Finding(
         finding_type=finding_type,
@@ -36,7 +39,36 @@ def make_finding(
         source=source,
         risk=risk,
         references=references,
+        cve=cve,
     )
+
+
+def make_cve(**overrides: Any) -> CveDetail:
+    kwargs: dict[str, Any] = {
+        "cve_id": "CVE-2024-0099",
+        "product": "Apache HTTP Server",
+        "source": "nvd+github-advisory",
+        "version_min": "2.4.0",
+        "version_max": "2.4.50",
+        "cvss_score": 9.8,
+        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:L",
+        "severity_label": "critical",
+        "cwe_id": "CWE-787",
+        "cwe_name": "Out-of-bounds Write",
+        "fixed_version": "2.4.50",
+        "epss_score": 0.00684,
+        "epss_percentile": 0.47777,
+        "published_date": "2024-02-01",
+        "description": "mod_xss overflow",
+        "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+        "vendor": "Apache",
+        "product_name": "HTTP Server",
+        "ecosystem": "Pipeline",
+        "package_name": "apache/httpd",
+        "cpe_uri": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+    }
+    kwargs.update(overrides)
+    return CveDetail(**kwargs)
 
 
 def make_console() -> Console:
@@ -78,6 +110,43 @@ class TestRenderConsole:
         console = make_console()
         render_console([make_finding()], console)
         assert "refs:" not in console.export_text()
+
+    def test_cve_summary_line(self) -> None:
+        console = Console(record=True, file=None, width=400)
+        f = make_finding(finding_type="cve_match", cve=make_cve())
+        render_console([f], console)
+        text = console.export_text()
+        assert "cve:" in text
+        assert "CVE-2024-0099" in text
+        assert "GHSA-aaaa-bbbb-cccc" in text
+        assert "feed=nvd+github-advisory" in text
+        assert "product=Apache HTTP Server" in text
+        assert "affected >=2.4.0 <2.4.50" in text
+        assert "vector CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:L" in text
+        assert "EPSS 0.68% (48% percentile)" in text
+        assert "published 2024-02-01" in text
+
+    def test_cve_summary_line_omits_absent_fields(self) -> None:
+        console = Console(record=True, file=None, width=400)
+        cve = make_cve(
+            ghsa_id=None,
+            cvss_vector=None,
+            epss_score=None,
+            epss_percentile=None,
+            published_date="",
+            version_min="",
+            version_max="",
+        )
+        render_console([make_finding(finding_type="cve_match", cve=cve)], console)
+        text = console.export_text()
+        assert "cve: CVE-2024-0099  ·  feed=nvd+github-advisory  ·  product=Apache HTTP Server" in text
+        for absent in ("EPSS", "percentile", "published", "vector", "affected", "GHSA"):
+            assert absent not in text
+
+    def test_no_cve_line_without_detail(self) -> None:
+        console = make_console()
+        render_console([make_finding()], console)
+        assert "cve:" not in console.export_text()
 
 
 class TestRenderCsv:
@@ -139,6 +208,43 @@ class TestRenderCsv:
         rows = list(reader)
         assert "source" not in rows[0]
 
+    def test_cve_columns_populated(self) -> None:
+        f = make_finding(finding_type="cve_match", cve=make_cve())
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([f])))))
+        assert row["cve_id"] == "CVE-2024-0099"
+        assert row["ghsa_id"] == "GHSA-aaaa-bbbb-cccc"
+        assert row["cve_source"] == "nvd+github-advisory"
+        assert row["cve_product"] == "Apache HTTP Server"
+        assert row["affected_range"] == ">=2.4.0 <2.4.50"
+        assert row["published_date"] == "2024-02-01"
+        assert row["cvss_score"] == "9.8"
+        assert row["cvss_vector"] == "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:L"
+        assert row["severity_label"] == "critical"
+        assert row["cwe_id"] == "CWE-787"
+        assert row["cwe_name"] == "Out-of-bounds Write"
+        assert row["fixed_version"] == "2.4.50"
+        assert row["epss_score"] == "0.00684"
+        assert row["epss_percentile"] == "0.47777"
+        assert row["vendor"] == "Apache"
+        assert row["product_name"] == "HTTP Server"
+        assert row["ecosystem"] == "Pipeline"
+        assert row["package_name"] == "apache/httpd"
+        assert row["cpe_uri"] == "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
+        assert row["cve_description"] == "mod_xss overflow"
+
+    def test_cve_columns_empty_without_detail(self) -> None:
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([make_finding()])))))
+        assert "cve" not in row
+        for column in ("cve_id", "cve_source", "affected_range", "cvss_score", "epss_percentile", "cve_description"):
+            assert row[column] == ""
+
+    def test_cve_columns_empty_scalars(self) -> None:
+        cve = make_cve(cvss_score=None, epss_score=None, epss_percentile=None, ghsa_id=None, vendor=None)
+        f = make_finding(finding_type="cve_match", cve=cve)
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([f])))))
+        for column in ("cvss_score", "epss_score", "epss_percentile", "ghsa_id", "vendor"):
+            assert row[column] == ""
+
 
 class TestRenderJson:
     def test_structure(self) -> None:
@@ -165,6 +271,7 @@ class TestRenderJson:
             "value_preview",
             "risk",
             "references",
+            "cve",
         }
         assert set(data[0].keys()) == expected_keys
 
@@ -184,6 +291,32 @@ class TestRenderJson:
     def test_source_excluded(self) -> None:
         data = json.loads(render_json([make_finding()]))
         assert "source" not in data[0]
+
+    def test_cve_null_without_detail(self) -> None:
+        data = json.loads(render_json([make_finding()]))
+        assert data[0]["cve"] is None
+
+    def test_cve_nested_object(self) -> None:
+        f = make_finding(finding_type="cve_match", cve=make_cve(ghsa_id=None, epss_score=None))
+        cve = json.loads(render_json([f]))[0]["cve"]
+        assert cve["cve_id"] == "CVE-2024-0099"
+        assert cve["product"] == "Apache HTTP Server"
+        assert cve["source"] == "nvd+github-advisory"
+        assert cve["version_min"] == "2.4.0"
+        assert cve["version_max"] == "2.4.50"
+        assert cve["version_max_inclusive"] is False
+        assert cve["cvss_score"] == 9.8
+        assert cve["cvss_vector"] == "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:L"
+        assert cve["severity_label"] == "critical"
+        assert cve["cwe_id"] == "CWE-787"
+        assert cve["fixed_version"] == "2.4.50"
+        assert cve["epss_score"] is None
+        assert cve["epss_percentile"] == 0.47777
+        assert cve["published_date"] == "2024-02-01"
+        assert cve["description"] == "mod_xss overflow"
+        assert cve["ghsa_id"] is None
+        assert cve["ecosystem"] == "Pipeline"
+        assert cve["package_name"] == "apache/httpd"
 
 
 class TestRenderHtml:
@@ -273,6 +406,39 @@ class TestRenderHtml:
         html = render_html([make_finding()], "https://example.com")
         assert "<th>References</th>" in html
         assert "<td>—</td></tr>" in html  # references cell placeholder, no links
+
+    def test_cve_columns_in_header(self) -> None:
+        html = render_html([make_finding()], "https://example.com")
+        for column in (
+            "<th>CVE</th>",
+            "<th>Product</th>",
+            "<th>Affected</th>",
+            "<th>CVSS</th>",
+            "<th>EPSS</th>",
+            "<th>CWE</th>",
+            "<th>Fixed In</th>",
+            "<th>Published</th>",
+        ):
+            assert column in html
+
+    def test_cve_cells_populated(self) -> None:
+        f = make_finding(finding_type="cve_match", cve=make_cve())
+        html = render_html([f], "https://example.com")
+        assert "<td>CVE-2024-0099<br>GHSA-aaaa-bbbb-cccc</td>" in html
+        assert "<td>Apache HTTP Server</td>" in html
+        assert "&gt;=2.4.0 &lt;2.4.50" in html
+        assert 'data-sort="9.8"' in html
+        assert ">9.8</td>" in html
+        assert 'data-sort="0.00684"' in html
+        assert "0.68% (47.8%)" in html
+        assert "<td>CWE-787 Out-of-bounds Write</td>" in html
+        assert "<td>2.4.50</td>" in html
+        assert "<td>2024-02-01</td>" in html
+
+    def test_cve_cells_placeholder_without_detail(self) -> None:
+        html = render_html([make_finding()], "https://example.com")
+        # References plus the eight CVE columns collapse to em-dash placeholders.
+        assert "<td>—</td>" * 9 + "</tr>" in html
 
 
 class TestRenderReport:

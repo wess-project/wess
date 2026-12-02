@@ -3,6 +3,11 @@
 Supported formats: console (default), csv, json, html.
 Each renderer takes the scan metadata and findings list and returns a
 string.  The orchestrator selects the renderer via ``render_report``.
+
+``cve_match`` findings carry a :class:`wess.core.cve.CveDetail` with the
+structured CVE cache fields (affected version range, CVSS score + vector,
+CWE, EPSS score + percentile, fixed version, published date, feed
+provenance, package identifiers); all four formats surface them.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ from dataclasses import asdict
 
 from rich.console import Console
 
+from wess.core.cve import CveDetail
 from wess.core.scanner.secret import Finding, severity_rank
 
 #: Output format identifiers accepted by ``--output-format``.
@@ -29,6 +35,46 @@ def _severity_css(severity: str) -> str:
     return {"critical": "#dc2626", "high": "#ea580c", "medium": "#ca8a04", "low": "#0891b2", "info": "#6b7280"}.get(
         severity, "#374151"
     )
+
+
+def _cvss_severity(score: float) -> str:
+    """Canonical severity for a CVSS score (same bands the matcher uses when the feed label is missing)."""
+    if score >= 9.0:
+        return "critical"
+    if score >= 7.0:
+        return "high"
+    if score >= 4.0:
+        return "medium"
+    return "low"
+
+
+def _cve_summary_line(cve: CveDetail) -> str:
+    """One-line structured CVE summary for the console report.
+
+    Complements the finding detail (which carries the CVSS score, CWE,
+    fixed version and EPSS score in prose) with the remaining cache
+    fields: GHSA id, feed provenance, canonical product, affected range,
+    CVSS vector, EPSS percentile and published date.
+    """
+    parts = [cve.cve_id]
+    if cve.ghsa_id:
+        parts.append(cve.ghsa_id)
+    parts.append(f"feed={cve.source}")
+    if cve.product:
+        parts.append(f"product={cve.product}")
+    rng = cve.affected_range()
+    if rng:
+        parts.append(f"affected {rng}")
+    if cve.cvss_vector:
+        parts.append(f"vector {cve.cvss_vector}")
+    if cve.epss_score is not None:
+        epss = f"EPSS {cve.epss_score:.2%}"
+        if cve.epss_percentile is not None:
+            epss += f" ({cve.epss_percentile:.0%} percentile)"
+        parts.append(epss)
+    if cve.published_date:
+        parts.append(f"published {cve.published_date}")
+    return "  ·  ".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +98,8 @@ def render_console(findings: list[Finding], console: Console) -> None:
             if f.value_preview:
                 console.print(f"      value: [dim]{f.value_preview}[/dim]")
             console.print(f"      risk: [dim]{f.risk}[/dim]")
+            if f.cve:
+                console.print(f"      cve: [dim]{_cve_summary_line(f.cve)}[/dim]")
             if f.references:
                 console.print(f"      refs: {'  '.join(f.references)}")
     else:
@@ -71,14 +119,66 @@ _CSV_FIELDS = (
     "value_preview",
     "risk",
     "references",
+    # CVE cache columns (empty for findings without CVE provenance); mirrors
+    # the nested ``cve`` object the JSON format emits.
+    "cve_id",
+    "ghsa_id",
+    "cve_source",
+    "cve_product",
+    "affected_range",
+    "published_date",
+    "cvss_score",
+    "cvss_vector",
+    "severity_label",
+    "cwe_id",
+    "cwe_name",
+    "fixed_version",
+    "epss_score",
+    "epss_percentile",
+    "vendor",
+    "product_name",
+    "ecosystem",
+    "package_name",
+    "cpe_uri",
+    "cve_description",
 )
+
+
+def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
+    """Flatten a :class:`CveDetail` into the CVE CSV columns (all empty when absent)."""
+    if cve is None:
+        return {k: "" for k in _CSV_FIELDS[8:]}
+    return {
+        "cve_id": cve.cve_id,
+        "ghsa_id": cve.ghsa_id or "",
+        "cve_source": cve.source,
+        "cve_product": cve.product,
+        "affected_range": cve.affected_range(),
+        "published_date": cve.published_date,
+        "cvss_score": "" if cve.cvss_score is None else cve.cvss_score,
+        "cvss_vector": cve.cvss_vector or "",
+        "severity_label": cve.severity_label or "",
+        "cwe_id": cve.cwe_id or "",
+        "cwe_name": cve.cwe_name or "",
+        "fixed_version": cve.fixed_version or "",
+        "epss_score": "" if cve.epss_score is None else cve.epss_score,
+        "epss_percentile": "" if cve.epss_percentile is None else cve.epss_percentile,
+        "vendor": cve.vendor or "",
+        "product_name": cve.product_name or "",
+        "ecosystem": cve.ecosystem or "",
+        "package_name": cve.package_name or "",
+        "cpe_uri": cve.cpe_uri or "",
+        "cve_description": cve.description,
+    }
 
 
 def render_csv(findings: list[Finding]) -> str:
     """Render findings as a CSV string (header + one row per finding, excludes matched_pattern).
 
     ``references`` is a ``; ``-joined list of source URLs (empty when the
-    finding has none).
+    finding has none).  ``cve_match`` findings additionally carry one
+    column per CVE cache field; those columns are empty for every other
+    finding type.
     """
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=_CSV_FIELDS, lineterminator="\n")
@@ -86,6 +186,7 @@ def render_csv(findings: list[Finding]) -> str:
     for f in findings:
         row = {k: v for k, v in asdict(f).items() if k in _CSV_FIELDS}
         row["references"] = "; ".join(f.references)
+        row.update(_cve_csv_row(f.cve))
         writer.writerow(row)
     return buf.getvalue()
 
@@ -96,7 +197,13 @@ def render_csv(findings: list[Finding]) -> str:
 
 
 def render_json(findings: list[Finding]) -> str:
-    """Render findings as pretty-printed JSON (excludes matched_pattern, source)."""
+    """Render findings as pretty-printed JSON (excludes matched_pattern, source).
+
+    ``cve_match`` findings carry a nested ``cve`` object with the full
+    CVE cache detail (version bounds, CVSS score + vector, CWE, EPSS,
+    fixed version, published date, feed provenance, package identifiers);
+    other findings have ``"cve": null``.
+    """
     _EXCLUDED = {"matched_pattern", "source"}
     data = [{k: v for k, v in asdict(f).items() if k not in _EXCLUDED} for f in findings]
     return json.dumps(data, indent=2)
@@ -265,6 +372,50 @@ def _references_html(references: tuple[str, ...]) -> str:
     return "<br>".join(f'<a href="{esc(u)}">{esc(u.rsplit("/", 1)[-1])}</a>' for u in references)
 
 
+def _cve_cells_html(cve: CveDetail | None) -> str:
+    """CVE detail cells: identifier, product, affected range, CVSS, EPSS, CWE, fix, published date.
+
+    Eight columns; all ``—`` for findings without CVE provenance. CVSS is
+    coloured by score band and EPSS/CVSS carry numeric ``data-sort`` keys
+    so the table script orders them by value.
+    """
+    if cve is None:
+        return "<td>—</td>" * 8
+    esc = _html.escape
+    ident = esc(cve.cve_id)
+    if cve.ghsa_id:
+        ident += f"<br>{esc(cve.ghsa_id)}"
+    rng = cve.affected_range()
+    if cve.cvss_score is None:
+        cvss = "<td>—</td>"
+    else:
+        cvss = (
+            f'<td data-sort="{cve.cvss_score}" '
+            f'style="color:{_severity_css(_cvss_severity(cve.cvss_score))};font-weight:600">'
+            f"{cve.cvss_score:.1f}</td>"
+        )
+    if cve.epss_score is None:
+        epss = "<td>—</td>"
+    else:
+        epss_text = f"{cve.epss_score:.2%}"
+        if cve.epss_percentile is not None:
+            epss_text += f" ({cve.epss_percentile:.1%})"
+        epss = f'<td data-sort="{cve.epss_score}">{epss_text}</td>'
+    cwe = " ".join(part for part in (cve.cwe_id, cve.cwe_name) if part)
+    return "".join(
+        [
+            f"<td>{ident}</td>",
+            f"<td>{esc(cve.product) if cve.product else '—'}</td>",
+            f"<td>{esc(rng) if rng else '—'}</td>",
+            cvss,
+            epss,
+            f"<td>{esc(cwe) if cwe else '—'}</td>",
+            f"<td>{esc(cve.fixed_version) if cve.fixed_version else '—'}</td>",
+            f"<td>{esc(cve.published_date) if cve.published_date else '—'}</td>",
+        ]
+    )
+
+
 def render_html(findings: list[Finding], url: str) -> str:
     """Render findings as a self-contained HTML document.
 
@@ -288,8 +439,7 @@ def render_html(findings: list[Finding], url: str) -> str:
                 f"<td>{esc(f.detail)}</td>"
                 f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
                 f"<td>{esc(f.risk)}</td>"
-                f"<td>{_references_html(f.references)}</td>"
-                "</tr>"
+                f"<td>{_references_html(f.references)}</td>" + _cve_cells_html(f.cve) + "</tr>"
             )
         count = len(findings)
         body = (
@@ -303,6 +453,8 @@ def render_html(findings: list[Finding], url: str) -> str:
             "<table>\n<thead><tr>"
             "<th>Severity</th><th>Type</th><th>Confidence</th><th>Location</th>"
             "<th>Detail</th><th>Value</th><th>Risk</th><th>References</th>"
+            "<th>CVE</th><th>Product</th><th>Affected</th><th>CVSS</th>"
+            "<th>EPSS</th><th>CWE</th><th>Fixed In</th><th>Published</th>"
             "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>\n"
             '<p id="wess-nomatch" hidden>No findings match the filter.</p>'
         )

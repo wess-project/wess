@@ -27,10 +27,11 @@ return nothing (PLAN §3.4).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from wess.cli.config import NetworkConfig
+from wess.core.cve import CveDetail
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import Finding, normalize_severity, risk_for, severity_rank
 from wess.db.models import CveDatabase, CveRow
@@ -40,6 +41,28 @@ log = get_logger("vuln")
 
 #: PLAN §3.3: product/version extraction from Server-style headers.
 _FINGERPRINT_RE = re.compile(r"(\w[\w.-]*)/(\d+\.\d+[\w.]*)")
+#: Spaced values like ``Drupal 9.5.11`` / ``Joomla! 4.2.7`` (X-Generator).
+_SPACED_RE = re.compile(r"([A-Za-z][\w.-]*)!?\s+(\d+\.\d+[\w.]*)")
+#: Parenthesised values like ``Jetty(9.4.9.v20180320)`` (Server).
+_PAREN_RE = re.compile(r"([A-Za-z][\w.-]*)\((\d+\.\d+[\w.]*)\)")
+#: Any dotted version, for headers whose *name* identifies the product.
+_VERSION_RE = re.compile(r"\d+\.\d+[\w.]*")
+
+#: Header names (lowercased) that identify a specific product, mapped to
+#: the product token their version refers to.  These headers carry only
+#: a bare version, or a version that does not match the product name
+#: inside the value, so the header name - not the value - picks the
+#: product.  X-AspNet-Version / X-AspNetMvc-Version are deliberately
+#: absent: the ASP.NET version they report is not the IIS version, so
+#: range-checking it would yield wrong CVE sets.
+_HEADER_PRODUCTS: dict[str, str] = {
+    "x-jenkins": "Jenkins",
+    "x-php-version": "PHP",
+    "x-owa-version": "Microsoft-OWA",
+    "microsoftsharepointteamservices": "Microsoft-SharePoint",
+    "liferay-portal": "Liferay-Portal",
+    "x-cf-powered-by": "Adobe ColdFusion",
+}
 
 _CONF_HEADER = 0.8
 _CONF_CVE = 0.9
@@ -58,14 +81,18 @@ class _Fingerprint:
 
 
 def fingerprint_header(value: str) -> _Fingerprint | None:
-    """Parse a header value like ``Apache/2.4.49 (Ubuntu)`` into product + version.
+    """Parse a header value into a product + version fingerprint.
 
-    Returns ``None`` when no ``product/version`` pair matches.
+    Recognises ``Apache/2.4.49 (Ubuntu)`` (slash form, tried first),
+    ``Drupal 9.5.11`` / ``Joomla! 4.2.7`` (spaced form) and
+    ``Jetty(9.4.9.v20180320)`` (paren form).  Returns ``None`` when no
+    product/version pair matches.
     """
-    m = _FINGERPRINT_RE.search(value)
-    if m is None:
-        return None
-    return _Fingerprint(product=m.group(1), version=m.group(2), header_name="", header_value=value)
+    for pattern in (_FINGERPRINT_RE, _SPACED_RE, _PAREN_RE):
+        m = pattern.search(value)
+        if m is not None:
+            return _Fingerprint(product=m.group(1), version=m.group(2), header_name="", header_value=value)
+    return None
 
 
 def _severity_for(row: CveRow) -> str:
@@ -97,17 +124,34 @@ def _cve_brief(row: CveRow) -> str:
         parts.append(f"CVSS {row.cvss_score:.1f}")
     if row.severity_label:
         parts.append(row.severity_label)
+    if row.cwe_id:
+        parts.append(f"{row.cwe_id} {row.cwe_name or ''}".strip())
+    if row.fixed_version:
+        parts.append(f"fixed in {row.fixed_version}")
+    if row.epss_score is not None:
+        parts.append(f"EPSS {row.epss_score:.1%}")
     if row.description:
         parts.append(row.description[:120])
     return " | ".join(parts)
 
 
 def _cve_references(row: CveRow) -> tuple[str, ...]:
-    """Source links for a CVE row: NVD detail page, plus GitHub Advisory when a GHSA id is cached."""
-    refs = [row.nvd_url()]
+    """Source links for a CVE row.
+
+    The NVD detail page (only for CVE-shaped ids; GitHub-only advisories
+    are keyed by their GHSA id, for which no NVD page exists), the GitHub
+    Advisory page when a GHSA id is cached, then the reference URLs the
+    feed itself provided (deduped against the synthetic links).
+    """
+    refs: list[str] = []
+    if row.is_cve:
+        refs.append(row.nvd_url())
     gh_url = row.github_advisory_url()
     if gh_url:
         refs.append(gh_url)
+    for url in row.references:
+        if url not in refs:
+            refs.append(url)
     return tuple(refs)
 
 
@@ -165,20 +209,30 @@ class VulnMatcher:
     def _match_headers(self, records: list[NetworkRecord]) -> list[Finding]:
         findings: list[Finding] = []
         seen: set[tuple[str, str]] = set()
-        print(f"DEBUG: Matching headers for {len(records)} records")
         for record in records:
             for header_name in self._config.fingerprint_headers:
-                # after the origin's), whereas the dict form merges them.
                 values = [h["value"] for h in record.response_header_list if h["name"].lower() == header_name.lower()]
                 if not values:
                     value = record.response_headers.get(header_name.lower())
                     if value is None:
                         continue
                     values = [value]
+                mapped = _HEADER_PRODUCTS.get(header_name.lower())
                 for value in values:
-                    fp = fingerprint_header(value)
+                    if mapped is not None:
+                        # The header name identifies the product; the
+                        # value only carries the version.
+                        m = _VERSION_RE.search(value)
+                        fp = (
+                            _Fingerprint(product=mapped, version=m.group(0), header_name="", header_value=value)
+                            if m is not None
+                            else None
+                        )
+                    else:
+                        fp = fingerprint_header(value)
                     if fp is None:
                         continue
+                    fp = replace(fp, header_name=header_name)
                     key = (fp.product.lower(), fp.version.lower())
                     if key in seen:
                         continue
@@ -200,7 +254,7 @@ class VulnMatcher:
             severity="info",
             confidence=_CONF_HEADER,
             location=record.url,
-            detail=f"Server fingerprint detected: {fp.product}/{fp.version} (header {fp.header_name})",
+            detail=f"Fingerprint detected: {fp.product}/{fp.version} (header {fp.header_name})",
             value_preview=fp.header_value[:80],
             matched_pattern=_FINGERPRINT_RE.pattern,
             source="network",
@@ -234,6 +288,7 @@ class VulnMatcher:
                 source="network",
                 risk=risk_for("cve_match"),
                 references=_cve_references(row),
+                cve=CveDetail.from_row(row, product),
             )
             for row in rows
         ]
@@ -262,6 +317,7 @@ class VulnMatcher:
                 source="network",
                 risk=risk_for("cve_match"),
                 references=_cve_references(row),
+                cve=CveDetail.from_row(row, product),
             )
             for row in rows
             if _is_adjacent(row, fp.version)

@@ -178,18 +178,41 @@ prints a `risk:` line per finding, CSV adds a `risk` column, JSON includes
 a `risk` key, and HTML adds a `Risk` table column.
 
 Non-console formats exclude the `matched_pattern` and `source` fields
-(internal details not useful in reports).
+(internal details not useful in reports). CVE feed provenance is still
+reported, as the CSV `cve_source` column and the `source` key inside the
+JSON `cve` object.
 
 `cve_match` findings also carry a `references` list of source URLs
 reconstructed from the cached CVE identifiers: the NVD detail page
-(`https://nvd.nist.gov/vuln/detail/<CVE-ID>`) and, when the cache has a
-GHSA id for the CVE, the GitHub Advisory
-(`https://github.com/advisories/<GHSA-ID>`). All four formats render
+(`https://nvd.nist.gov/vuln/detail/<CVE-ID>`, omitted for GHSA-keyed
+rows), the GitHub Advisory (`https://github.com/advisories/<GHSA-ID>`)
+when the cache has a GHSA id, and the reference URLs the feeds shipped
+(`"references"` column, deduplicated against the synthesized links). The
+finding detail additionally names the CWE, the first patched version and
+the EPSS score when the cache carries them. All four formats render
 them: the console prints a `refs:` line per finding, CSV a
 `; `-separated `references` column, JSON a `references` array, and HTML
 a `References` column of clickable links labelled `CVE-…` / `GHSA-…`.
 Findings without CVE provenance (secrets, `vuln_header`, `vuln_path`)
 carry no references.
+
+`cve_match` findings additionally carry the full structured CVE record
+behind the match (`wess/core/cve.py`): CVE id, canonical product, feed
+provenance, affected version range, fixed version, CVSS score and vector,
+the feed's severity label, CWE id and name, EPSS score and percentile,
+published date, full description, GHSA id, and the vendor/package
+identifiers. All four formats render it: the console adds a `cve:`
+summary line per finding (omitting fields the cache lacks), CSV appends
+20 flat columns (`cve_id`, `ghsa_id`, `cve_source`, `cve_product`,
+`affected_range`, `published_date`, `cvss_score`, `cvss_vector`,
+`severity_label`, `cwe_id`, `cwe_name`, `fixed_version`, `epss_score`,
+`epss_percentile`, `vendor`, `product_name`, `ecosystem`, `package_name`,
+`cpe_uri`, `cve_description`), JSON nests the record under a `cve` key
+(`null` without CVE provenance; the raw `version_min`/`version_max`/
+`version_max_inclusive` bounds instead of the formatted range string),
+and HTML adds eight columns (`CVE`, `Product`, `Affected`, `CVSS`, `EPSS`,
+`CWE`, `Fixed In`, `Published`) that participate in the table's sorting —
+findings without CVE provenance show `—` placeholders there.
 
 ### Risk mapping
 
@@ -284,20 +307,27 @@ automatically, so the next run starts fresh regardless.
 
 **Source traceability.** Every cached row records which feed(s) reported
 the CVE in a `source` column: `nvd`, `github-advisory`, or
-`nvd+github-advisory` when the same CVE id is present in both feeds.
-GitHub advisory rows also store their `ghsa_id` (e.g.
-`GHSA-abcd-efgh-ijkl`); the NVD detail URL needs no extra column because it
-is derived from the `cve_id` alone. URLs are reconstructed in the
-application layer from these identifiers — no URL strings are stored in the
-database:
+`nvd+github-advisory` when the same CVE id is present in both feeds
+(enrichment stored by one feed survives a plain re-sync of the other —
+columns are merged, never blanked). GitHub advisory rows also store their
+`ghsa_id` (e.g. `GHSA-abcd-efgh-ijkl`); the detail URLs are reconstructed
+in the application layer from these identifiers:
 
 ```python
 row.nvd_url()  # https://nvd.nist.gov/vuln/detail/CVE-2024-0001
 row.github_advisory_url()  # https://github.com/advisories/GHSA-abcd-efgh-ijkl (None without ghsa_id)
 ```
 
-Scan reports reuse these helpers: every `cve_match` finding's
-`references` list is built from them (see [Output
+Advisories that do not have a CVE id yet are still cached — under their
+`GHSA` id. `row.is_cve` distinguishes the two kinds; report builders skip
+the NVD link for GHSA-keyed rows. Rejected NVD entries (`vulnStatus:
+Rejected`) and withdrawn advisories (`withdrawn_at`) are never stored.
+
+Beyond the synthesized links the cache keeps the feeds' own reference URLs
+(NVD's reference list, the advisory `html_url`) in a newline-joined
+`"references"` column, ranked so exploit/patch/vendor-advisory links come
+first and capped at 10. Scan reports reuse everything above: every
+`cve_match` finding's `references` list is built from them (see [Output
 formats](#output-formats)).
 
 After a sync, the CLI prints a provenance summary (per-source row counts
@@ -416,35 +446,49 @@ Constraints enforced per field:
 5. **Vulnerability matching** — The captured network records are matched
    against the `network` configuration:
    - **Header fingerprinting** — each configured `fingerprint_headers`
-     value is parsed for a `Product/Version` pair (e.g.
-     `Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version
-     `2.4.49`). One `vuln_header` finding (info, confidence 0.8) is
+     value is parsed for a product/version pair: slash form
+     (`Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version
+     `2.4.49`), spaced form (`X-Generator: Drupal 9.5.11`,
+     `Joomla! 4.2.7`) and parenthesised form (`Jetty(9.4.9.v20180320)`).
+     Headers whose value carries only a version (`X-Jenkins: 2.426.3`)
+     get their product from the header name via a built-in map. One
+     `vuln_header` finding (info, confidence 0.8) is
      emitted per unique product/version pair. By default the headers
      `Server`, `X-Powered-By`, `X-AspNet-Version`,
-     `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`, and
-     `X-Generator` are inspected.
+     `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`,
+     `X-Generator`, `X-Jenkins`, `MicrosoftSharePointTeamServices`,
+     `Liferay-Portal`, `X-CF-Powered-By`, and `X-Turbo-Powered-By` are
+     inspected.
    - **Suspicious paths** — each request URL is searched against the
      configured `suspicious_paths` regexes (e.g. `/wp-admin`, `/\.env`,
      `/.svn`, `/phpinfo`, `/xmlrpc.php`, `/server-status`,
      `/credentials.json`). A match yields a `vuln_path` finding (medium,
      confidence 0.7); the first matching pattern wins per record. The
-     default list covers 31 patterns spanning source-control leaks,
-     admin consoles, debug endpoints, and credential/key files.
+     default list covers 96 patterns spanning source-control leaks,
+     application servers and admin consoles (Tomcat, Jenkins, Solr,
+     Jira/Confluence, cPanel, phpMyAdmin, OWA, …), telemetry/debug
+     endpoints (`/actuator`, `/jolokia`, `/heapdump`, `/metrics`, …),
+     and credential/backup files (dotfiles, tfstate, SQL dumps, SSH
+     keys).
    - **Offline CVE lookup** — when the local CVE cache
      (`wess sync-cache`) is available, the fingerprinted product/version
      is resolved against the cache's product aliases and range-checked
      against stored CVEs. A bare vendor token that covers many CPE
      products (e.g. `Apache`) resolves to the vendor's flagship product
      or a curated server-header product (HTTP Server — never an
-     unrelated product like Apache Roller). A version inside a CVE's
+     unrelated product like Apache Roller; likewise `Jetty` → the
+     Eclipse product, `Microsoft-OWA` → Exchange, `Liferay-Portal` →
+     the Liferay portal). A version inside a CVE's
      range yields a
      `cve_match` finding (confidence 0.9, severity from the CVE's cached
      severity label, normalised to the canonical scale, or its CVSS score);
      a version adjacent to a range boundary (±1 patch)
      yields an informational `cve_match` (confidence 0.4). Each
-     `cve_match` carries `references` — the NVD detail URL and, when
-     cached, the GitHub Advisory URL for the CVE — shown in every
-     report format. Without a cache DB the scan still emits header and
+     `cve_match` carries `references` — the NVD detail URL, the cached
+     GitHub Advisory URL, and any feed-shipped reference URLs — and a
+     structured `cve` detail record (CVSS score/vector, CWE, EPSS,
+     affected range, fixed version, package identifiers); both are shown
+     in every report format. Without a cache DB the scan still emits header and
      path findings.
 6. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a

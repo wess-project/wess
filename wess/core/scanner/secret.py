@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from wess.core.cve import CveDetail
 from wess.utils.logging import get_logger
 
 log = get_logger("secret")
@@ -62,6 +63,7 @@ class Finding:
     source: str  # "js_walk" | "network" | "interaction"
     risk: str  # what the risk related to this finding is (from risk_mapping.json)
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
+    cve: CveDetail | None = None  # structured CVE cache data backing a cve_match finding
 
 
 def normalize_severity(severity: str | None) -> str | None:

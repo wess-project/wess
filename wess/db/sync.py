@@ -228,8 +228,8 @@ class CveSync:
 
         Returns one row per distinct ``(product, range)`` CPE entry, so a
         CVE affecting several products (or the same product in several
-        ranges) is represented completely.  Returns an empty list when the
-        entry has no usable CPE.
+        ranges) is represented completely.  Returns an empty list for
+        rejected CVEs or when the entry has no usable CPE.
         """
         cve = vuln.get("cve")
         if not isinstance(cve, dict):
@@ -238,6 +238,10 @@ class CveSync:
         cve_id = cve.get("id", "")
         if not cve_id:
             return []
+        if cve.get("vulnStatus") == "Rejected":
+            # Rejected CVEs are placeholders (duplicates / withdrawn
+            # entries); their description is a rejection notice.
+            return []
 
         description = ""
         for desc in cve.get("descriptions", []):
@@ -245,16 +249,9 @@ class CveSync:
                 description = desc.get("value", "")
                 break
 
-        cvss_score: float | None = None
-        severity_label: str | None = None
-        metrics = cve.get("metrics", {})
-        for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30"):
-            entries = metrics.get(key, [])
-            if entries:
-                cvss_data = entries[0].get("cvssData", {})
-                cvss_score = cvss_data.get("score")
-                severity_label = cvss_data.get("baseSeverity")
-                break
+        cvss_score, severity_label, cvss_vector = _pick_nvd_cvss(cve.get("metrics", {}))
+        cwe_id = _first_nvd_cwe(cve.get("weaknesses", []))
+        references = _ranked_reference_urls(cve.get("references", []))
 
         published = cve.get("published", "")
 
@@ -283,6 +280,9 @@ class CveSync:
                     cpe_uri=cpe_uri,
                     version_max_inclusive=version_max_inclusive,
                     severity_label=severity_label,
+                    cvss_vector=cvss_vector,
+                    cwe_id=cwe_id,
+                    references=references,
                 )
             )
         return rows
@@ -449,22 +449,34 @@ class CveSync:
         The REST endpoint returns a flat object: ``cve_id`` is a plain
         string (or ``null`` when the advisory has no CVE), the CVSS score
         lives under ``cvss_severities.cvss_v3.score`` (which may be ``0.0``
-        when only a severity label is available), and each entry of
-        ``vulnerabilities[]`` carries ``package`` plus
-        ``vulnerable_version_range``.
+        when the advisory is scored only with CVSS v4 or carries just a
+        severity label), ``cwes[]`` / ``epss`` carry enrichment, and each
+        entry of ``vulnerabilities[]`` carries ``package``,
+        ``vulnerable_version_range`` and ``first_patched_version``.
 
         Returns one row per ``vulnerabilities[]`` entry, so an advisory
-        affecting several packages keeps full coverage.  Returns an empty
-        list when the advisory has no CVE id or no usable package.
+        affecting several packages keeps full coverage.  Withdrawn
+        advisories are skipped; an advisory without a CVE id is cached
+        under its ``ghsa_id`` (it still describes a real vulnerability),
+        and the result is empty only when neither id or no usable package
+        is present.
         """
+        if adv.get("withdrawn_at"):
+            # Withdrawn advisories were retracted by their curator
+            # (false positive / duplicate); they must not produce findings.
+            return []
+
         cve_id = adv.get("cve_id") or ""
         if not cve_id:
             # Some advisories have no CVE id; fall back to the identifiers
-            # list before giving up.
+            # list, then to the GHSA id itself as cache key.
             for ident in adv.get("identifiers", []):
                 if ident.get("type") == "CVE":
                     cve_id = ident.get("value", "")
                     break
+        ghsa_id = adv.get("ghsa_id") or None
+        if not cve_id:
+            cve_id = ghsa_id or ""
         if not cve_id:
             return []
 
@@ -473,17 +485,39 @@ class CveSync:
             return []
 
         cvss_score: float | None = None
-        cvss_v3 = (adv.get("cvss_severities") or {}).get("cvss_v3") or {}
-        score = cvss_v3.get("score")
-        if isinstance(score, (int, float)) and score > 0:
-            cvss_score = float(score)
-        else:
+        cvss_vector: str | None = None
+        cvss = adv.get("cvss_severities") or {}
+        for key in ("cvss_v3", "cvss_v4"):
+            entry = cvss.get(key) or {}
+            score = entry.get("score")
+            if isinstance(score, (int, float)) and score > 0:
+                cvss_score = float(score)
+                vector = entry.get("vector_string")
+                cvss_vector = vector if isinstance(vector, str) and vector else None
+                break
+        if cvss_score is None:
             cvss_score = _severity_to_score(adv.get("severity", ""))
+
+        cwe_id: str | None = None
+        cwe_name: str | None = None
+        cwes = adv.get("cwes") or []
+        if cwes:
+            first_cwe = cwes[0] or {}
+            cwe_id = first_cwe.get("cwe_id") or None
+            cwe_name = first_cwe.get("name") or None
+
+        epss = adv.get("epss") or {}
+        epss_score = epss.get("percentage") if isinstance(epss.get("percentage"), (int, float)) else None
+        epss_percentile = epss.get("percentile") if isinstance(epss.get("percentile"), (int, float)) else None
+
+        references: tuple[str, ...] = ()
+        html_url = adv.get("html_url")
+        if isinstance(html_url, str) and html_url:
+            references = (html_url,)
 
         severity_label = (adv.get("severity") or "").upper() or None
         description = adv.get("summary", "") or adv.get("description", "")
         published = adv.get("published_at", "") or adv.get("created_at", "")
-        ghsa_id = adv.get("ghsa_id") or None
 
         rows: list[CveRow] = []
         for vuln in vulnerabilities:
@@ -511,6 +545,13 @@ class CveSync:
                     package_name=name,
                     version_max_inclusive=version_max_inclusive,
                     severity_label=severity_label,
+                    cvss_vector=cvss_vector,
+                    cwe_id=cwe_id,
+                    cwe_name=cwe_name,
+                    fixed_version=vuln.get("first_patched_version") or None,
+                    epss_score=epss_score,
+                    epss_percentile=epss_percentile,
+                    references=references,
                 )
             )
         return rows
@@ -660,3 +701,68 @@ def _severity_to_score(severity: str) -> float | None:
         "LOW": 3.0,
     }
     return mapping.get(severity.upper())
+
+
+def _pick_nvd_cvss(metrics: dict[str, Any]) -> tuple[float | None, str | None, str | None]:
+    """Pull ``(score, severity, vector)`` out of an NVD ``metrics`` object.
+
+    The API 2.0 metric entries carry ``baseScore`` / ``baseSeverity`` /
+    ``vectorString`` inside ``cvssData`` (for CVSS v2 the severity sits on
+    the wrapper instead).  A ``type: "Primary"`` entry wins over other
+    analysts' submissions; the newest CVSS version the CVE carries wins
+    overall.
+    """
+    for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30", "cvssMetricV2"):
+        entries = metrics.get(key) or []
+        if not entries:
+            continue
+        entry = next((e for e in entries if e.get("type") == "Primary"), entries[0])
+        data = entry.get("cvssData") or {}
+        score = data.get("baseScore")
+        severity = data.get("baseSeverity") or entry.get("baseSeverity")
+        vector = data.get("vectorString")
+        return (
+            float(score) if isinstance(score, (int, float)) else None,
+            severity if isinstance(severity, str) else None,
+            vector if isinstance(vector, str) else None,
+        )
+    return None, None, None
+
+
+#: A real CWE id (``NVD-CWE-Other`` / ``NVD-CWE-noinfo`` do not match).
+_CWE_ID_RE = re.compile(r"CWE-\d+")
+
+
+def _first_nvd_cwe(weaknesses: list[dict[str, Any]]) -> str | None:
+    """First ``CWE-<n>`` id from an NVD ``weaknesses`` list, if any."""
+    for weakness in weaknesses:
+        for desc in weakness.get("description", []):
+            value: str = desc.get("value", "")
+            if _CWE_ID_RE.fullmatch(value):
+                return value
+    return None
+
+
+#: Reference URLs kept per cached CVE.  NVD lists every submitting
+#: source's copy of a URL (dozens for some CVEs); exploit / patch /
+#: vendor-advisory links are ranked first and the rest trimmed to this
+#: cap so the cache stays compact.
+_MAX_FEED_REFERENCES = 10
+_RANKED_REFERENCE_TAGS = frozenset({"Exploit", "Patch", "Vendor Advisory"})
+
+
+def _ranked_reference_urls(references: list[dict[str, Any]]) -> tuple[str, ...]:
+    """Dedupe NVD reference URLs (first occurrence wins), ranked URLs first, capped."""
+    ranked: list[str] = []
+    plain: list[str] = []
+    seen: set[str] = set()
+    for ref in references:
+        url = ref.get("url", "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        if _RANKED_REFERENCE_TAGS & set(ref.get("tags") or []):
+            ranked.append(url)
+        else:
+            plain.append(url)
+    return tuple((ranked + plain)[:_MAX_FEED_REFERENCES])

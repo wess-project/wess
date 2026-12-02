@@ -357,6 +357,26 @@ class TestAliasResolution:
         )
         assert db.resolve_product("foo") == "foo foo"
 
+    def test_curated_server_token_aliases(self, db: CveDatabase) -> None:
+        # Header tokens whose bare CPE vendor would resolve to the wrong
+        # (or no) product are pinned by the curated table.
+        db.upsert_cves(
+            [
+                self._row("CVE-2024-0001", "eclipse jetty", "eclipse", "jetty"),
+                self._row("CVE-2024-0002", "microsoft exchange_server", "microsoft", "exchange_server"),
+                self._row("CVE-2024-0003", "apache tomcat", "apache", "tomcat"),
+                self._row("CVE-2024-0004", "liferay liferay_portal", "liferay", "liferay_portal"),
+                self._row("CVE-2024-0005", "caucho_technology resin", "caucho_technology", "resin"),
+                self._row("CVE-2024-0006", "microsoft sharepoint_server", "microsoft", "sharepoint_server"),
+            ]
+        )
+        assert db.resolve_product("Jetty") == "eclipse jetty"
+        assert db.resolve_product("Microsoft-OWA") == "microsoft exchange_server"
+        assert db.resolve_product("Microsoft-SharePoint") == "microsoft sharepoint_server"
+        assert db.resolve_product("Apache-Coyote") == "apache tomcat"
+        assert db.resolve_product("Liferay-Portal") == "liferay liferay_portal"
+        assert db.resolve_product("Resin") == "caucho_technology resin"
+
     def test_curated_apache_vendor_token(self, db: CveDatabase) -> None:
         # A "Server: Apache/2.4.x" header means HTTP Server, even when
         # other Apache products (e.g. Roller) are also in the cache.
@@ -493,3 +513,107 @@ class TestVersionComparison:
         assert len(db.lookup_cves("P", "1.2.3-beta")) == 0
         assert len(db.lookup_cves("P", "1.2.3")) == 1
         db.close()
+
+
+class TestEnrichmentColumns:
+    def test_new_fields_round_trip(self, tmp_path: Path) -> None:
+        db = CveDatabase(tmp_path / "enrich.db")
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "apache http-server",
+                    "2.4.0",
+                    "2.4.50",
+                    7.5,
+                    "Buffer overflow",
+                    "2024-01-01",
+                    "nvd",
+                    cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:L",
+                    cwe_id="CWE-787",
+                    cwe_name="Out-of-bounds Write",
+                    fixed_version="2.4.50",
+                    epss_score=0.94,
+                    epss_percentile=0.99,
+                    references=("https://a.example/1", "https://b.example/2"),
+                )
+            ]
+        )
+        rows = db.lookup_cves("apache http-server", "2.4.49")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.cvss_vector == "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:L"
+        assert row.cwe_id == "CWE-787"
+        assert row.cwe_name == "Out-of-bounds Write"
+        assert row.fixed_version == "2.4.50"
+        assert row.epss_score == 0.94
+        assert row.epss_percentile == 0.99
+        # Newlines are the storage delimiter; the round trip must restore the tuple.
+        assert row.references == ("https://a.example/1", "https://b.example/2")
+        db.close()
+
+    def test_default_row_has_empty_enrichment(self, tmp_path: Path) -> None:
+        db = CveDatabase(tmp_path / "plain.db")
+        db.upsert_cves([CveRow("CVE-2024-0002", "nginx", "1.0", "1.20", None, "", "", "nvd")])
+        row = db.lookup_cves("nginx", "1.10")[0]
+        assert row.cvss_vector is None
+        assert row.cwe_id is None
+        assert row.references == ()
+        db.close()
+
+    def test_resync_from_one_source_keeps_other_source_enrichment(self, tmp_path: Path) -> None:
+        """A plain re-sync of one feed must not blank enrichment from the other."""
+        db = CveDatabase(tmp_path / "merge.db")
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0003",
+                    "npm/express",
+                    "4.0.0",
+                    "4.18.0",
+                    7.5,
+                    "XSS",
+                    "2024-01-01",
+                    "github-advisory",
+                    ghsa_id="GHSA-xxxx-xxxx-xxxx",
+                    cwe_id="CWE-79",
+                    cwe_name="Cross-site Scripting",
+                    fixed_version="4.18.2",
+                    references=("https://gh.example/advisory",),
+                )
+            ]
+        )
+        # Plain NVD row for the same (cve_id, product) key with no enrichment.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0003",
+                    "npm/express",
+                    "4.0.0",
+                    "4.18.0",
+                    8.1,
+                    "XSS via render",
+                    "2024-01-01",
+                    "nvd",
+                )
+            ]
+        )
+        rows = db.lookup_cves("npm/express", "4.17.0")
+        assert len(rows) == 1
+        assert rows[0].source == "nvd+github-advisory"
+        assert rows[0].cwe_id == "CWE-79"
+        assert rows[0].cwe_name == "Cross-site Scripting"
+        assert rows[0].fixed_version == "4.18.2"
+        assert rows[0].references == ("https://gh.example/advisory",)
+        db.close()
+
+    def test_is_cve_flag(self) -> None:
+        cve = CveRow("CVE-2024-0001", "p", "", "", None, "", "", "nvd")
+        ghsa = CveRow(
+            "GHSA-xxxx-xxxx-xxxx", "p", "", "", None, "", "", "github-advisory", ghsa_id="GHSA-xxxx-xxxx-xxxx"
+        )
+        assert cve.is_cve is True
+        assert ghsa.is_cve is False
+        assert cve.nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"
+        # GHSA-keyed rows have no NVD page; only the advisory URL resolves.
+        assert ghsa.github_advisory_url() == "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"

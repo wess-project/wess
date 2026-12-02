@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS server_cves (
     published_date        TEXT,
     source                TEXT NOT NULL,
     ghsa_id               TEXT,
+    cvss_vector           TEXT,
+    cwe_id                TEXT,
+    cwe_name              TEXT,
+    fixed_version         TEXT,
+    epss_score            REAL,
+    epss_percentile       REAL,
+    "references"          TEXT,
     synced_at             TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (cve_id, product)
 );
@@ -86,11 +93,24 @@ _SCHEMA_VERSION = 0
 #: product_name)`` pair naming that product.  ``Apache`` in a ``Server``
 #: header means Apache HTTP Server, not one of the vendor's hundreds of
 #: other CPE products; ``Microsoft-IIS`` and ``nginx`` carry pre-rename
-#: header names (the CPE vendor moved to ``microsoft`` / ``f5``).
+#: header names (the CPE vendor moved to ``microsoft`` / ``f5``).  The
+#: rest name products whose bare token would otherwise resolve to the
+#: wrong CPE product (``Jetty`` -> the 3-CVE mortbay line instead of
+#: ``eclipse jetty``; ``Microsoft-OWA`` / ``Microsoft-SharePoint`` ->
+#: the Exchange / SharePoint products behind those service versions;
+#: ``Liferay-Portal`` -> the 319-CVE portal, not the 1-CVE flagship;
+#: ``Apache-Coyote`` -> Tomcat, whose connector Tomcat's ``Server``
+#: header historically reports; ``Resin`` -> the Caucho CPE vendor).
 _SERVER_TOKEN_PRODUCTS: dict[str, tuple[str, str]] = {
     "apache": ("apache", "http_server"),
     "microsoft-iis": ("microsoft", "internet_information_server"),
     "nginx": ("f5", "nginx_open_source"),
+    "jetty": ("eclipse", "jetty"),
+    "apache-coyote": ("apache", "tomcat"),
+    "microsoft-owa": ("microsoft", "exchange_server"),
+    "microsoft-sharepoint": ("microsoft", "sharepoint_server"),
+    "liferay-portal": ("liferay", "liferay_portal"),
+    "resin": ("caucho_technology", "resin"),
 }
 
 
@@ -114,6 +134,24 @@ class CveRow:
     cpe_uri: str | None = None
     version_max_inclusive: bool = False
     severity_label: str | None = None
+    cvss_vector: str | None = None
+    cwe_id: str | None = None
+    cwe_name: str | None = None
+    fixed_version: str | None = None
+    epss_score: float | None = None
+    epss_percentile: float | None = None
+    references: tuple[str, ...] = ()
+
+    @property
+    def is_cve(self) -> bool:
+        """True when :attr:`cve_id` is a real CVE id.
+
+        Advisories that exist only in the GitHub Advisory feed (no CVE
+        was ever assigned) are cached under their ``GHSA-...`` id, so
+        ``cve_id`` is not always CVE-shaped; feed URLs keyed on the CVE
+        id (the NVD detail page) must not be built for those rows.
+        """
+        return self.cve_id.startswith("CVE-")
 
     def nvd_url(self) -> str:
         """Canonical NVD detail URL for this CVE."""
@@ -255,6 +293,10 @@ class CveDatabase:
         Conflicts are on ``(cve_id, product)``.  When the same row arrives
         from both feeds, ``source`` is merged to ``nvd+github-advisory``
         and ``ghsa_id`` is retained from whichever feed supplied it.
+        Feed-specific enrichment (``cwe_id``, ``cwe_name``,
+        ``fixed_version``, EPSS) is merged with ``COALESCE`` so a re-sync
+        from the feed that lacks the field does not blank the value the
+        other feed provided.
         """
         if not rows:
             return 0
@@ -264,8 +306,9 @@ class CveDatabase:
                 (cve_id, product, vendor, product_name, ecosystem, package_name,
                  cpe_uri, version_min, version_max, version_max_inclusive,
                  cvss_score, severity_label, description, published_date,
-                 source, ghsa_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 source, ghsa_id, cvss_vector, cwe_id, cwe_name, fixed_version,
+                 epss_score, epss_percentile, "references")
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(cve_id, product) DO UPDATE SET
                 version_min = excluded.version_min,
                 version_max = excluded.version_max,
@@ -274,6 +317,13 @@ class CveDatabase:
                 severity_label = excluded.severity_label,
                 description = excluded.description,
                 published_date = excluded.published_date,
+                cvss_vector = COALESCE(excluded.cvss_vector, server_cves.cvss_vector),
+                cwe_id = COALESCE(excluded.cwe_id, server_cves.cwe_id),
+                cwe_name = COALESCE(excluded.cwe_name, server_cves.cwe_name),
+                fixed_version = COALESCE(excluded.fixed_version, server_cves.fixed_version),
+                epss_score = COALESCE(excluded.epss_score, server_cves.epss_score),
+                epss_percentile = COALESCE(excluded.epss_percentile, server_cves.epss_percentile),
+                "references" = COALESCE(excluded."references", server_cves."references"),
                 source = CASE
                     WHEN server_cves.source = 'nvd+github-advisory' THEN 'nvd+github-advisory'
                     WHEN server_cves.source = 'nvd' AND excluded.source = 'github-advisory' THEN 'nvd+github-advisory'
@@ -301,6 +351,13 @@ class CveDatabase:
                     r.published_date,
                     r.source,
                     r.ghsa_id,
+                    r.cvss_vector,
+                    r.cwe_id,
+                    r.cwe_name,
+                    r.fixed_version,
+                    r.epss_score,
+                    r.epss_percentile,
+                    "\n".join(r.references) if r.references else None,
                 )
                 for r in rows
             ],
@@ -329,6 +386,13 @@ class CveDatabase:
             cpe_uri=row["cpe_uri"],
             version_max_inclusive=bool(row["version_max_inclusive"]),
             severity_label=row["severity_label"],
+            cvss_vector=row["cvss_vector"],
+            cwe_id=row["cwe_id"],
+            cwe_name=row["cwe_name"],
+            fixed_version=row["fixed_version"],
+            epss_score=row["epss_score"],
+            epss_percentile=row["epss_percentile"],
+            references=tuple(row["references"].split("\n")) if row["references"] else (),
         )
 
     def lookup_cves(self, product: str, version: str) -> list[CveRow]:
