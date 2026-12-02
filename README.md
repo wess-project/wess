@@ -153,7 +153,8 @@ Scan complete — 1 high, 1 medium
 | `console` (default) | Rich terminal output with severity colors (current behaviour) |
 | `csv` | CSV table with one row per finding (header + data) |
 | `json` | Pretty-printed JSON array of finding objects |
-| `html` | Self-contained single-file HTML report (no JavaScript) with a color-coded findings table |
+| `html` | Self-contained single-file HTML report with a color-coded, sortable and searchable findings table |
+
 
 Findings are ranked by descending `(severity, confidence)`: `critical`
 first through `info` last, and within one severity level the higher

@@ -15,7 +15,7 @@ from dataclasses import asdict
 
 from rich.console import Console
 
-from wess.core.scanner.secret import Finding
+from wess.core.scanner.secret import Finding, severity_rank
 
 #: Output format identifiers accepted by ``--output-format``.
 OUTPUT_FORMATS = ("console", "csv", "json", "html")
@@ -103,8 +103,140 @@ def render_json(findings: list[Finding]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# HTML (self-contained, no JavaScript)
+# HTML (self-contained: inline CSS + inline JavaScript table controls)
 # ---------------------------------------------------------------------------
+
+#: Column sort keys and table behaviour live in these two constants rather
+#: than in the template so they need no ``str.format`` brace escaping.
+
+_HTML_STYLE = """
+body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; color: #1f2937; }
+h1 { font-size: 1.4rem; }
+.meta { color: #6b7280; font-size: 0.9rem; margin-bottom: 1.25rem; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.75rem; }
+.toolbar label { font-size: 0.85rem; font-weight: 600; }
+#wess-search { flex: 1 1 14rem; min-width: 12rem; font: inherit; font-size: 0.9rem; padding: 0.4rem 0.6rem;
+               border: 1px solid #d1d5db; border-radius: 0.375rem; }
+#wess-search:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+.hint { color: #6b7280; font-size: 0.85rem; }
+#wess-status { color: #6b7280; font-size: 0.85rem; margin: 0.6rem 0 0.9rem; }
+#wess-nomatch { color: #6b7280; font-size: 0.9rem; margin: 0.9rem 0 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; table-laout: fixed; }
+th, td { border: 1px solid #d1d5db; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
+th { background: #f3f4f6; cursor: pointer; user-select: none; white-space: nowrap; }
+th:hover { background: #e5e7eb; }
+th.sort-asc::after { content: " \\25B2"; color: #6b7280; }
+th.sort-desc::after { content: " \\25BC"; color: #6b7280; }
+tr:nth-child(even), tr.alt { background: #f9fafb; }
+tr:hover { background: #eef2ff; }
+tr[hidden] { display: none; }
+.empty { color: #16a34a; font-weight: 600; }
+"""
+
+_HTML_SCRIPT = """
+(function () {
+  "use strict";
+  var table = document.querySelector("table");
+  if (!table || !table.tHead || !table.tBodies.length) { return; }
+  var head = table.tHead.rows[0];
+  var body = table.tBodies[0];
+  var search = document.getElementById("wess-search");
+  var status = document.getElementById("wess-status");
+  var nomatch = document.getElementById("wess-nomatch");
+  var rows = Array.prototype.slice.call(body.rows);
+  var sortCol = -1;
+  var sortDir = 1;
+
+  function value(row, col) {
+    var cell = row.cells[col];
+    if (!cell) { return ""; }
+    var key = cell.getAttribute("data-sort");
+    return (key === null ? cell.textContent : key).trim();
+  }
+
+  function compare(a, b) {
+    var na = Number(a);
+    var nb = Number(b);
+    if (a !== "" && b !== "" && !isNaN(na) && !isNaN(nb)) { return na - nb; }
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  }
+
+  // Zebra striping follows the visible rows so filtering does not skip stripes.
+  function stripe() {
+    var shown = 0;
+    rows.forEach(function (row) {
+      if (row.hidden) { return; }
+      row.classList.toggle("alt", shown % 2 === 1);
+      shown += 1;
+    });
+  }
+
+  function report(shown) {
+    var phrase = "Showing " + shown + " of " + rows.length + " finding(s)";
+    if (status) { status.textContent = shown === rows.length ? phrase + "." : phrase + " matching the filter."; }
+    if (nomatch) { nomatch.hidden = shown !== 0; }
+  }
+
+  function filter() {
+    var terms = (search.value || "").trim().toLowerCase().split(/\\s+/).filter(Boolean);
+    var shown = 0;
+    rows.forEach(function (row) {
+      var text = row.textContent.toLowerCase();
+      row.hidden = !terms.every(function (term) { return text.indexOf(term) !== -1; });
+      if (!row.hidden) { shown += 1; }
+    });
+    stripe();
+    report(shown);
+  }
+
+  function markHeaders() {
+    Array.prototype.forEach.call(head.cells, function (th, i) {
+      th.classList.remove("sort-asc");
+      th.classList.remove("sort-desc");
+      if (i === sortCol) { th.classList.add(sortDir === 1 ? "sort-asc" : "sort-desc"); }
+      th.setAttribute("aria-sort", i === sortCol ? (sortDir === 1 ? "ascending" : "descending") : "none");
+    });
+  }
+
+  function sortBy(col) {
+    if (sortCol === col) {
+      sortDir = -sortDir;
+    } else {
+      sortCol = col;
+      sortDir = 1;
+    }
+    // Ties fall back to the order the rows are in now, and the whole
+    // comparison (tie-break included) flips with the direction, so a second
+    // click mirrors the first and the shipped (severity, confidence)
+    // ranking survives sorts on the other columns.
+    var current = Array.prototype.slice.call(body.rows);
+    rows
+      .slice()
+      .sort(function (x, y) {
+        var d = compare(value(x, col), value(y, col));
+        if (d === 0) { d = current.indexOf(x) - current.indexOf(y); }
+        return d * sortDir;
+      })
+      .forEach(function (row) { body.appendChild(row); });
+    markHeaders();
+    stripe();
+  }
+
+  Array.prototype.forEach.call(head.cells, function (th, i) {
+    th.tabIndex = 0;
+    th.setAttribute("aria-sort", "none");
+    th.addEventListener("click", function () { sortBy(i); });
+    th.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
+        ev.preventDefault();
+        sortBy(i);
+      }
+    });
+  });
+  if (search) { search.addEventListener("input", filter); }
+  if (status) { report(rows.length); }
+})();
+"""
 
 _HTML_TEMPLATE = """\
 <!DOCTYPE html>
@@ -113,21 +245,13 @@ _HTML_TEMPLATE = """\
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wess Scan Report — {url}</title>
-<style>
-body {{ font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; color: #1f2937; }}
-h1 {{ font-size: 1.4rem; }}
-.meta {{ color: #6b7280; font-size: 0.9rem; margin-bottom: 1.5rem; }}
-table {{ border-collapse: collapse; width: 100%; font-size: 0.9rem; }}
-th, td {{ border: 1px solid #d1d5db; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }}
-th {{ background: #f3f4f6; }}
-tr:nth-child(even) {{ background: #f9fafb; }}
-.empty {{ color: #16a34a; font-weight: 600; }}
-</style>
+<style>{style}</style>
 </head>
 <body>
 <h1>Wess Scan Report</h1>
 <p class="meta">Target: <a href="{url}">{url}</a> &mdash; {count} finding(s)</p>
-{table}
+{body}
+{script}
 </body>
 </html>
 """
@@ -142,33 +266,56 @@ def _references_html(references: tuple[str, ...]) -> str:
 
 
 def render_html(findings: list[Finding], url: str) -> str:
-    """Render findings as a self-contained HTML document (no JavaScript)."""
+    """Render findings as a self-contained HTML document.
+
+    The findings table is sortable (click or keyboard-activate a column
+    header) and searchable (the filter box narrows rows by any visible text).
+    Both run on the rendered DOM from inline JavaScript, so the page stays a
+    single file with no external resources and no finding data is duplicated
+    into the script.
+    """
     if findings:
+        esc = _html.escape
         rows = []
         for f in findings:
-            esc = _html.escape
             rows.append(
                 "<tr>"
-                f'<td style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
+                f'<td data-sort="{severity_rank(f.severity)}" '
+                f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
                 f"<td>{esc(f.finding_type)}</td>"
                 f"<td>{f.confidence:.1f}</td>"
-                f"<td>{esc(f.location)}</td>"
+                f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
                 f"<td>{esc(f.detail)}</td>"
                 f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
                 f"<td>{esc(f.risk)}</td>"
                 f"<td>{_references_html(f.references)}</td>"
                 "</tr>"
             )
-        table = (
+        count = len(findings)
+        body = (
+            '<div class="toolbar">\n'
+            '<label for="wess-search">Search findings</label>\n'
+            '<input id="wess-search" type="search" autocomplete="off" '
+            'placeholder="Filter by severity, type, location, value, risk…">\n'
+            "</div>\n"
+            f'<p id="wess-status" role="status">Showing {count} of {count} finding(s).</p>\n'
+            '<p class="hint">Click a column header to sort.</p>\n'
             "<table>\n<thead><tr>"
             "<th>Severity</th><th>Type</th><th>Confidence</th><th>Location</th>"
             "<th>Detail</th><th>Value</th><th>Risk</th><th>References</th>"
-            "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
+            "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>\n"
+            '<p id="wess-nomatch" hidden>No findings match the filter.</p>'
         )
     else:
-        table = '<p class="empty">No secrets detected in JS object graph.</p>'
+        body = '<p class="empty">No secrets detected in JS object graph.</p>'
 
-    return _HTML_TEMPLATE.format(url=_html.escape(url), count=len(findings), table=table)
+    return _HTML_TEMPLATE.format(
+        url=_html.escape(url),
+        count=len(findings),
+        style=_HTML_STYLE,
+        body=body,
+        script=f"<script>{_HTML_SCRIPT}</script>" if findings else "",
+    )
 
 
 # ---------------------------------------------------------------------------
