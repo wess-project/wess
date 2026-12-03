@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from wess.cli.config import SecretPatterns, load_config
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan
 
@@ -24,20 +23,15 @@ def make_console() -> Console:
     return Console(record=True, file=None)
 
 
-def make_cfg(target_url: str, **overrides: Any) -> Any:
-    """Build a ScanConfig from the shipped defaults + overrides."""
-    return load_config(None, {"target_url": target_url, **overrides})
-
-
 class TestBrowserIntegration:
-    async def test_title_of_fixture_page(self, fixture_server: Any) -> None:
+    async def test_title_of_fixture_page(self, fixture_server: Any, make_cfg: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Wess Fixture Home"
 
-    async def test_user_agent_is_set(self, fixture_server: Any) -> None:
+    async def test_user_agent_is_set(self, fixture_server: Any, make_cfg: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
@@ -45,7 +39,7 @@ class TestBrowserIntegration:
             ua = await ctrl.page.evaluate("() => navigator.userAgent")
             assert ua == cfg.user_agent
 
-    async def test_navigate_completes_when_network_never_idles(self, fixture_server: Any) -> None:
+    async def test_navigate_completes_when_network_never_idles(self, fixture_server: Any, make_cfg: Any) -> None:
         # SPA-like page: /longpoll holds a connection open forever, so the
         # page never reaches "networkidle". navigate() must still complete
         # (it settles best-effort) instead of failing the scan. The short
@@ -57,7 +51,7 @@ class TestBrowserIntegration:
             await ctrl.navigate(cfg.target_url)  # must not raise
             assert await ctrl.title() == "Long-Poll Fixture"
 
-    async def test_404_page_loads_error_document(self, fixture_server: Any) -> None:
+    async def test_404_page_loads_error_document(self, fixture_server: Any, make_cfg: Any) -> None:
         # Playwright does not raise on HTTP 404; the browser renders the
         # error page. (The orchestrator still returns 2 for unreachable
         # hosts, which is what the acceptance criteria require.)
@@ -69,7 +63,7 @@ class TestBrowserIntegration:
 
 
 class TestOrchestratorIntegration:
-    async def test_scan_prints_title_and_returns_0(self, fixture_server: Any) -> None:
+    async def test_scan_prints_title_and_returns_0(self, fixture_server: Any, make_cfg: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         console = make_console()
         code = await run_scan(cfg, console)
@@ -78,14 +72,14 @@ class TestOrchestratorIntegration:
         assert "Wess Fixture Home" in output
         assert "Scan complete" in output
 
-    async def test_scan_unreachable_returns_2(self) -> None:
+    async def test_scan_unreachable_returns_2(self, make_cfg: Any) -> None:
         cfg = make_cfg("http://127.0.0.1:1/", timeout_seconds=3)
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2
         assert "error" in console.export_text()
 
-    async def test_scan_404_completes(self, fixture_server: Any) -> None:
+    async def test_scan_404_completes(self, fixture_server: Any, make_cfg: Any) -> None:
         # HTTP 404 is a reachable page (browser renders the error doc);
         # only unreachable hosts/timeout yield exit 2 in v0.0.
         cfg = make_cfg(f"{fixture_server.base_url}/missing.html")
@@ -93,7 +87,7 @@ class TestOrchestratorIntegration:
         code = await run_scan(cfg, console)
         assert code == 0
 
-    async def test_scan_browser_start_failure_returns_2(self, monkeypatch: Any) -> None:
+    async def test_scan_browser_start_failure_returns_2(self, monkeypatch: Any, make_cfg: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
 
         from wess.core import browser as browser_mod
@@ -120,14 +114,14 @@ class _BoomFactory:
 class TestFixturePages:
     """Pages used by later versions' acceptance tests exist and load."""
 
-    async def test_secret_page_loads(self, fixture_server: Any) -> None:
+    async def test_secret_page_loads(self, fixture_server: Any, make_cfg: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Secret Fixture Page"
 
-    async def test_circular_page_loads_without_hanging(self, fixture_server: Any) -> None:
+    async def test_circular_page_loads_without_hanging(self, fixture_server: Any, make_cfg: Any) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/circular.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
@@ -138,7 +132,7 @@ class TestFixturePages:
 class TestSecretDetection:
     """v0.1 acceptance criteria: in-browser JS secret detection."""
 
-    async def test_secret_page_finds_akia_value(self, fixture_server: Any) -> None:
+    async def test_secret_page_finds_akia_value(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #1: window.apiKey = 'AKIA...' -> secret_value, confidence >= 0.9."""
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
@@ -148,7 +142,7 @@ class TestSecretDetection:
         assert "secret_value" in output
         assert "AKIAIOSFODNN7EXAMPLE" in output
 
-    async def test_secret_page_finds_key_pattern(self, fixture_server: Any) -> None:
+    async def test_secret_page_finds_key_pattern(self, fixture_server: Any, make_cfg: Any) -> None:
         """window.apiKey matches the key pattern -> secret_key finding."""
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
@@ -157,7 +151,7 @@ class TestSecretDetection:
         output = console.export_text()
         assert "secret_key" in output
 
-    async def test_circular_page_scans_without_hanging(self, fixture_server: Any) -> None:
+    async def test_circular_page_scans_without_hanging(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #2: circular refs (a.b = a) -> no hang/crash, completes in <5s."""
         import time
 
@@ -169,7 +163,7 @@ class TestSecretDetection:
         assert code == 0
         assert elapsed < 5.0, f"scan took {elapsed:.1f}s (circular ref hang?)"
 
-    async def test_shadow_dom_secret_found(self, fixture_server: Any) -> None:
+    async def test_shadow_dom_secret_found(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #3: shadow DOM page with ghp_ secret -> secret found."""
         cfg = make_cfg(f"{fixture_server.base_url}/shadow.html")
         console = make_console()
@@ -178,11 +172,11 @@ class TestSecretDetection:
         output = console.export_text()
         assert "secret_value" in output
 
-    async def test_exclusion_pattern_suppresses_finding(self, fixture_server: Any) -> None:
+    async def test_exclusion_pattern_suppresses_finding(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #4: exclusion pattern suppresses the apiKey finding."""
         cfg = make_cfg(
             f"{fixture_server.base_url}/exclusions.html",
-            secrets=SecretPatterns(exclusions=["placeholder"]),
+            secrets={"exclusions": ["placeholder"]},
         )
         console = make_console()
         code = await run_scan(cfg, console)
@@ -191,7 +185,7 @@ class TestSecretDetection:
         # The apiKey value contains "placeholder" -> suppressed
         assert "not-a-real-secret" not in output
 
-    async def test_high_entropy_non_secret_key_not_reported(self, fixture_server: Any) -> None:
+    async def test_high_entropy_non_secret_key_not_reported(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #6: high-entropy string under non-secret key -> NOT a finding."""
         cfg = make_cfg(f"{fixture_server.base_url}/exclusions.html")
         console = make_console()
@@ -201,7 +195,7 @@ class TestSecretDetection:
         # buildId is high-entropy but the key doesn't match the key pattern
         assert "buildId" not in output
 
-    async def test_many_props_completes_under_5s(self, fixture_server: Any) -> None:
+    async def test_many_props_completes_under_5s(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #5: walker + matcher < 5s on 10,000 top-level window properties."""
         import time
 
@@ -217,10 +211,14 @@ class TestSecretDetection:
 class TestReportFileOutput:
     """Non-console output formats write a timestamped file to output_dir."""
 
-    async def test_csv_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
-        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+    async def test_csv_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="csv",
+            output_dir=tmp_path / "reports",
+        )
         console = make_console()
-        code = await run_scan(cfg, console, output_format="csv")
+        code = await run_scan(cfg, console)
         assert code == 0
         files = list((tmp_path / "reports").glob("*-scan-report.csv"))
         assert len(files) == 1
@@ -233,10 +231,14 @@ class TestReportFileOutput:
 
         assert re.match(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-scan-report\.csv$", files[0].name)
 
-    async def test_json_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
-        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+    async def test_json_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
         console = make_console()
-        code = await run_scan(cfg, console, output_format="json")
+        code = await run_scan(cfg, console)
         assert code == 0
         files = list((tmp_path / "reports").glob("*-scan-report.json"))
         assert len(files) == 1
@@ -248,10 +250,14 @@ class TestReportFileOutput:
         assert "finding_type" in data[0]
         assert "risk" in data[0]
 
-    async def test_html_writes_file(self, fixture_server: Any, tmp_path: Any) -> None:
-        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+    async def test_html_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="html",
+            output_dir=tmp_path / "reports",
+        )
         console = make_console()
-        code = await run_scan(cfg, console, output_format="html")
+        code = await run_scan(cfg, console)
         assert code == 0
         files = list((tmp_path / "reports").glob("*-scan-report.html"))
         assert len(files) == 1
@@ -265,19 +271,27 @@ class TestReportFileOutput:
         assert "<script src" not in content.lower()
         assert "AKIA[A-Z0-9]" not in content
 
-    async def test_console_writes_no_file(self, fixture_server: Any, tmp_path: Any) -> None:
-        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+    async def test_console_writes_no_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="console",
+            output_dir=tmp_path / "reports",
+        )
         console = make_console()
-        code = await run_scan(cfg, console, output_format="console")
+        code = await run_scan(cfg, console)
         assert code == 0
         # No report file should be created
         assert not (tmp_path / "reports").exists() or not list((tmp_path / "reports").glob("*"))
 
-    async def test_output_dir_created_if_missing(self, fixture_server: Any, tmp_path: Any) -> None:
+    async def test_output_dir_created_if_missing(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
         nested = tmp_path / "a" / "b" / "reports"
-        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=nested)
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="csv",
+            output_dir=nested,
+        )
         console = make_console()
-        code = await run_scan(cfg, console, output_format="csv")
+        code = await run_scan(cfg, console)
         assert code == 0
         files = list(nested.glob("*-scan-report.csv"))
         assert len(files) == 1
@@ -286,7 +300,7 @@ class TestReportFileOutput:
 class TestVulnScan:
     """v0.2: passive network capture yields header, path, and CVE findings."""
 
-    async def test_apache_header_and_wp_admin_path(self, fixture_server: Any, tmp_path: Any) -> None:
+    async def test_apache_header_and_wp_admin_path(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
         """The /apache fixture serves an Apache Server header and references
         /wp-admin; a scan must yield vuln_header, vuln_path, and cve_match
         findings against the seeded CVE database."""

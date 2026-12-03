@@ -10,7 +10,7 @@ from typing import Any
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, TimeoutError, async_playwright
 
-from wess.cli.config import ScanConfig
+from wess.config.models import ScanConfig
 from wess.utils.logging import get_logger
 
 log = get_logger("browser")

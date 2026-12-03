@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
-import pytest
 import yaml
 from typer.testing import CliRunner
 
-import wess.cli.config as config_mod
 from wess.cli.app import app
+from wess.config.defaults import load_default_config_data
 
 runner = CliRunner()
 
@@ -24,10 +23,12 @@ class TestShowConfig:
         result = runner.invoke(app, ["show-config"])
         assert result.exit_code == 0
         data = yaml.safe_load(result.output)
-        assert data["target_url"] == "https://example.com"
+        assert data["target_url"] == ""
         assert data["timeout_seconds"] == 30
         assert data["walker"]["max_depth"] == 8
         assert "Server" in data["network"]["fingerprint_headers"]
+        assert data["cli"]["scan"]["output_format"] == "console"
+        assert data["cli"]["sync_cache"] == {"source": "all", "fresh": False}
 
     def test_with_config_file(self, tmp_path: Path) -> None:
         p = tmp_path / "c.yaml"
@@ -50,8 +51,8 @@ class TestShowConfig:
         assert result.exit_code == 2
         assert "not found" in result.output
 
-    def test_missing_default_yaml_exits_2(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", tmp_path / "nonexistent.yaml")
+    def test_missing_default_yaml_exits_2(self, redirect_default_config, tmp_path: Path) -> None:
+        redirect_default_config(tmp_path / "nonexistent.yaml")
         result = runner.invoke(app, ["show-config"])
         assert result.exit_code == 2
         assert "Default config file not found" in result.output
@@ -121,6 +122,16 @@ class TestScanFlagWiring:
             result = runner.invoke(app, ["scan", "https://example.com", "--confirm-authorization", "ok"])
         assert result.exit_code == 2
 
+    def test_incomplete_risk_mapping_exits_2(self, write_default_config: Any) -> None:
+        data = load_default_config_data()
+        data["risk_mapping"] = {"secret_key": "only one key"}  # every key is required, non-empty
+        write_default_config(data)
+        with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
+            result = runner.invoke(app, ["scan", "https://example.com", "--confirm-authorization", "ok"])
+        assert result.exit_code == 2
+        assert "risk_mapping" in result.output
+        mock_scan.assert_not_awaited()
+
     def test_url_and_flags_merged_into_config(self) -> None:
         result, mock_scan = self._scan("--timeout", "9", "--request-delay", "250", "--max-depth", "5")
         assert result.exit_code == 0
@@ -145,11 +156,11 @@ class TestScanFlagWiring:
     def test_output_format_flag(self) -> None:
         for fmt in ("console", "csv", "json", "html"):
             _result, mock_scan = self._scan("--output-format", fmt)
-            assert mock_scan.call_args.kwargs["output_format"] == fmt
+            assert mock_scan.call_args.args[0].cli.scan.output_format == fmt
 
     def test_output_format_default_is_console(self) -> None:
         _result, mock_scan = self._scan()
-        assert mock_scan.call_args.kwargs["output_format"] == "console"
+        assert mock_scan.call_args.args[0].cli.scan.output_format == "console"
 
     def test_config_file_merged(self, tmp_path: Path) -> None:
         p = tmp_path / "c.yaml"
@@ -219,21 +230,23 @@ class TestScanFlagWiring:
         assert "max_depth" in result.output
         mock_scan.assert_not_awaited()
 
-    def test_unknown_output_format_exits_2(self) -> None:
+    def test_empty_target_url_exits_2(self) -> None:
+        # The empty default.yaml value means "not set"; the scan command is
+        # where that becomes an error, before any config or browser work.
         with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
             result = runner.invoke(
                 app,
-                [
-                    "scan",
-                    "https://example.com",
-                    "--confirm-authorization",
-                    "ok",
-                    "--output-format",
-                    "bogus",
-                ],
+                ["scan", "", "--confirm-authorization", "ok"],
             )
         assert result.exit_code == 2
-        assert "unknown output format" in result.output
+        assert "target_url must not be empty" in result.output
+        mock_scan.assert_not_awaited()
+
+    def test_unknown_output_format_exits_2(self) -> None:
+        result, mock_scan = self._scan("--output-format", "bogus")
+        assert result.exit_code == 2
+        assert "cli.scan.output_format" in result.output
+        assert "bogus" in result.output
         mock_scan.assert_not_awaited()
 
 
@@ -241,7 +254,8 @@ class TestSyncCache:
     def test_invalid_source_exits_2(self) -> None:
         result = runner.invoke(app, ["sync-cache", "--source", "bogus"])
         assert result.exit_code == 2
-        assert "unknown source" in result.output
+        assert "cli.sync_cache.source" in result.output
+        assert "bogus" in result.output
 
     def test_help_shows_source_option(self) -> None:
         result = runner.invoke(app, ["sync-cache", "--help"])

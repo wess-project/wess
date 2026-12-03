@@ -11,14 +11,96 @@ import asyncio
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
+
+from wess.config import defaults
+from wess.config.loading import load_config
+from wess.config.models import RiskMapping, ScanConfig
 
 PAGES_DIR = Path(__file__).parent / "fixtures" / "pages"
+
+
+@pytest.fixture
+def redirect_default_config(monkeypatch: pytest.MonkeyPatch):
+    """Return a helper that points the config loader at *path* and returns it.
+
+    The single place shipped-file redirection happens: it patches the module
+    constant the loader reads and clears the parse caches, so a test (or this
+    module's :func:`write_default_config`) never hand-rolls the monkeypatch and
+    never reads a stale parse.
+    """
+
+    def redirect(path: Path) -> Path:
+        monkeypatch.setattr("wess.config.defaults.DEFAULT_CONFIG_PATH", path)
+        # The parse cache keys on the path; a rewrite of the same path (or a
+        # recycled tmp path) must never serve a stale parse.
+        defaults.reset_config_caches()
+        return path
+
+    return redirect
+
+
+@pytest.fixture
+def write_default_config(redirect_default_config: Callable[[Path], Path], tmp_path: Path):
+    """Return a helper that writes *data* as a default.yaml and points the loader at it.
+
+    Tests build a full config dict (usually starting from
+    ``load_default_config_data()``), change what they care about, and write it
+    back, so they never hand-maintain a copy of the shipped file.  Redirection
+    goes through :func:`redirect_default_config`.
+    """
+
+    def write(data: dict) -> Path:
+        p = tmp_path / "default.yaml"
+        p.write_text(yaml.safe_dump(data))
+        return redirect_default_config(p)
+
+    return write
+
+
+@pytest.fixture
+def make_cfg() -> Callable[..., ScanConfig]:
+    """Return a builder for a validated ``ScanConfig``: shipped defaults + overrides.
+
+    Tests name only the fields they care about; every other value comes from the
+    shipped ``default.yaml``, so a test can never assert a value that the file no
+    longer ships.  *output_format* lands in ``cli.scan.output_format`` (that is
+    where the value lives); other override names may be dotted config paths.
+    """
+
+    def _build(target_url: str, output_format: str | None = None, **overrides: Any) -> ScanConfig:
+        data: dict[str, Any] = {"target_url": target_url}
+        if output_format is not None:
+            defaults.set_dotted(data, "cli.scan.output_format", output_format)
+        for dotted, value in overrides.items():
+            defaults.set_dotted(data, dotted, value)
+        return load_config(None, data)
+
+    return _build
+
+
+@pytest.fixture
+def risk_mapping() -> RiskMapping:
+    """The shipped risk mapping, loaded once per test for scanner injection."""
+    return RiskMapping._from_default_config()
+
+
+@pytest.fixture(autouse=True)
+def _reset_config_caches() -> Iterator[None]:
+    """Clear the config parse caches around every test.
+
+    The caches key on the resolved path; resetting before and after each test
+    keeps redirected tmp files and any direct cache state from leaking.
+    """
+    defaults.reset_config_caches()
+    yield
+    defaults.reset_config_caches()
 
 
 @pytest.fixture(autouse=True)
@@ -26,15 +108,16 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Zero out the CVE-sync rate-limit and backoff sleeps.
 
     Every sync test mocks the network via ``httpx.MockTransport``, so the
-    production rate-limit sleeps (NVD 2.5 s / GitHub 2.5 s per page, plus
-    the 2 s / 6 s backoff bases) are pure test overhead. Zeroing them keeps
-    multi-page sync tests fast without touching any assertion.
+    production rate-limit sleeps (NVD 2.5 s / GitHub 3.1 s per page, plus the
+    2 s / 6 s backoff bases) are pure test overhead. All of those delays go
+    through the single ``wess.db.sync._sleep`` await point, so no-oping it
+    keeps multi-page sync tests fast without touching any assertion.
     """
-    monkeypatch.setattr("wess.db.sync._NVD_SLEEP_NO_KEY", 0)
-    monkeypatch.setattr("wess.db.sync._NVD_SLEEP_WITH_KEY", 0)
-    monkeypatch.setattr("wess.db.sync._GITHUB_SLEEP", 0)
-    monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-    monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
+
+    async def _noop_async_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("wess.db.sync._sleep", _noop_async_sleep)
 
 
 class _Handler(BaseHTTPRequestHandler):

@@ -155,3 +155,55 @@ cache:
   db_path: ~/.wess/cve_cache.db
   nvd_api_key: ""
   sync_timeout_seconds: 60
+
+  # CVE feed tuning (wess sync-cache). These are the ONLY copies of these
+  # values: wess/config/models.py:SyncFeedSettings declares the fields and
+  # their ranges only (every field is required), and both `wess sync-cache`
+  # (via --config) and library code (ScanConfig.section("cache.sync",
+  # SyncFeedSettings)) read the values from here. Change a knob here only.
+  sync:
+    nvd_base_url: "https://services.nvd.nist.gov/rest/json/cves/2.0"
+    github_base_url: "https://api.github.com/advisories"
+
+    nvd_page_size: 2000           # results per NVD request; must be > 0
+    github_page_size: 100         # advisories per GitHub request; must be > 0
+
+    # Sleep between pages, in seconds; must be >= 0.
+    # NVD allows 5 requests / 5 s unauthenticated, 50 / 5 s with an API key.
+    nvd_sleep_no_key_seconds: 2.5
+    nvd_sleep_with_key_seconds: 0.15
+    github_sleep_seconds: 3.1     # secondary-rate-limit safe pace (1 req / 3 s)
+
+    # HTTP 429 and 5xx: delay starts here and doubles per attempt; must be >= 0.
+    backoff_base_seconds: 6.0
+    backoff_max_retries: 5        # attempts per page = backoff_max_retries + 1
+
+    # Connection errors and timeouts: gentler schedule; must be >= 0.
+    retry_base_delay_seconds: 2.0
+    retry_max: 3
+
+# Command defaults (wess scan / wess sync-cache). These are the ONLY copies of
+# these values: wess/config/models.py:CliSettings declares the fields and their
+# allowed values only (every field is required), `wess show-config` prints them,
+# and a command-line option the user did not give takes the value from here.
+# Change a knob here only.
+cli:
+  scan:
+    output_format: console  # one of: console, csv, json, html
+  sync_cache:
+    source: all  # CVE feeds: nvd, github-advisory, all
+    fresh: false  # true: ignore the stored checkpoint (full re-sync)
+
+# Finding type -> risk description (every report format). These are the ONLY
+# copies of these texts: wess/config/models.py:RiskMapping declares the keys
+# only (every key is required, non-empty) and `default` supplies the wording
+# for a finding type the section does not name. A regular ScanConfig section:
+# layered like everything else (--config over these values) and printed by
+# `wess show-config`.
+risk_mapping:
+  secret_key: "A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client."
+  secret_value: "A live secret value (API key, token, or private key) was exposed in the page's JS object graph and can be used directly for unauthorized access."
+  vuln_header: "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker."
+  vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation."
+  cve_match: "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."
+  default: "A security finding was detected; review the detail and location for the context needed to triage it."

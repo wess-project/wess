@@ -17,13 +17,17 @@
 //   }
 
 function buildMatcher(config) {
-    const {
-        keyPatterns = [],
-        valuePatterns = [],
-        exclusions = [],
-        entropyThreshold = 4.0,
-        entropyMinLength = 16,
-    } = config || {};
+    // Every pattern value comes from wess/config/default.yaml (secrets:) and
+    // the Python bridge (core/walker.py) always supplies all five, so nothing
+    // is defaulted here: a second copy of those numbers would be free to
+    // drift from the shipped config.
+    const { keyPatterns, valuePatterns, exclusions, entropyThreshold, entropyMinLength } = config ?? {};
+    const missing = Object.entries({ keyPatterns, valuePatterns, exclusions, entropyThreshold, entropyMinLength })
+        .filter(([, value]) => value === undefined)
+        .map(([name]) => name);
+    if (missing.length > 0) {
+        throw new TypeError(`buildMatcher: config is missing ${missing.join(', ')}`);
+    }
 
     // Compile patterns once. Each pattern string may carry an inline (?i)
     // flag (Python-style); we translate it to a JS RegExp flag.

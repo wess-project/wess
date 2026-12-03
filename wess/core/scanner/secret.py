@@ -3,25 +3,24 @@
 The regex + entropy matching runs in the browser (see secret_matcher.js);
 this module is a thin adapter for the report generator.
 
-Each finding is enriched with a ``risk`` description looked up from
-``wess/config/risk_mapping.json`` by ``finding_type``. The mapping file is
-a flat JSON object (finding_type -> risk text) so it stays simple to read
-and extend; unknown finding types fall back to a generic description.
+Each finding is enriched with a ``risk`` description from the
+:class:`wess.config.models.RiskMapping` the caller injects: the CLI takes it
+from the loaded config (the ``risk_mapping`` section, ``config.risk_mapping``)
+and passes it in. The mapping is a flat finding type -> risk text model plus a
+``default`` entry for finding types it does not list; it is validated with the
+whole config, so a missing or empty entry is a hard error rather than a silent
+fallback.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
 
+from wess.config.models import RiskMapping
 from wess.core.cve import CveDetail
 from wess.utils.logging import get_logger
 
 log = get_logger("secret")
-
-_RISK_MAPPING_PATH = Path(__file__).parent.parent.parent / "config" / "risk_mapping.json"
 
 #: Severity ranking used to order findings: lower rank = more severe.
 #: Severities are canonical (lowercase); see :func:`normalize_severity`.
@@ -29,24 +28,6 @@ _SEVERITY_ORDER: dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low":
 
 #: Upstream feed spellings that mean a canonical severity under another name.
 _SEVERITY_ALIASES: dict[str, str] = {"moderate": "medium", "informational": "info"}
-
-_FALLBACK_RISK = "A security finding was detected; review the detail and location for context."
-
-
-@lru_cache(maxsize=1)
-def _load_risk_mapping() -> dict[str, str]:
-    """Load the finding-type -> risk description mapping (cached)."""
-    try:
-        data = json.loads(_RISK_MAPPING_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        log.warning("risk mapping unavailable (%s); using fallback risk descriptions: %s", type(e).__name__, e)
-        return {}
-    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
-
-
-def risk_for(finding_type: str) -> str:
-    """Return the risk description for a finding type (fallback for unknown types)."""
-    return _load_risk_mapping().get(finding_type, _FALLBACK_RISK)
 
 
 @dataclass(frozen=True)
@@ -61,7 +42,7 @@ class Finding:
     value_preview: str  # truncated (<=80 chars), never full secret
     matched_pattern: str  # which pattern fired
     source: str  # "js_walk" | "network" | "interaction"
-    risk: str  # what the risk related to this finding is (from risk_mapping.json)
+    risk: str  # what the risk related to this finding is (from the injected RiskMapping)
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
     cve: CveDetail | None = None  # structured CVE cache data backing a cve_match finding
 
@@ -111,7 +92,14 @@ def sort_findings(findings: list[Finding]) -> None:
 
 
 class SecretScanner:
-    """Thin adapter: converts in-browser JS finding dicts into Finding dataclasses."""
+    """Thin adapter: converts in-browser JS finding dicts into Finding dataclasses.
+
+    *risk_mapping* supplies every finding's ``risk`` text (the CLI loads the
+    shipped file once, up front), so :meth:`scan` never touches the filesystem.
+    """
+
+    def __init__(self, risk_mapping: RiskMapping) -> None:
+        self._risk_mapping = risk_mapping
 
     def scan(self, raw_findings: list[dict[str, object]]) -> list[Finding]:
         """Convert raw JS finding dicts into Finding dataclasses.
@@ -120,8 +108,8 @@ class SecretScanner:
         than crashing the report — a single bad finding must not lose the
         rest of the scan.
 
-        The ``risk`` field is derived from the finding type via the risk
-        mapping file; it is not read from the raw dict.
+        The ``risk`` field is looked up by finding type in the injected
+        mapping; it is not read from the raw dict.
 
         Results are sorted by descending (severity, confidence): the most
         severe findings come first, and within one severity level the highest
@@ -141,7 +129,7 @@ class SecretScanner:
                         value_preview=str(raw["value_preview"]),
                         matched_pattern=str(raw["matched_pattern"]),
                         source=str(raw["source"]),
-                        risk=risk_for(finding_type),
+                        risk=self._risk_mapping.describe(finding_type),
                     )
                 )
             except (KeyError, TypeError, ValueError) as e:
@@ -151,4 +139,4 @@ class SecretScanner:
         return findings
 
 
-__all__ = ["Finding", "SecretScanner", "normalize_severity", "risk_for", "severity_rank", "sort_findings"]
+__all__ = ["Finding", "SecretScanner", "normalize_severity", "severity_rank", "sort_findings"]

@@ -5,10 +5,16 @@ in `wess/config/default.yaml`; override them with a YAML file passed via
 `--config`, and CLI flags override config-file values. See the README for the
 precedence rules and the validation constraints table.
 
-> **Merge semantics:** when a config file provides a nested section
-> (`secrets`, `network`, `walker`), it **replaces** the entire default
-> section rather than merging into it — include every field of that section
-> in your file.
+> **Merge semantics:** configuration is merged **field by field**, from
+> `wess/config/default.yaml`, then the `--config` file, then CLI flags. A file
+> (or flag) that provides a nested section (`secrets`, `network`, `walker`,
+> `cache` with `cache.sync` inside it, `cli` with `cli.scan` and
+> `cli.sync_cache` inside it, and `risk_mapping`) only changes the fields it names; the
+> fields it omits keep the value from the layer below. List-valued fields are
+> replaced wholesale, never appended to. The merged result is validated **in a
+> single pass**: unknown keys and out-of-range values abort with exit code 2,
+> listing every violation at once with its full dotted path, before any scan
+> or sync work starts.
 
 ## Top-level (`ScanConfig`)
 
@@ -20,7 +26,13 @@ precedence rules and the validation constraints table.
 | `headless` | bool | `true` | Run Chromium headless. `false` shows the browser window (useful for debugging what the walker sees). |
 | `active` | bool | `false` | Interaction mode (clicking, form filling). Reserved for v0.3; has no effect in v0.2. |
 | `output_dir` | path | `./reports` | Directory for non-console report files. Created if missing; must be writable. |
-| `user_agent` | str | `Wess-Audit-Tool/0.1 (...)` | User-Agent sent by the browser. Must be non-empty. |
+| `user_agent` | str | `Wess-Audit-Tool/0.1 (+https://github.com/example/wess)` | User-Agent sent by the browser. Must be non-empty. |
+| `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
+| `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
+| `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
+| `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
+| `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
+| `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
 
 ## `secrets` (`SecretPatterns`)
 
@@ -71,6 +83,37 @@ performance knobs: the walk runs in the page context and its cost scales with
 | `follow_iframes` | bool | `true` | Descend into same-origin iframes (cross-origin iframes throw on access and are skipped). `false` limits the walk to the top frame. |
 | `follow_shadow_dom` | bool | `true` | Descend into open `shadowRoot`s. Reading `shadowRoot` is guarded: cross-origin frames throw `SecurityError` and are skipped. `false` skips shadow roots entirely. |
 
+## `cli` (`CliSettings`)
+
+Defaults for the command-line options, one subsection per command. The same
+rule as everywhere else: `wess/config/default.yaml` holds the only copy of
+these values, `wess/config/models.py:CliSettings` declares the fields and
+their ranges, and `wess show-config` prints them. Passing a flag overrides
+only the option you passed it for, so a `--config` file still wins over an
+option you left out.
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `scan` | `CliScanSettings` | see [`cli.scan`](#cliscan-cliscansettings) | Options for `wess scan`; nested section, merged field by field. |
+| `sync_cache` | `CliSyncCacheSettings` | see [`cli.sync_cache`](#clisyncache-clisyncachesettings) | Options for `wess sync-cache`; nested section, merged field by field. |
+
+### `cli.scan` (`CliScanSettings`)
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. |
+
+### `cli.sync_cache` (`CliSyncCacheSettings`)
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `source` | str | `all` | Feed(s) to sync: `nvd`, `github-advisory` or `all`. Flag: `sync-cache --source`. |
+| `fresh` | bool | `false` | `true` ignores the stored resume checkpoint and starts the sync from page 1. Flag: `sync-cache --fresh`. |
+
+`--verbose` (a count) and `--confirm-authorization` (a one-time
+acknowledgement of the written authorisation) stay per-run: they are not
+configuration, so they appear in no config file and not in `wess show-config`.
+
 ## `cache` (`CacheConfig`)
 
 Controls the local CVE cache populated by `wess sync-cache` and queried
@@ -78,9 +121,41 @@ offline by `wess scan` for `cve_match` findings.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded per-user at use time. At scan start the DB is opened if it exists; a missing file means no CVE lookups (header and path findings still work). A corrupt or locked file is logged as a warning and the scan degrades to no CVE lookups. |
-| `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent and the rate limit rises from 5 to 50 requests/5s (page sleep drops from 0.6s to 0.15s). Obtain a key at https://nvd.nist.gov/developers. |
+| `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded when the config is read (`CacheConfig`), so scans and syncs always open the same file. At scan start the DB is opened if it exists; a missing file means no CVE lookups (header and path findings still work). A corrupt or locked file is logged as a warning and the scan degrades to no CVE lookups. |
+| `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent, the rate limit rises from 5 to 50 requests/5s, and the NVD inter-page sleep switches from `nvd_sleep_no_key_seconds` to `nvd_sleep_with_key_seconds`. Obtain a key at https://nvd.nist.gov/developers. |
 | `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD or GitHub Advisory. |
+| `sync` | `SyncFeedSettings` | see below | Feed endpoints and rate-limit tuning for `wess sync-cache`. |
+
+### `cache.sync` (`SyncFeedSettings`)
+
+Tuning for `wess sync-cache` (pass a config file with `wess sync-cache
+--config`). The values below are the ones in `wess/config/default.yaml`, which is
+the only place they are written down; `wess/config/models.py:SyncFeedSettings`
+declares the fields and their ranges (every field is required). The CLI loads
+them through `wess.config.loading.load_config()` into `ScanConfig.cache` and
+hands the finished model to `wess.db.sync.CveSync` (library callers take the
+same merged view via `ScanConfig.section("cache.sync", SyncFeedSettings)`); the
+sync layer itself never reads config files. Page
+sizes and `retry_max` must be `> 0`; every duration and
+`backoff_max_retries` must be `>= 0`. Unknown keys are rejected at config-load
+time naming the full dotted path (e.g. `cache.sync.nvd_page_size`).
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `nvd_base_url` | str | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD 2.0 endpoint. Override for a mirror or proxy; the request adds `resultsPerPage` and `startIndex` (plus `lastModDate` on an incremental run). |
+| `github_base_url` | str | `https://api.github.com/advisories` | GitHub Advisory endpoint; the first request is `<base_url>?per_page=<github_page_size>`, later pages follow the `rel="next"` cursor. |
+| `nvd_page_size` | int | `2000` | `resultsPerPage` for NVD requests. Larger → fewer requests (and fewer resume checkpoints), but each request is slower and a mid-page failure costs more rework. NVD caps the value it will serve. |
+| `github_page_size` | int | `100` | `per_page` for the first GitHub request. |
+| `nvd_sleep_no_key_seconds` | float | `2.5` | Sleep between NVD pages without an API key (NVD allows 5 requests / 5 s). Lower it only if you accept 429s handled by the backoff below. |
+| `nvd_sleep_with_key_seconds` | float | `0.15` | Same sleep when `nvd_api_key` is set (50 requests / 5 s). |
+| `github_sleep_seconds` | float | `3.1` | Sleep between GitHub Advisory pages (1 request / 3 s stays clear of the secondary rate limit). Skipped after the last page. |
+| `backoff_base_seconds` | float | `6.0` | HTTP 429/5xx: first retry waits this long, then doubles per attempt (6, 12, 24, …). |
+| `backoff_max_retries` | int | `5` | Retry attempts per page for 429/5xx — `backoff_max_retries + 1` requests total before the page is given up (a sync failure, resumable from the checkpoint). |
+| `retry_base_delay_seconds` | float | `2.0` | Connection errors and timeouts: first retry delay, doubling per attempt. Gentler than the HTTP-backoff schedule because the server is not signaling pressure. |
+| `retry_max` | int | `3` | Retry attempts per page for connection errors/timeouts (`retry_max + 1` requests total). |
+
+The set of HTTP statuses retried at all (429 plus every 5xx) is fixed in code
+(`wess/db/sync.py:_RETRYABLE_STATUS`) and is not configurable.
 
 ### Offline CVE lookup during scans
 
@@ -179,3 +254,27 @@ them (and stamps `last_synced`); an incremental NVD run (one that used
 `lastModDate`) discards a stale full-pass checkpoint because the result set
 shape differs. Re-running `sync-cache` against the same `db_path` resumes
 automatically; `--fresh` clears the checkpoint and starts from page 1.
+Checkpoint granularity follows `cache.sync.nvd_page_size` /
+`cache.sync.github_page_size`, and because the stored NVD `startIndex` is an
+absolute offset, changing the page size between runs resumes at the same
+result rather than re-doing or skipping pages.
+
+## `risk_mapping` (`RiskMapping`)
+
+Every finding carries a `risk` description, looked up by `finding_type` in the
+`risk_mapping` section of `wess/config/default.yaml`. It is a regular
+`ScanConfig` section: a `--config` file can reword findings, `show-config`
+prints it, and the merged result is validated against `RiskMapping` before a
+scan reports anything — every key the model declares must be present with a
+non-empty string, unknown keys are rejected, and violations abort with exit
+code 2 rather than degrading the report. The `default` key supplies the text
+for any finding type the section does not name.
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `secret_key` | str | see `wess/config/default.yaml` | Risk text for `secret_key` findings. |
+| `secret_value` | str | see `wess/config/default.yaml` | Risk text for `secret_value` findings. |
+| `vuln_header` | str | see `wess/config/default.yaml` | Risk text for `vuln_header` findings. |
+| `vuln_path` | str | see `wess/config/default.yaml` | Risk text for `vuln_path` findings. |
+| `cve_match` | str | see `wess/config/default.yaml` | Risk text for `cve_match` findings. |
+| `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |

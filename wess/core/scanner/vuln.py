@@ -30,10 +30,10 @@ import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from wess.cli.config import NetworkConfig
+from wess.config.models import NetworkConfig, RiskMapping
 from wess.core.cve import CveDetail
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret import Finding, normalize_severity, risk_for, severity_rank
+from wess.core.scanner.secret import Finding, normalize_severity, severity_rank
 from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import get_logger
 
@@ -185,9 +185,10 @@ def _is_adjacent(row: CveRow, version: str) -> bool:
 class VulnMatcher:
     """Runs the v0.2 vulnerability checks over captured network records."""
 
-    def __init__(self, config: NetworkConfig, db: CveDatabase | None = None) -> None:
+    def __init__(self, config: NetworkConfig, db: CveDatabase | None = None, *, risk_mapping: RiskMapping) -> None:
         self._config = config
         self._db = db
+        self._risk_mapping = risk_mapping
         self._path_patterns: list[tuple[str, re.Pattern[str]]] = []
         for pattern in config.suspicious_paths:
             try:
@@ -258,7 +259,7 @@ class VulnMatcher:
             value_preview=fp.header_value[:80],
             matched_pattern=_FINGERPRINT_RE.pattern,
             source="network",
-            risk=risk_for("vuln_header"),
+            risk=self._risk_mapping.describe("vuln_header"),
         )
 
     def _cve_findings(self, record: NetworkRecord, fp: _Fingerprint) -> list[Finding]:
@@ -286,7 +287,7 @@ class VulnMatcher:
                 value_preview=fp.header_value[:80],
                 matched_pattern=product,
                 source="network",
-                risk=risk_for("cve_match"),
+                risk=self._risk_mapping.describe("cve_match"),
                 references=_cve_references(row),
                 cve=CveDetail.from_row(row, product),
             )
@@ -315,7 +316,7 @@ class VulnMatcher:
                 value_preview=fp.header_value[:80],
                 matched_pattern=product,
                 source="network",
-                risk=risk_for("cve_match"),
+                risk=self._risk_mapping.describe("cve_match"),
                 references=_cve_references(row),
                 cve=CveDetail.from_row(row, product),
             )
@@ -349,7 +350,7 @@ class VulnMatcher:
                             value_preview=path[:80],
                             matched_pattern=pattern,
                             source="network",
-                            risk=risk_for("vuln_path"),
+                            risk=self._risk_mapping.describe("vuln_path"),
                         )
                     )
                     break  # one finding per record, first matching pattern wins

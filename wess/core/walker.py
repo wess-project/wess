@@ -1,10 +1,11 @@
 """JS object graph traversal + secret matching bridge.
 
 The traversal and the secret matching both run *inside the browser* via
-``page.evaluate()``. The matcher source (``secret_matcher.js``) is read at
-import time and spliced into the walker script string, so the two stay in
-sync automatically. Only matched Finding objects (value truncated to <=80
-chars) cross the IPC boundary; non-matching values never leave the browser.
+``page.evaluate()``. The matcher source (``secret_matcher.js``) is read through
+the cached shipped-asset reader (:func:`wess.config.defaults.read_text`) on the
+first walk and spliced into the walker script string, so the two stay in sync
+automatically. Only matched Finding objects (value truncated to <=80 chars)
+cross the IPC boundary; non-matching values never leave the browser.
 """
 
 from __future__ import annotations
@@ -15,12 +16,15 @@ from typing import Any
 
 from playwright.async_api import Page
 
-from wess.cli.config import SecretPatterns, WalkerConfig
+from wess.config.defaults import read_text
+from wess.config.models import SecretPatterns, WalkerConfig
 from wess.utils.logging import get_logger
 
 log = get_logger("walker")
 
-_MATCHER_JS = (Path(__file__).parent / "scanner" / "secret_matcher.js").read_text(encoding="utf-8")
+#: The matcher the walker splices in; read lazily on the first walk, so an
+#: unused module does not pay for the file read (see :func:`build_walker_script`).
+_MATCHER_JS_PATH = Path(__file__).parent / "scanner" / "secret_matcher.js"
 
 # The walker body. Runs inside the browser. Receives maxDepth, maxProps,
 # followIframes, followShadowDom and patterns. The matcher body is spliced
@@ -104,9 +108,13 @@ def build_walker_script() -> str:
 
     The matcher module's ``module.exports`` line is stripped so the body
     (function declarations + ``buildMatcher``) can be inlined into the
-    walker's top-level scope.
+    walker's top-level scope.  The source is read on the first call through the
+    cached shipped-asset reader, so a missing file is a
+    :class:`wess.config.defaults.ConfigError` instead of a bare ``OSError``, and
+    later walks reuse the memoized text.
     """
-    matcher_body = _MATCHER_JS.replace("module.exports = { buildMatcher };", "").strip()
+    matcher_js = read_text(_MATCHER_JS_PATH, label="Matcher script", cached=True)
+    matcher_body = matcher_js.replace("module.exports = { buildMatcher };", "").strip()
     return _WALKER_TEMPLATE.replace("__MATCHER_BODY__", matcher_body)
 
 

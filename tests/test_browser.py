@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from wess.cli.config import load_config
+from wess.config.loading import load_config
 from wess.core.browser import BrowserController
 
 

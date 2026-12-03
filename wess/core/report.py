@@ -23,9 +23,6 @@ from rich.console import Console
 from wess.core.cve import CveDetail
 from wess.core.scanner.secret import Finding, severity_rank
 
-#: Output format identifiers accepted by ``--output-format``.
-OUTPUT_FORMATS = ("console", "csv", "json", "html")
-
 
 def _severity_color(severity: str) -> str:
     return {"critical": "red", "high": "red", "medium": "yellow", "low": "cyan", "info": "white"}.get(severity, "white")
@@ -484,6 +481,9 @@ def render_report(
 ) -> str | None:
     """Render findings in the requested format.
 
+    The format names come from ``wess.config.models.OUTPUT_FORMATS``, which
+    ``cli.scan.output_format`` is validated against.
+
     ``console`` prints to the Rich console and returns ``None``.
     All other formats return the rendered string for the caller to write.
     """
@@ -499,4 +499,4 @@ def render_report(
     raise ValueError(f"unknown output format: {format!r}")
 
 
-__all__ = ["OUTPUT_FORMATS", "render_console", "render_csv", "render_html", "render_json", "render_report"]
+__all__ = ["render_console", "render_csv", "render_html", "render_json", "render_report"]

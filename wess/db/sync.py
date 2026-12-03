@@ -1,17 +1,23 @@
 """Remote CVE feed sync: NVD + GitHub Advisory → local SQLite cache.
 
 All network access goes through ``httpx.AsyncClient`` so tests can substitute
-a ``MockTransport``.  Rate limits are enforced client-side; a 429 triggers
-exponential backoff (6 s, 12 s, …; max 5 retries) before the source is
-aborted with an error in :class:`SyncResult`.
+a ``MockTransport``.  Endpoints, page sizes, inter-page delays and the two
+retry schedules are configuration, not code: they are declared by
+:class:`wess.config.models.SyncFeedSettings` and their shipped values are
+written down only in ``wess/config/default.yaml`` under ``cache.sync``.
 
-Transient failures (HTTP 5xx, connection errors, timeouts) are retried per
-page with exponential backoff (2 s, 4 s, 8 s; max 3 retries).  When the
-retries are exhausted the source is aborted with a descriptive error in
-:class:`SyncResult` and the failure is logged at WARNING level with the
-failing URL, the HTTP status (if any), and the underlying exception —
-the per-page checkpoint then lets the next run resume from the last
-successfully written page.
+Rate limits are enforced client-side by the configured inter-page delays; a
+429 (or any 5xx) triggers exponential backoff
+(``backoff_base_seconds`` doubling, up to ``backoff_max_retries`` retries)
+before the source is aborted with an error in :class:`SyncResult`.
+
+Transient connection failures (connection errors, timeouts) are retried per
+page on a gentler schedule (``retry_base_delay_seconds`` doubling, up to
+``retry_max`` retries).  When the retries are exhausted the source is aborted
+with a descriptive error in :class:`SyncResult` and the failure is logged at
+WARNING level with the failing URL, the HTTP status (if any), and the
+underlying exception — the per-page checkpoint then lets the next run resume
+from the last successfully written page.
 """
 
 from __future__ import annotations
@@ -25,30 +31,24 @@ from typing import Any, Literal
 
 import httpx
 
+from wess.config.models import SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
 
 log = logging.getLogger("wess.db.sync")
 
-NVD_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-GITHUB_BASE = "https://api.github.com/advisories"
-
-NVD_PAGE_SIZE = 2000
-GITHUB_PAGE_SIZE = 100
-
-# Sleep between pages (seconds).  NVD: 5 req/5 s unauthenticated, 50/5 s with key.
-_NVD_SLEEP_NO_KEY = 2.5
-_NVD_SLEEP_WITH_KEY = 0.15
-_GITHUB_SLEEP = 3.1
-
-_BACKOFF_BASE = 6
-_BACKOFF_MAX_RETRIES = 5
-
-# Retry policy for transient failures (5xx, connection errors, timeouts).
-_RETRY_MAX = 3
-_RETRY_BASE_DELAY = 2.0
 _RETRYABLE_STATUS = frozenset(range(500, 600))
 
 SyncSource = Literal["nvd", "github-advisory", "all"]
+
+
+async def _sleep(seconds: float) -> None:
+    """The single await point for feed rate-limit/backoff delays.
+
+    Tests no-op this (``tests/conftest.py``) so paging and backoff paths can
+    be exercised without real delays; production always sleeps.
+    """
+    if seconds > 0:
+        await asyncio.sleep(seconds)
 
 
 @dataclass
@@ -71,14 +71,24 @@ class CveSync:
         self,
         db: CveDatabase,
         *,
-        api_key: str = "",
-        timeout: float = 60.0,
+        api_key: str | None,
+        timeout: float,
+        feed: SyncFeedSettings,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        """Every knob is explicit; there is no silent read of the default config.
+
+        ``wess sync-cache`` hands over the values from its
+        :class:`wess.config.models.ScanConfig` (``cfg.cache.*``); library
+        callers get the same merged values the same way — load the tree once
+        (``wess.config.loading.load_config``) and pass ``cfg.cache`` /
+        :meth:`cfg.section <wess.config.models.ScanConfig.section>` through.
+        """
         self._db = db
+        self._external_client = client
+        self._feed = feed
         self._api_key = api_key
         self._timeout = timeout
-        self._external_client = client
 
     async def sync(
         self,
@@ -129,6 +139,8 @@ class CveSync:
 
     async def _sync_nvd(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
         result = SyncResult(source="nvd")
+        feed = self._feed
+        page_size = feed.nvd_page_size
         headers: dict[str, str] = {}
         if self._api_key:
             headers["apiKey"] = self._api_key
@@ -146,28 +158,28 @@ class CveSync:
             point = self._db.get_resume_point("nvd")
             if point is not None and point[0] is not None:
                 start_index = point[0]
-                log.info("resuming NVD from startIndex=%d (page %d)", start_index, start_index // NVD_PAGE_SIZE + 1)
+                log.info("resuming NVD from startIndex=%d (page %d)", start_index, start_index // page_size + 1)
         elif resume and last_mod_date:
             self._db.clear_resume_point("nvd")
 
         total_results: int | None = None
-        sleep = _NVD_SLEEP_WITH_KEY if self._api_key else _NVD_SLEEP_NO_KEY
+        sleep = feed.nvd_sleep_with_key_seconds if self._api_key else feed.nvd_sleep_no_key_seconds
         max_last_modified = last_mod_date
 
         try:
             while True:
                 params: dict[str, str | int] = {
-                    "resultsPerPage": NVD_PAGE_SIZE,
+                    "resultsPerPage": page_size,
                     "startIndex": start_index,
                 }
                 if last_mod_date:
                     params["lastModDate"] = last_mod_date
 
-                page = start_index // NVD_PAGE_SIZE + 1
+                page = start_index // page_size + 1
                 if progress:
                     progress("nvd", page, total_results, done=False)
 
-                resp = await self._get_with_backoff(client, NVD_BASE, params=params, headers=headers)
+                resp = await self._get_with_backoff(client, feed.nvd_base_url, params=params, headers=headers)
                 data = resp.json()
                 if not isinstance(data, dict):
                     result.error = "NVD returned non-object JSON"
@@ -191,7 +203,7 @@ class CveSync:
                 if progress:
                     progress("nvd", page, total_results, done=True)
 
-                start_index += NVD_PAGE_SIZE
+                start_index += page_size
                 if total_results is None or start_index >= total_results:
                     break
                 # Checkpoint after every successfully upserted page so an
@@ -200,7 +212,7 @@ class CveSync:
                 # changes shape, so it never writes a checkpoint.
                 if not last_mod_date:
                     self._db.set_resume_point("nvd", start_index, None)
-                await asyncio.sleep(sleep)
+                await _sleep(sleep)
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("nvd", now, max_last_modified)
@@ -354,10 +366,12 @@ class CveSync:
 
     async def _sync_github(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
         result = SyncResult(source="github-advisory")
+        feed = self._feed
         # Resume: continue from the stored rel="next" cursor of the last
         # successfully upserted page.  The cursor is a stable pagination
         # token, so it remains valid across interruptions.
-        next_url: str | None = f"{GITHUB_BASE}?per_page={GITHUB_PAGE_SIZE}"
+        seed_url = f"{feed.github_base_url}?per_page={feed.github_page_size}"
+        next_url: str | None = seed_url
         if resume:
             point = self._db.get_resume_point("github-advisory")
             if point is not None and point[1]:
@@ -375,7 +389,7 @@ class CveSync:
         # paginates with ``after=`` tokens that carry no page number, so
         # the count must be persisted rather than derived from the cursor.
         page = 0
-        if resume and next_url and next_url != f"{GITHUB_BASE}?per_page={GITHUB_PAGE_SIZE}":
+        if resume and next_url and next_url != seed_url:
             point = self._db.get_resume_point("github-advisory")
             if point is not None and point[0] is not None:
                 # point[0] is the number of pages already completed.  The
@@ -421,7 +435,7 @@ class CveSync:
                 # the resumed run's page counter is exact.
                 self._db.set_resume_point("github-advisory", page, next_url)
                 if next_url:
-                    await asyncio.sleep(_GITHUB_SLEEP)
+                    await _sleep(feed.github_sleep_seconds)
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("github-advisory", now)
@@ -573,47 +587,48 @@ class CveSync:
         header).
 
         429 (rate limit) and 5xx (server-side) responses are retried with
-        exponential backoff (base ``_BACKOFF_BASE`` seconds, up to
-        ``_BACKOFF_MAX_RETRIES`` retries).  Connection errors and timeouts
-        are retried with a gentler schedule (base ``_RETRY_BASE_DELAY``
-        seconds, up to ``_RETRY_MAX`` retries).  When the retries are
-        exhausted the last error is re-raised; the caller logs it with
-        full context (URL, status, exception).
+        exponential backoff (base ``backoff_base_seconds`` seconds, up to
+        ``backoff_max_retries`` retries).  Connection errors and timeouts
+        are retried with a gentler schedule (base
+        ``retry_base_delay_seconds`` seconds, up to ``retry_max`` retries).
+        When the retries are exhausted the last error is re-raised; the
+        caller logs it with full context (URL, status, exception).
         """
-        backoff_delay = _BACKOFF_BASE
-        retry_delay = _RETRY_BASE_DELAY
+        feed = self._feed
+        backoff_delay = feed.backoff_base_seconds
+        retry_delay = feed.retry_base_delay_seconds
         last_error: Exception | None = None
-        for attempt in range(_BACKOFF_MAX_RETRIES + 1):
+        for attempt in range(feed.backoff_max_retries + 1):
             try:
                 resp = await client.get(url, params=params, headers=headers)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
                 last_error = exc
-                if attempt >= _RETRY_MAX:
+                if attempt >= feed.retry_max:
                     raise
                 log.warning(
                     "connection error for %s (attempt %d/%d): %s; retrying in %.1fs",
                     url,
                     attempt + 1,
-                    _RETRY_MAX,
+                    feed.retry_max,
                     exc,
                     retry_delay,
                 )
-                await asyncio.sleep(retry_delay)
+                await _sleep(retry_delay)
                 retry_delay *= 2
                 continue
             if resp.status_code in (429, *_RETRYABLE_STATUS):
                 last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
-                if attempt >= _BACKOFF_MAX_RETRIES:
+                if attempt >= feed.backoff_max_retries:
                     break
                 log.warning(
                     "HTTP %d from %s (attempt %d/%d); backing off %.1fs",
                     resp.status_code,
                     url,
                     attempt + 1,
-                    _BACKOFF_MAX_RETRIES,
+                    feed.backoff_max_retries,
                     backoff_delay,
                 )
-                await asyncio.sleep(backoff_delay)
+                await _sleep(backoff_delay)
                 backoff_delay *= 2
                 continue
             resp.raise_for_status()

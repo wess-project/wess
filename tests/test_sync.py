@@ -11,8 +11,15 @@ from typing import Any
 import httpx
 import pytest
 
+from wess.config.defaults import ConfigError, load_default_config_data
+from wess.config.models import CacheConfig, SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
-from wess.db.sync import CveSync, _parse_github_range, _parse_link_next, _severity_to_score
+from wess.db.sync import (
+    CveSync,
+    _parse_github_range,
+    _parse_link_next,
+    _severity_to_score,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -24,6 +31,29 @@ def db(tmp_path: Path) -> CveDatabase:
     d = CveDatabase(tmp_path / "sync_test.db")
     yield d
     d.close()
+
+
+def make_sync(
+    db: CveDatabase,
+    client: httpx.AsyncClient,
+    *,
+    api_key: str | None = None,
+    timeout: float | None = None,
+    feed: SyncFeedSettings | None = None,
+) -> CveSync:
+    """Build a CveSync with everything injected (mirrors the CLI wiring).
+
+    The uninteresting knobs come from the shipped ``default.yaml`` (same
+    accessor library code uses); tests override only what they assert on.
+    """
+    cache = CacheConfig._from_default_config()
+    return CveSync(
+        db,
+        api_key=cache.nvd_api_key if api_key is None else api_key,
+        timeout=timeout if timeout is not None else float(cache.sync_timeout_seconds),
+        feed=cache.sync if feed is None else feed,
+        client=client,
+    )
 
 
 def _nvd_page(vulns: list[dict[str, Any]], total: int) -> dict[str, Any]:
@@ -150,7 +180,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is None
@@ -164,9 +194,8 @@ class TestNvdSync:
         assert rows[0].source == "nvd"
         assert rows[0].ghsa_id is None
 
-    async def test_multiple_pages(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        # Use a small page size so we can test pagination with a few items.
-        monkeypatch.setattr("wess.db.sync.NVD_PAGE_SIZE", 3)
+    async def test_multiple_pages(self, db: CveDatabase) -> None:
+        # A small configured page size exercises pagination with a few items.
         page1 = _nvd_page(
             [_nvd_vuln(f"CVE-2024-{i:04d}", "apache", "http-server", "2.4.49") for i in range(3)],
             total=5,
@@ -183,7 +212,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page1 if calls["n"] == 1 else page2)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd_page_size": 3}))
         result = await sync.sync("nvd")
 
         assert result.error is None
@@ -209,7 +238,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.fetched == 1
@@ -248,7 +277,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 1
@@ -288,7 +317,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 1
@@ -300,16 +329,12 @@ class TestNvdSync:
         # A newer version does NOT match an exact-match row.
         assert db.lookup_cves("eric_allman sendmail", "5.59") == []
 
-    async def test_http_error_sets_error_field(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        # Keep the test fast: no real backoff sleeps.
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_http_error_sets_error_field(self, db: CveDatabase) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="Internal Server Error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is not None
@@ -330,7 +355,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         await sync.sync("nvd", progress=progress)
 
         # One call before the download (done=False, total unknown) and one
@@ -377,7 +402,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 1
@@ -401,7 +426,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 1
@@ -419,7 +444,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.fetched == 1
@@ -438,7 +463,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 1
@@ -457,7 +482,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 1
@@ -479,7 +504,7 @@ class TestGithubSync:
             return httpx.Response(200, json=advs)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.error is None
@@ -511,7 +536,7 @@ class TestGithubSync:
             return httpx.Response(200, json=page2)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.fetched == 2
@@ -533,7 +558,7 @@ class TestGithubSync:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.fetched == 1
@@ -551,7 +576,7 @@ class TestGithubSync:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.inserted == 1
@@ -571,7 +596,7 @@ class TestGithubSync:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.inserted == 1
@@ -599,7 +624,7 @@ class TestGithubSync:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.inserted == 1
@@ -617,22 +642,19 @@ class TestGithubSync:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.fetched == 1
         assert result.inserted == 0
         assert db.count_cves() == 0
 
-    async def test_http_error(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_http_error(self, db: CveDatabase) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.error is not None
@@ -656,7 +678,7 @@ class TestGithubSync:
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         calls: list[tuple[str, int, int | None, bool]] = []
 
         def progress(src: str, page: int, total: int | None, done: bool) -> None:
@@ -674,10 +696,8 @@ class TestGithubSync:
         assert db.count_cves() == 1
         assert db.get_resume_point("github-advisory") is None  # cleared on completion
 
-    async def test_resume_error_names_real_page(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_resume_error_names_real_page(self, db: CveDatabase) -> None:
         """After a resume, a failing page is reported with its real number."""
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
         url2 = "https://api.github.com/advisories?per_page=100&page=2"
         db.set_resume_point("github-advisory", None, url2)
 
@@ -685,7 +705,7 @@ class TestGithubSync:
             return httpx.Response(500, text="error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.error is not None
@@ -716,7 +736,7 @@ class TestGithubSync:
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         calls: list[tuple[str, int, int | None, bool]] = []
 
         def progress(src: str, page: int, total: int | None, done: bool) -> None:
@@ -758,7 +778,7 @@ class TestGithubSync:
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         calls: list[tuple[str, int, int | None, bool]] = []
 
         def progress(src: str, page: int, total: int | None, done: bool) -> None:
@@ -798,7 +818,7 @@ class TestAllSource:
             return httpx.Response(200, json=gh_body)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("all")
 
         assert result.error is None
@@ -826,7 +846,7 @@ class TestAllSource:
             return httpx.Response(200, json=[_gh_advisory("CVE-2024-0002", "express", "npm", "*")])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("all")
 
         assert result.error is None
@@ -866,7 +886,7 @@ class TestAllSource:
             return httpx.Response(200, json=gh_body)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("all")
 
         assert result.error is None
@@ -885,10 +905,7 @@ class TestAllSource:
 
 
 class TestBackoff:
-    async def test_429_then_success(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_429_then_success(self, db: CveDatabase) -> None:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
@@ -899,16 +916,13 @@ class TestBackoff:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is None
         assert calls["n"] == 2
 
-    async def test_429_exhausted_retries(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_429_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -916,17 +930,14 @@ class TestBackoff:
             return httpx.Response(429, text="rate limited")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is not None
         # 1 initial + 5 retries = 6 calls
         assert calls["n"] == 6
 
-    async def test_5xx_then_success(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_5xx_then_success(self, db: CveDatabase) -> None:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
@@ -937,16 +948,13 @@ class TestBackoff:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is None
         assert calls["n"] == 2
 
-    async def test_5xx_exhausted_retries(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_5xx_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -954,7 +962,7 @@ class TestBackoff:
             return httpx.Response(500, text="Internal Server Error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is not None
@@ -962,12 +970,7 @@ class TestBackoff:
         # 1 initial + 5 retries = 6 calls
         assert calls["n"] == 6
 
-    async def test_connection_error_retried_then_success(
-        self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_connection_error_retried_then_success(self, db: CveDatabase) -> None:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
@@ -978,16 +981,13 @@ class TestBackoff:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is None
         assert calls["n"] == 2
 
-    async def test_connection_error_exhausted_retries(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
+    async def test_connection_error_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -995,7 +995,7 @@ class TestBackoff:
             raise httpx.ConnectError("connection refused")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.error is not None
@@ -1003,6 +1003,241 @@ class TestBackoff:
         assert "connection refused" in result.error
         # 1 initial + 3 retries = 4 attempts
         assert calls["n"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Feed settings (config cache.sync) wiring
+# ---------------------------------------------------------------------------
+
+
+class TestFeedSettings:
+    """Every ``cache.sync`` knob must change what the sync actually does."""
+
+    async def test_nvd_page_size_sets_the_request_window(self, db: CveDatabase) -> None:
+        windows: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            q = httpx.QueryParams(request.url.query)
+            windows.append((q["startIndex"], q["resultsPerPage"]))
+            start = int(q["startIndex"])
+            vulns = [
+                _nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49")
+                for i in range(min(2, 5 - start))
+            ]
+            return httpx.Response(200, json=_nvd_page(vulns, total=5))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd_page_size": 2}))
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        # The window steps by the configured size, not by the shipped default.
+        assert windows == [("0", "2"), ("2", "2"), ("4", "2")]
+        assert result.fetched == 5
+
+    async def test_nvd_base_url_override_is_requested(self, db: CveDatabase) -> None:
+        urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            urls.append(str(request.url).split("?")[0])
+            return httpx.Response(200, json=_nvd_page([], total=0))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config(
+            {"nvd_base_url": "https://nvd.internal.example.test/rest/json/cves/2.0"},
+        )
+        sync = make_sync(db, client, feed=feed)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert urls == ["https://nvd.internal.example.test/rest/json/cves/2.0"]
+
+    async def test_github_seed_url_uses_configured_endpoint_and_page_size(self, db: CveDatabase) -> None:
+        urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            urls.append(str(request.url))
+            return httpx.Response(200, json=[])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config(
+            {"github_base_url": "https://gh.example.test/advisories", "github_page_size": 25},
+        )
+        sync = make_sync(db, client, feed=feed)
+        result = await sync.sync("github-advisory")
+
+        assert result.error is None
+        assert urls == ["https://gh.example.test/advisories?per_page=25"]
+
+    async def test_inter_page_delay_between_nvd_pages_is_configured(
+        self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slept: list[float] = []
+
+        async def record(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr("wess.db.sync._sleep", record)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            q = httpx.QueryParams(request.url.query)
+            start = int(q["startIndex"])
+            vulns = [
+                _nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49")
+                for i in range(min(2, 5 - start))
+            ]
+            return httpx.Response(200, json=_nvd_page(vulns, total=5))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config({"nvd_page_size": 2, "nvd_sleep_no_key_seconds": 4.25})
+        sync = make_sync(db, client, feed=feed)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert result.pages == 3
+        # One pause between each of the three pages, at the configured length.
+        assert slept == [4.25, 4.25]
+
+    async def test_api_key_selects_the_configured_fast_delay(
+        self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slept: list[float] = []
+
+        async def record(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr("wess.db.sync._sleep", record)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            q = httpx.QueryParams(request.url.query)
+            start = int(q["startIndex"])
+            vulns = [
+                _nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49")
+                for i in range(min(2, 5 - start))
+            ]
+            return httpx.Response(200, json=_nvd_page(vulns, total=5))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config(
+            {"nvd_page_size": 2, "nvd_sleep_no_key_seconds": 4.25, "nvd_sleep_with_key_seconds": 0.2},
+        )
+        sync = make_sync(db, client, api_key="test-key", feed=feed)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert slept == [0.2, 0.2]
+
+    async def test_github_inter_page_delay_is_configured(
+        self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slept: list[float] = []
+
+        async def record(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr("wess.db.sync._sleep", record)
+
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    200,
+                    json=[_gh_advisory("CVE-2024-0001", "express", "npm", "*")],
+                    headers={"Link": '<https://gh.example.test/advisories?per_page=25&page=2>; rel="next"'},
+                )
+            return httpx.Response(200, json=[_gh_advisory("CVE-2024-0002", "lodash", "npm", "*")])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config(
+            {"github_base_url": "https://gh.example.test/advisories", "github_sleep_seconds": 7.5},
+        )
+        sync = make_sync(db, client, feed=feed)
+        result = await sync.sync("github-advisory")
+
+        assert result.error is None
+        assert result.pages == 2
+        assert slept == [7.5]
+
+    async def test_backoff_budget_is_configurable(self, db: CveDatabase) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(429, text="rate limited")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"backoff_max_retries": 1}))
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        # 1 initial + 1 retry: the shipped budget of 5 retries is not used.
+        assert calls["n"] == 2
+
+    async def test_connection_retry_budget_is_configurable(self, db: CveDatabase) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ConnectError("connection refused")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"retry_max": 1}))
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        assert calls["n"] == 2
+
+    async def test_shipped_values_come_from_the_default_config_file(
+        self, db: CveDatabase, write_default_config
+    ) -> None:
+        # CveSync takes every knob as an argument, so the wiring that hands it
+        # the values from the shipped default.yaml (CacheConfig.from_default_config,
+        # as the CLI does) must actually carry a changed file through.
+        raw = load_default_config_data()
+        raw["cache"]["sync"]["nvd_base_url"] = "https://nvd.from-config.test/rest/json/cves/2.0"
+        raw["cache"]["sync"]["nvd_page_size"] = 1234
+        write_default_config(raw)
+
+        urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            urls.append(str(request.url))
+            return httpx.Response(200, json=_nvd_page([], total=0))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        cache = CacheConfig._from_default_config()
+        sync = CveSync(
+            db,
+            api_key=cache.nvd_api_key,
+            timeout=float(cache.sync_timeout_seconds),
+            feed=cache.sync,
+            client=client,
+        )
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert urls == ["https://nvd.from-config.test/rest/json/cves/2.0?resultsPerPage=1234&startIndex=0"]
+
+    def test_out_of_range_values_are_rejected(self) -> None:
+        with pytest.raises(ConfigError, match="nvd_page_size"):
+            SyncFeedSettings._from_default_config({"nvd_page_size": 0})
+        with pytest.raises(ConfigError, match="github_page_size"):
+            SyncFeedSettings._from_default_config({"github_page_size": -1})
+        with pytest.raises(ConfigError, match="backoff_base_seconds"):
+            SyncFeedSettings._from_default_config({"backoff_base_seconds": -0.5})
+        with pytest.raises(ConfigError, match="retry_max"):
+            SyncFeedSettings._from_default_config({"retry_max": -1})
+        # Zero is allowed: it disables the pause/retries instead of hiding them.
+        zero = SyncFeedSettings._from_default_config(
+            {"nvd_sleep_no_key_seconds": 0, "backoff_max_retries": 0, "retry_max": 0}
+        )
+        assert zero.retry_max == 0
+
+    def test_unknown_keys_are_rejected(self) -> None:
+        with pytest.raises(ConfigError, match="nvd_pagesize"):
+            SyncFeedSettings._from_default_config({"nvd_pagesize": 10})
 
 
 # ---------------------------------------------------------------------------
@@ -1091,7 +1326,7 @@ class TestMultiProductNvd:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("nvd")
 
         assert result.inserted == 2
@@ -1133,7 +1368,7 @@ class TestGithubMultiPackage:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         result = await sync.sync("github-advisory")
 
         assert result.inserted == 2
@@ -1182,7 +1417,7 @@ class TestVersionEndIncluding:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = CveSync(db, client=client)
+        sync = make_sync(db, client)
         await sync.sync("nvd")
 
         # 2.4.50 IS vulnerable (inclusive upper bound).

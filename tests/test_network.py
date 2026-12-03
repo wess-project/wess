@@ -13,14 +13,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from wess.cli.config import NetworkConfig
+from wess.config.models import NetworkConfig
 from wess.core.network import NetworkInterceptor, NetworkRecord, _is_binary
 
 
 def make_config(**overrides: Any) -> NetworkConfig:
-    base = {"fingerprint_headers": ["Server"], "suspicious_paths": ["/wp-admin"], "capture_body_preview_bytes": 64}
-    base.update(overrides)
-    return NetworkConfig(**base)
+    """Shipped network config with the small values these tests pin layered on top."""
+    fixture = {"fingerprint_headers": ["Server"], "suspicious_paths": ["/wp-admin"], "capture_body_preview_bytes": 64}
+    return NetworkConfig._from_default_config(overrides={**fixture, **overrides})
 
 
 def make_request(url: str = "http://example.com/", method: str = "GET", resource_type: str = "document") -> Any:

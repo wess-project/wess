@@ -23,10 +23,13 @@ wess/
 │   ├── cli/
 │   │   ├── __init__.py
 │   │   ├── app.py          # Typer CLI: scan, show-config, sync-cache
-│   │   └── config.py       # Pydantic models, YAML loading, JS pattern validation
+│   │   └── config.py       # Config loading: defaults + file + flags, validation
 │   ├── config/
-│   │   ├── default.yaml    # Built-in defaults (secrets, network, walker)
-│   │   └── risk_mapping.json  # finding_type → risk description (all report formats)
+│   │   ├── __init__.py     # Public API: load_config, ConfigError, config models
+│   │   ├── default.yaml    # Built-in defaults (every config value, single source of truth)
+│   │   ├── models.py       # Pydantic models, JS pattern validation, typed default.yaml access
+│   │   ├── defaults.py     # Cached default.yaml reads, ConfigError, deep merge
+│   │   └── loading.py      # The one layered loader: default.yaml < --config file < flags
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/stop)
@@ -42,7 +45,7 @@ wess/
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
 │   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance)
-│   │   └── sync.py         # NVD + GitHub Advisory fetchers
+│   │   └── sync.py         # NVD + GitHub Advisory fetchers (settings injected, no config reads)
 │   └── utils/
 │       ├── __init__.py
 │       └── logging.py      # Rich console + logging setup
@@ -133,16 +136,25 @@ Scan complete — 1 high, 1 medium
 
 | Option | Description |
 |---|---|
-| `--config PATH` | Path to a YAML config file (overrides built-in defaults) |
+| `--config PATH` | Path to a YAML config file (overrides `wess/config/default.yaml`) |
 | `--output DIR` | Report output directory (default: `./reports`) |
 | `--headless` / `--no-headless` | Run browser headless (default: headless) |
 | `--active` | Enable interaction mode (v0.3) |
 | `--timeout SECS` | Page load timeout (default: 30) |
 | `--request-delay MS` | Delay between requests (default: 500) |
-| `--max-depth N` | Max JS object graph depth (default: 5) |
+| `--max-depth N` | Max JS object graph depth (default: 8) |
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--confirm-authorization TEXT_OR_FILE` | **Required.** Inline text or path to a signed authorization file |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
+
+Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
+for `--output-format`, `walker.max_depth` for `--max-depth`, and the top-level
+keys for the rest — so `--config` can change any of them and
+`wess show-config` prints all of them (see [docs/config.md](docs/config.md)).
+Only `-v` and `--confirm-authorization` are per-run: they appear in no config
+file. A flag that is not given lets the config file win, so
+`wess scan --config my.yaml https://example.com` uses `my.yaml`'s timeout even
+though `--timeout` has a value in `--help`.
 
 ### Output formats
 
@@ -172,8 +184,8 @@ rather than the feed's; a CVE whose stored label is unrecognised (for example
 `UNKNOWN`) falls back to its CVSS score.
 
 Every finding carries a `risk` field describing what the risk related to
-the finding is. The text is looked up from `wess/config/risk_mapping.json`
-by `finding_type` (see below). All four formats render it: the console
+the finding is. The text is looked up from the `risk_mapping` section of
+`wess/config/default.yaml` by `finding_type` (see below). All four formats render it: the console
 prints a `risk:` line per finding, CSV adds a `risk` column, JSON includes
 a `risk` key, and HTML adds a `Risk` table column.
 
@@ -216,23 +228,27 @@ findings without CVE provenance show `—` placeholders there.
 
 ### Risk mapping
 
-`wess/config/risk_mapping.json` maps each finding type to a risk
-description:
+The `risk_mapping` section of `wess/config/default.yaml` maps each finding
+type to a risk description:
 
-```json
-{
-  "secret_key": "A credential-bearing key name was exposed ...",
-  "secret_value": "A live secret value (API key, token, or private key) was exposed ...",
-  "vuln_header": "A vulnerable or information-leaking HTTP header ...",
-  "vuln_path": "A sensitive path (admin, config, or debug endpoint) ...",
-  "cve_match": "A known vulnerable component version was detected ..."
-}
+```yaml
+risk_mapping:
+  secret_key: "A credential-bearing key name was exposed ..."
+  secret_value: "A live secret value (API key, token, or private key) was exposed ..."
+  vuln_header: "A vulnerable or information-leaking HTTP header ..."
+  vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected ..."
+  cve_match: "A known vulnerable component version was detected ..."
+  default: "A security finding was detected; review the detail and location ..."
 ```
 
-The file is a flat JSON object (`finding_type` → risk text), loaded once
-and cached. Add a key for a new finding type to customise its risk
-description; unknown types fall back to a generic description so a missing
-key never crashes a scan.
+The section is a flat finding type → risk text map, validated together with
+the rest of the config against `wess/config/models.py:RiskMapping`. Every
+key it declares is mandatory: a missing or empty entry aborts the scan with
+exit code 2 rather than reporting findings without a risk. `default` is the
+description used for any finding type the section does not name; add a key
+for a new finding type to give it its own text. It is a regular `ScanConfig`
+section, so a `--config` file can reword findings and
+`wess show-config` prints it.
 
 For non-console formats, the report is written to a file in `--output`
 (default: `./reports`) with the name:
@@ -255,7 +271,8 @@ Exit codes: `0` = ok, `2` = error (missing auth, bad config, unreachable target,
 
 ### `wess show-config`
 
-Print the merged configuration (built-in defaults + optional `--config` file) as YAML.
+Print the merged configuration (`wess/config/default.yaml` + optional `--config` file) as YAML.
+Includes the `cli:` section, i.e. the defaults for `--output-format`, `--source` and `--fresh`.
 
 ```bash
 uv run wess show-config
@@ -272,14 +289,21 @@ uv run wess sync-cache --source nvd
 uv run wess sync-cache --source github-advisory
 uv run wess sync-cache --source all          # default
 uv run wess sync-cache --source nvd --db-path /tmp/my-cache.db
+uv run wess sync-cache --config feed-tuning.yaml
 ```
 
 | Option | Description |
 |---|---|
 | `--source SOURCE` | `nvd`, `github-advisory`, or `all` (default) |
 | `--db-path PATH` | Override the cache DB path (default: `~/.wess/cve_cache.db`) |
+| `--config PATH` | YAML config file; feeds the `cache.sync` tuning knobs below (partial sections are merged field by field, see [docs/config.md](docs/config.md)) |
 | `--fresh` | Start from the first page and discard any stored resume checkpoint |
 | `-v` / `-vv` | Increase log verbosity |
+
+`--source` and `--fresh` are configured by `cli.sync_cache` in
+`wess/config/default.yaml`, and `--db-path` by the `cache` section, so a
+`--config` file sets them too; `-v` stays per-run. Not passing `--source` lets
+`cli.sync_cache.source` from the file win over the shipped `all`.
 
 **Progress output.** Each page is announced twice: once as it starts
 (`nvd: downloading page 3 (…25000 results) …`) and once when it has been
@@ -297,6 +321,26 @@ the HTTP status (if any), and the underlying exception. Because progress is
 checkpointed per page, re-running `sync-cache` resumes from the last
 successfully written page — no data is lost and already-fetched pages are
 not re-downloaded.
+
+Endpoints, page sizes, per-page sleeps and both retry schedules are
+configuration, under `cache.sync` (full field list:
+[docs/config.md](docs/config.md#cachesync-syncfeedsettings)):
+
+```yaml
+# feed-tuning.yaml — everything omitted keeps its shipped default
+cache:
+  nvd_api_key: "..."          # raises the NVD rate limit 5→50 req/5s
+  sync:
+    nvd_page_size: 500        # more, smaller requests → finer resume points
+    nvd_sleep_no_key_seconds: 2.5
+    nvd_sleep_with_key_seconds: 0.15
+    github_sleep_seconds: 3.1
+    backoff_base_seconds: 6.0
+    backoff_max_retries: 5
+```
+
+Bad values (a page size below 1, a negative delay) or unknown keys abort with
+exit code 2 and name the offending field, e.g. `cache.sync.nvd_page_size`.
 
 By default, re-running `sync-cache` against the same `--db-path` picks up
 where the last run left off: NVD resumes from the stored `startIndex`,
@@ -340,12 +384,14 @@ cache's product aliases and range-checked against stored CVEs
 proceeds without CVE lookups — header and path findings are still
 emitted.
 
-Exit codes: `0` = success, `2` = sync error or unknown source.
+Exit codes: `0` = success, `2` = configuration error (an unknown `--source`, a
+bad tuning value) or sync error.
 
 ## Configuration
 
 Built-in defaults live in `wess/config/default.yaml`. Override them with a
-YAML file passed via `--config`:
+YAML file passed via `--config` (accepted by `scan`, `show-config`, and
+`sync-cache`):
 
 ```yaml
 # my-config.yaml
@@ -366,17 +412,27 @@ secrets:
 walker:
   max_depth: 8
   max_properties_per_level: 1000
+cli:
+  scan:
+    output_format: json
+  sync_cache:
+    source: nvd
+    fresh: true
 ```
 
-CLI flags override config-file values. Config-file values override built-in
-defaults. Unknown keys in the config file are rejected (Pydantic `extra="forbid"`).
+A flag you actually pass overrides the config file; a flag you leave out does
+not, so the file's value is used. Config-file values override the shipped
+defaults. Unknown keys in the config file are rejected (Pydantic
+`extra="forbid"`), and so is a field the schema does not have.
 
-For a per-field reference — what each `secrets`, `network`, and `walker` field
-does and how it affects performance — see [`docs/config.md`](docs/config.md).
+For a per-field reference — what each `secrets`, `network`, `walker`, `cache`
+(including the nested `cache.sync` feed-tuning) and `cli` field does and how it
+affects performance — see [`docs/config.md`](docs/config.md).
 
-When a config file provides a nested section (`secrets`, `network`, `walker`),
-it **replaces** the entire default section rather than merging into it —
-include every field of that section in your file.
+Configuration is merged **field by field**: defaults, then the config file,
+then CLI flags. A section you provide only changes the fields you name — a
+file that sets `walker.max_depth` alone leaves the rest of `walker:` at their
+defaults. Lists are replaced wholesale, never appended to.
 
 ### Configuration validation
 
@@ -407,7 +463,8 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `--output-format` | one of `console`, `csv`, `json`, `html` |
+| `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
+| `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
 ## How It Works (v0.2)
 
@@ -492,7 +549,7 @@ Constraints enforced per field:
      path findings.
 6. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
-   risk description looked up from `risk_mapping.json` by finding type.
+   risk description looked up from the `risk_mapping` config section by finding type.
    Findings are ranked by descending `(severity, confidence)`: the most
    severe finding wins, and confidence only breaks ties within one
    severity level (see [Output formats](#output-formats)).

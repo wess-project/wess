@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from playwright.async_api import Page, Request, Response
 
-from wess.cli.config import NetworkConfig
+from wess.config.models import NetworkConfig
 from wess.utils.logging import get_logger
 
 # Playwright's Response is a thin Python wrapper; a private attribute is

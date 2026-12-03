@@ -10,8 +10,9 @@ from typing import Any
 
 from rich.console import Console
 
+from wess.config.models import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
-from wess.core.report import OUTPUT_FORMATS, render_console, render_csv, render_html, render_json, render_report
+from wess.core.report import render_console, render_csv, render_html, render_json, render_report
 from wess.core.scanner.secret import Finding
 
 

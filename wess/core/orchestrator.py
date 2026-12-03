@@ -18,7 +18,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from wess.cli.config import ScanConfig
+from wess.config.models import ScanConfig
 from wess.core.browser import BrowserController
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
@@ -55,15 +55,19 @@ def _write_report(output_dir: Path, filename: str, content: str, console: Consol
     return path
 
 
-async def run_scan(config: ScanConfig, console: Console, output_format: str = "console") -> int:
+async def run_scan(config: ScanConfig, console: Console) -> int:
     """Run a full scan of config.target_url. Returns the process exit code.
 
-    ``output_format`` selects the result rendering: "console" (default,
-    prints to *console*), or "csv", "json", "html" which write a report
-    file named ``<timestamp>-scan-report.<format>`` into
-    ``config.output_dir``.
+    ``config.cli.scan.output_format`` selects the result rendering: "console"
+    prints to *console*; "csv", "json", "html" write a report file named
+    ``<timestamp>-scan-report.<format>`` into ``config.output_dir``.
+
+    ``config.risk_mapping`` supplies every finding's ``risk`` text; it is
+    validated with the rest of the config before the scan starts, so no
+    scanner reads a file while the scan runs.
     """
     url = config.target_url
+    output_format = config.cli.scan.output_format
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
     console.print(f"  headless={config.headless}  active={config.active}  timeout={config.timeout_seconds}s")
 
@@ -92,10 +96,12 @@ async def run_scan(config: ScanConfig, console: Console, output_format: str = "c
 
             # JS object graph traversal + secret matching (in-browser).
             raw_findings = await walk_and_match(ctrl.page, config.walker, config.secrets)
-            findings = SecretScanner().scan(raw_findings)
+            findings = SecretScanner(config.risk_mapping).scan(raw_findings)
 
             # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
-            vuln_findings = VulnMatcher(config.network, db=cve_db).match(interceptor.records)
+            vuln_findings = VulnMatcher(config.network, db=cve_db, risk_mapping=config.risk_mapping).match(
+                interceptor.records
+            )
             findings.extend(vuln_findings)
             sort_findings(findings)
 

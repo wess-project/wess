@@ -12,23 +12,33 @@ from typing import Any
 
 import pytest
 
-from wess.cli.config import NetworkConfig, load_config
+from wess.config.models import NetworkConfig, RiskMapping
 from wess.core.network import NetworkRecord
 from wess.core.scanner.vuln import VulnMatcher, fingerprint_header, open_cve_db
 from wess.db.models import CveDatabase, CveRow
 
-#: The shipped default suspicious-path patterns (wess/config/default.yaml).
-DEFAULT_PATHS = load_config(None, {"target_url": "https://example.com"}).network.suspicious_paths
+
+def shipped_paths() -> list[str]:
+    """The shipped suspicious-path patterns (`wess/config/default.yaml`).
+
+    Read inside a test rather than at import time so the redirected default
+    config the fixtures install is the one being read.
+    """
+    return NetworkConfig._from_default_config().suspicious_paths
 
 
 def make_config(**overrides: Any) -> NetworkConfig:
-    base = {
+    """Shipped network config with the values these tests pin layered on top."""
+    fixture = {
         "fingerprint_headers": ["Server", "X-Powered-By"],
         "suspicious_paths": [r"/wp-admin", r"/\.env", r"/admin"],
-        "capture_body_preview_bytes": 4096,
     }
-    base.update(overrides)
-    return NetworkConfig(**base)
+    return NetworkConfig._from_default_config(overrides={**fixture, **overrides})
+
+
+def make_matcher(config: NetworkConfig, db: CveDatabase | None = None) -> VulnMatcher:
+    """The matcher under test, with the shipped risk mapping injected at the boundary."""
+    return VulnMatcher(config, db, risk_mapping=RiskMapping._from_default_config())
 
 
 def make_record(
@@ -230,7 +240,7 @@ class TestHeaderFingerprinting:
             ("X-Generator", "Swiftlet/3.2", "Swiftlet/3.2"),
         ]
         for header, value, expected in cases:
-            matcher = VulnMatcher(make_config(fingerprint_headers=[header]), db=db)
+            matcher = make_matcher(make_config(fingerprint_headers=[header]), db=db)
             records = [make_record(response_headers={header: value})]
             findings = matcher.match(records)
             header_findings = [f for f in findings if f.finding_type == "vuln_header"]
@@ -238,7 +248,7 @@ class TestHeaderFingerprinting:
             assert expected in header_findings[0].detail, header
 
     async def test_emits_vuln_header_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.4.49 (Ubuntu)"})]
 
         findings = matcher.match(records)
@@ -251,7 +261,7 @@ class TestHeaderFingerprinting:
         assert header_findings[0].value_preview == "Apache/2.4.49 (Ubuntu)"
 
     async def test_dedupes_identical_fingerprint_across_records(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [
             make_record(url="http://a.com/", response_headers={"Server": "Apache/2.4.49"}),
             make_record(url="http://b.com/", response_headers={"Server": "Apache/2.4.49"}),
@@ -261,24 +271,24 @@ class TestHeaderFingerprinting:
         assert len([f for f in findings if f.finding_type == "vuln_header"]) == 1
 
     async def test_header_without_version_yields_nothing(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache"})]
         assert matcher.match(records) == []
 
     async def test_non_fingerprint_header_ignored(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"X-Other": "Apache/2.4.49"})]
         assert matcher.match(records) == []
 
     async def test_no_db_still_emits_header_finding(self) -> None:
-        matcher = VulnMatcher(make_config(), db=None)
+        matcher = make_matcher(make_config(), db=None)
         records = [make_record(response_headers={"Server": "Apache/2.4.49"})]
         findings = matcher.match(records)
         assert len(findings) == 1
         assert findings[0].finding_type == "vuln_header"
 
     async def test_x_jenkins_maps_product_and_cve(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(fingerprint_headers=["X-Jenkins"]), db=db)
+        matcher = make_matcher(make_config(fingerprint_headers=["X-Jenkins"]), db=db)
         records = [make_record(response_headers={"X-Jenkins": "2.426.3"})]
 
         findings = matcher.match(records)
@@ -291,12 +301,12 @@ class TestHeaderFingerprinting:
         assert cve_findings[0].references == ("https://nvd.nist.gov/vuln/detail/CVE-2024-0006",)
 
     async def test_mapped_header_without_version_yields_nothing(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(fingerprint_headers=["X-Jenkins"]), db=db)
+        matcher = make_matcher(make_config(fingerprint_headers=["X-Jenkins"]), db=db)
         records = [make_record(response_headers={"X-Jenkins": ""})]
         assert matcher.match(records) == []
 
     async def test_paren_server_resolves_curated_alias(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Jetty(9.4.52)"})]
 
         findings = matcher.match(records)
@@ -308,7 +318,7 @@ class TestHeaderFingerprinting:
         assert cve_findings[0].references == ("https://nvd.nist.gov/vuln/detail/CVE-2024-0007",)
 
     async def test_version_only_header_resolves_curated_alias(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(fingerprint_headers=["X-OWA-Version"]), db=db)
+        matcher = make_matcher(make_config(fingerprint_headers=["X-OWA-Version"]), db=db)
         records = [make_record(response_headers={"X-OWA-Version": "15.2.985.2"})]
 
         findings = matcher.match(records)
@@ -317,7 +327,7 @@ class TestHeaderFingerprinting:
         assert cve_findings[0].references == ("https://nvd.nist.gov/vuln/detail/CVE-2024-0008",)
 
     async def test_spaced_generator_yields_header_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(fingerprint_headers=["X-Generator"]), db=db)
+        matcher = make_matcher(make_config(fingerprint_headers=["X-Generator"]), db=db)
         records = [make_record(response_headers={"X-Generator": "Drupal 9.5.11"})]
 
         findings = matcher.match(records)
@@ -330,7 +340,7 @@ class TestHeaderFingerprinting:
 
 class TestCveLookup:
     async def test_in_range_version_yields_cve_match(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.4.49"})]
 
         findings = matcher.match(records)
@@ -344,7 +354,7 @@ class TestCveLookup:
 
     async def test_github_advisory_reference_included(self, db: CveDatabase) -> None:
         # CVE-2024-0005 is cached with a ghsa_id: both source URLs are attached.
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.5.5"})]
 
         findings = matcher.match(records)
@@ -356,7 +366,7 @@ class TestCveLookup:
         )
 
     async def test_header_finding_has_no_references(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.4.49"})]
 
         findings = matcher.match(records)
@@ -366,7 +376,7 @@ class TestCveLookup:
     async def test_adjacent_version_yields_info_finding(self, db: CveDatabase) -> None:
         # 2.4.52 is outside both ranges, but ±1 patch of the 2.4.51 max
         # bound of CVE-2024-0002.
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.4.52"})]
 
         findings = matcher.match(records)
@@ -378,7 +388,7 @@ class TestCveLookup:
         assert cve_findings[0].references == ("https://nvd.nist.gov/vuln/detail/CVE-2024-0002",)
 
     async def test_unaffected_version_yields_no_cve_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.4.60"})]
 
         findings = matcher.match(records)
@@ -387,7 +397,7 @@ class TestCveLookup:
         assert len([f for f in findings if f.finding_type == "vuln_header"]) == 1
 
     async def test_unknown_product_yields_no_cve_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "WessTestServer/1.0"})]
 
         findings = matcher.match(records)
@@ -397,7 +407,7 @@ class TestCveLookup:
     async def test_severity_falls_back_to_cvss_score(self, db: CveDatabase) -> None:
         # nginx/1.24.0 is inside 1.0.0..1.24.0 (max exclusive) — wait,
         # 1.24.0 is the exclusive max so it does NOT match. Use 1.23.0.
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "nginx/1.23.0"})]
 
         findings = matcher.match(records)
@@ -424,7 +434,7 @@ class TestCveLookup:
                 )
             ]
         )
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Test/1.5.0"})]
 
         findings = matcher.match(records)
@@ -483,7 +493,7 @@ class TestCveSeverityLabels:
                 ),
             ]
         )
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [
             make_record(url="http://example.com/a", response_headers={"Server": "Test/1.5.0"}),
             make_record(url="http://example.com/b", response_headers={"Server": "Test/2.5.0"}),
@@ -501,7 +511,7 @@ class TestCveSeverityLabels:
 
     async def test_cache_labels_sort_with_canonical_severities(self, db: CveDatabase) -> None:
         # A HIGH-cached CVE must be emitted before the lowercase-label mediums.
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         db.upsert_cves(
             [
                 CveRow(
@@ -566,7 +576,7 @@ class TestCveEnrichment:
 
     async def test_detail_includes_cwe_fix_and_epss(self, db: CveDatabase) -> None:
         db.upsert_cves([self._enriched_row()])
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
 
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.49"})])
         cve_findings = [f for f in findings if f.finding_type == "cve_match" and "CVE-2024-0099" in f.detail]
@@ -581,7 +591,7 @@ class TestCveEnrichment:
 
     async def test_references_include_cached_feed_urls(self, db: CveDatabase) -> None:
         db.upsert_cves([self._enriched_row(ghsa_id="GHSA-cccc-dddd-eeee")])
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
 
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.49"})])
         cve_findings = [f for f in findings if f.finding_type == "cve_match" and "CVE-2024-0099" in f.detail]
@@ -605,7 +615,7 @@ class TestCveEnrichment:
                 )
             ]
         )
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
 
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.60"})])
         cve_findings = [f for f in findings if f.finding_type == "cve_match" and "GHSA-ffff-gggg-hhhh" in f.detail]
@@ -622,7 +632,7 @@ class TestCveEnrichment:
                 )
             ]
         )
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
 
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.49"})])
         cve_findings = [f for f in findings if f.finding_type == "cve_match" and "CVE-2024-0099" in f.detail]
@@ -633,7 +643,7 @@ class TestCveEnrichment:
 
     async def test_in_range_finding_carries_cve_detail(self, db: CveDatabase) -> None:
         db.upsert_cves([self._enriched_row()])
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
 
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.49"})])
         cve = next(f.cve for f in findings if f.finding_type == "cve_match" and "CVE-2024-0099" in f.detail)
@@ -656,7 +666,7 @@ class TestCveEnrichment:
 
     async def test_adjacent_finding_carries_cve_detail(self, db: CveDatabase) -> None:
         # 2.4.52 is ±1 patch of CVE-2024-0002's max bound (2.4.51).
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
 
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.52"})])
         matched = [f for f in findings if f.finding_type == "cve_match"]
@@ -671,7 +681,7 @@ class TestCveEnrichment:
         assert cve.published_date == "2024-02-20"
 
     def test_non_cve_findings_have_no_cve_detail(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         findings = matcher.match([make_record(url="http://example.com/.env")])
         path_findings = [f for f in findings if f.finding_type == "vuln_path"]
         assert path_findings
@@ -680,7 +690,7 @@ class TestCveEnrichment:
 
 class TestSuspiciousPaths:
     async def test_wp_admin_path_yields_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(url="http://example.com/wp-admin")]
 
         findings = matcher.match(records)
@@ -692,14 +702,14 @@ class TestSuspiciousPaths:
         assert "200" in path_findings[0].detail
 
     async def test_query_string_is_stripped(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(url="http://example.com/wp-admin?redirect=1")]
 
         findings = matcher.match(records)
         assert len([f for f in findings if f.finding_type == "vuln_path"]) == 1
 
     async def test_dotenv_path_yields_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(url="http://example.com/.env")]
 
         findings = matcher.match(records)
@@ -721,7 +731,7 @@ class TestSuspiciousPaths:
             ("http://example.com/server-status", r"/server-status"),
         ]
         for url, expected_pattern in cases:
-            matcher = VulnMatcher(make_config(suspicious_paths=DEFAULT_PATHS), db=db)
+            matcher = make_matcher(make_config(suspicious_paths=shipped_paths()), db=db)
             records = [make_record(url=url)]
             findings = matcher.match(records)
             path_findings = [f for f in findings if f.finding_type == "vuln_path"]
@@ -740,7 +750,7 @@ class TestSuspiciousPaths:
             ("http://example.com/backup.tar.gz", r"/backup\.(sql|tar\.gz|tar\.bz2|zip|7z)"),
         ]
         for url, expected_pattern in cases:
-            matcher = VulnMatcher(make_config(suspicious_paths=DEFAULT_PATHS), db=db)
+            matcher = make_matcher(make_config(suspicious_paths=shipped_paths()), db=db)
             records = [make_record(url=url)]
             findings = matcher.match(records)
             path_findings = [f for f in findings if f.finding_type == "vuln_path"]
@@ -748,21 +758,21 @@ class TestSuspiciousPaths:
             assert path_findings[0].matched_pattern == expected_pattern, url
 
     async def test_non_matching_url_yields_no_finding(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(url="http://example.com/about")]
         assert matcher.match(records) == []
 
     async def test_one_finding_per_record_first_pattern_wins(self, db: CveDatabase) -> None:
         # /admin matches both "/admin" and (if it were listed) others; the
         # first matching pattern wins and only one finding is emitted.
-        matcher = VulnMatcher(make_config(), db=db)
+        matcher = make_matcher(make_config(), db=db)
         records = [make_record(url="http://example.com/admin")]
 
         findings = matcher.match(records)
         assert len([f for f in findings if f.finding_type == "vuln_path"]) == 1
 
     async def test_invalid_pattern_is_skipped(self, db: CveDatabase) -> None:
-        matcher = VulnMatcher(make_config(suspicious_paths=["[invalid"]), db=db)
+        matcher = make_matcher(make_config(suspicious_paths=["[invalid"]), db=db)
         records = [make_record(url="http://example.com/wp-admin")]
         # The only pattern is invalid, so nothing matches.
         assert matcher.match(records) == []

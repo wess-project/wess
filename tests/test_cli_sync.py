@@ -7,12 +7,31 @@ from typing import Any
 
 import httpx
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from wess.cli.app import app
 from wess.db.models import CveDatabase
 
 runner = CliRunner()
+
+
+# Small page window so the resume fixtures only need two pages.  It is handed
+# to the CLI through ``--config`` (see ``_sync_config``), which is exactly how
+# an end user tunes these knobs.
+TEST_PAGE_SIZE = 3
+
+
+def _sync_config(tmp_path: Path, **sync: Any) -> str:
+    """Write a config file that overrides ``cache.sync`` knobs; return its path."""
+    path = tmp_path / "sync-config.yaml"
+    path.write_text(yaml.safe_dump({"cache": {"sync": sync}}), encoding="utf-8")
+    return str(path)
+
+
+def _nvd_args(db_file: Path, config: str, *extra: str) -> list[str]:
+    """CLI arguments for an NVD run that pages at the configured window."""
+    return ["sync-cache", "--source", "nvd", "--config", config, *extra, "--db-path", str(db_file)]
 
 
 def _nvd_page(vulns: list[dict[str, Any]], total: int) -> dict[str, Any]:
@@ -94,7 +113,9 @@ class TestSyncCacheCLI:
         db_file = tmp_path / "test.db"
         result = runner.invoke(app, ["sync-cache", "--source", "invalid", "--db-path", str(db_file)])
         assert result.exit_code == 2
-        assert "unknown source" in result.output
+        assert "cli.sync_cache.source" in result.output
+        assert "must be one of" in result.output
+        assert not db_file.exists()
 
     def test_successful_nvd_sync(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         db_file = tmp_path / "test.db"
@@ -132,9 +153,6 @@ class TestSyncCacheCLI:
         assert rows[0].ghsa_id is None
 
     def test_sync_failure_exits_2(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
         db_file = tmp_path / "test.db"
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -171,6 +189,26 @@ class TestSyncCacheCLI:
         assert result.exit_code == 0
         assert custom_db.exists()
 
+    def test_invalid_sync_knob_in_config_exits_2(self, tmp_path: Path) -> None:
+        # A bad feed knob must fail before any HTTP request, naming the field.
+        config = _sync_config(tmp_path, nvd_page_size=0)
+        result = runner.invoke(app, _nvd_args(tmp_path / "test.db", config))
+        assert result.exit_code == 2
+        assert "cache.sync.nvd_page_size" in result.output
+
+    def test_config_file_sets_the_feed_endpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        requested: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested.append(str(request.url))
+            return httpx.Response(200, json=_nvd_page([], total=0))
+
+        _mock_http(monkeypatch, handler)
+        config = _sync_config(tmp_path, nvd_base_url="https://nvd.example.test/cves", nvd_page_size=7)
+        result = runner.invoke(app, _nvd_args(tmp_path / "test.db", config))
+        assert result.exit_code == 0
+        assert requested == ["https://nvd.example.test/cves?resultsPerPage=7&startIndex=0"]
+
 
 class TestSyncCacheResume:
     """Resuming a previously interrupted sync-cache run."""
@@ -186,42 +224,38 @@ class TestSyncCacheResume:
         return handler
 
     def test_nvd_resume_skips_checkpointed_pages(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from wess.db.sync import NVD_PAGE_SIZE
-
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
         db_file = tmp_path / "test.db"
-        page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * NVD_PAGE_SIZE)
-        page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * NVD_PAGE_SIZE)
-        pages = {0: page1, NVD_PAGE_SIZE: page2}
+        page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * TEST_PAGE_SIZE)
+        page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * TEST_PAGE_SIZE)
+        pages = {0: page1, TEST_PAGE_SIZE: page2}
 
         # Run 1: interrupt after the first page (page 2 returns 500).
+        cfg = _sync_config(tmp_path, nvd_page_size=TEST_PAGE_SIZE)
         seen: list[int] = []
 
         def interrupting_handler(request: httpx.Request) -> httpx.Response:
             start = int(request.url.params["startIndex"])
             seen.append(start)
-            if start >= NVD_PAGE_SIZE:
+            if start >= TEST_PAGE_SIZE:
                 return httpx.Response(500, text="interrupted")
             return httpx.Response(200, json=page1)
 
         _mock_http(monkeypatch, interrupting_handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        result = runner.invoke(app, _nvd_args(db_file, cfg))
         assert result.exit_code == 2  # interrupted run reports an error
         # Page 1 succeeds; page 2 is retried 5 times (1 initial + 5 retries) then fails.
-        assert seen == [0] + [NVD_PAGE_SIZE] * 6
+        assert seen == [0] + [TEST_PAGE_SIZE] * 6
 
         with CveDatabase(db_file) as db:
             assert db.get_sync_state("nvd") == ("", "")  # interrupted: no completion marker
-            assert db.get_resume_point("nvd") == (NVD_PAGE_SIZE, None)
+            assert db.get_resume_point("nvd") == (TEST_PAGE_SIZE, None)
 
         # Run 2 (default = auto-resume): must continue from the checkpoint.
         seen.clear()
         _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        result = runner.invoke(app, _nvd_args(db_file, cfg))
         assert result.exit_code == 0
-        assert seen == [NVD_PAGE_SIZE]
+        assert seen == [TEST_PAGE_SIZE]
         assert "resuming nvd from startIndex" in result.output
 
         with CveDatabase(db_file) as db:
@@ -229,22 +263,21 @@ class TestSyncCacheResume:
             assert db.get_resume_point("nvd") is None  # cleared on completion
 
     def test_nvd_fresh_ignores_checkpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        from wess.db.sync import NVD_PAGE_SIZE
-
         db_file = tmp_path / "test.db"
-        page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * NVD_PAGE_SIZE)
-        page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * NVD_PAGE_SIZE)
-        pages = {0: page1, NVD_PAGE_SIZE: page2}
+        page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * TEST_PAGE_SIZE)
+        page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * TEST_PAGE_SIZE)
+        pages = {0: page1, TEST_PAGE_SIZE: page2}
 
         seen: list[int] = []
+        cfg = _sync_config(tmp_path, nvd_page_size=TEST_PAGE_SIZE)
         _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
-        runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        runner.invoke(app, _nvd_args(db_file, cfg))
 
         # --fresh restarts from page 1 even though a checkpoint exists.
         seen.clear()
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--fresh", "--db-path", str(db_file)])
+        result = runner.invoke(app, _nvd_args(db_file, cfg, "--fresh"))
         assert result.exit_code == 0
-        assert seen == [0, NVD_PAGE_SIZE]
+        assert seen == [0, TEST_PAGE_SIZE]
         assert "--fresh" in result.output
 
     def test_nvd_completed_run_clears_checkpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,9 +293,6 @@ class TestSyncCacheResume:
             assert db.get_resume_point("nvd") is None
 
     def test_github_resume_from_stored_cursor(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
         db_file = tmp_path / "test.db"
         url1 = "https://api.github.com/advisories?per_page=100"
         url2 = "https://api.github.com/advisories?per_page=100&page=2"
@@ -319,9 +349,6 @@ class TestSyncCacheResume:
     ) -> None:
         """``--source all`` (the default) must also resume GitHub from the
         stored cursor — not only the single-source ``github-advisory`` run."""
-        monkeypatch.setattr("wess.db.sync._BACKOFF_BASE", 0)
-        monkeypatch.setattr("wess.db.sync._RETRY_BASE_DELAY", 0)
-
         db_file = tmp_path / "test.db"
         url1 = "https://api.github.com/advisories?per_page=100"
         url2 = "https://api.github.com/advisories?per_page=100&page=2"

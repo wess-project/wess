@@ -143,10 +143,10 @@ test('entropy computes Shannon entropy correctly', () => {
     assert.strictEqual(m.entropy('a'.repeat(16)), 0);
 });
 
-test('buildMatcher tolerates undefined config', () => {
-    const m = buildMatcher(undefined);
-    assert.strictEqual(typeof m.matchRecord, 'function');
-    assert.strictEqual(typeof m.entropy, 'function');
+test('buildMatcher requires every config field', () => {
+    assert.throws(() => buildMatcher(undefined), TypeError);
+    const missing = Object.fromEntries(Object.entries(defaultPatterns).filter(([key]) => key !== 'entropyThreshold'));
+    assert.throws(() => buildMatcher(missing), /entropyThreshold/);
 });
 
 console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);

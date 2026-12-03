@@ -1,0 +1,382 @@
+"""Typed configuration models: field and constraint declarations.
+
+This module is the neutral home for every configuration model, so no layer
+has to import configuration from another layer's package (``wess.core`` and
+``wess.db`` never import from ``wess.cli``, and vice versa).
+
+The models declare fields, types and constraint ranges only — never values:
+all shipped default values live in ``wess/config/default.yaml`` (single
+source of truth, read through :mod:`wess.config.defaults`).  Every field is
+required and ``extra="forbid"`` is set everywhere, so the YAML file must
+supply exactly the declared fields and the models' validators reject any
+value out of range, from whatever source (file, CLI flag, direct
+construction).
+
+Whole-config validation and the merge/loading layer live in
+:mod:`wess.config.loading`, on top of :func:`wess.config.defaults.validate_data`;
+every section model declares its shipped section through :class:`SectionModel`,
+and the one loading path for callers — CLI and library alike — is
+:func:`wess.config.loading.load_config`: components receive their section from
+the loaded :class:`ScanConfig` (attribute access or
+:meth:`ScanConfig.section`), never a second read of the shipped file.
+"""
+
+from __future__ import annotations
+
+import re as _re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, ClassVar, Self
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from wess.config.defaults import ConfigError, default_section_model
+
+#: Accepted ``--output-format`` values, in report-renderer order.  Declared
+#: here (not in :mod:`wess.core.report`, which renders them) so the CLI's
+#: ``cli.scan`` model can enforce them like every other knob.
+OUTPUT_FORMATS = ("console", "csv", "json", "html")
+
+#: Accepted ``sync-cache --source`` values: which CVE feeds to pull.
+CVE_SOURCES = ("nvd", "github-advisory", "all")
+
+# ---------------------------------------------------------------------------
+# JS pattern validation
+# ---------------------------------------------------------------------------
+
+_PYTHON_NAMED_GROUP = _re.compile(r"\(\?P<")
+_PYTHON_ONLY_FLAGS = ("(?m)", "(?s)", "(?x)")
+# JS named-group syntax (?<name>), which Python's re cannot compile.
+_JS_NAMED_GROUP = _re.compile(r"\(\?<[A-Za-z][A-Za-z0-9_]*>")
+
+
+def validate_js_pattern(pattern: str, field: str) -> None:
+    """Check that a pattern is constructible as a JS RegExp.
+
+    Raises ``ValueError`` with a clear message identifying the offending
+    construct and the config field it came from.
+    """
+    p = pattern
+    if p.startswith("(?i)"):
+        p = p[4:]
+    if _PYTHON_NAMED_GROUP.search(p):
+        raise ValueError(
+            f"Pattern in '{field}' uses Python-only named groups (?P<name>). "
+            f"Use JS-compatible syntax instead: (?<name>...)."
+        )
+    for flag in _PYTHON_ONLY_FLAGS:
+        if flag in p:
+            raise ValueError(
+                f"Pattern in '{field}' uses flag '{flag}' which has different semantics in JS. Use the JS flag instead."
+            )
+    if _JS_NAMED_GROUP.search(p):
+        # Valid in the browser's JS engine; Python's re can't compile it,
+        # so skip the structural check.
+        return
+    # Lightweight structural check: balanced groups and valid escapes.
+    try:
+        _re.compile(p)
+    except _re.error as e:
+        raise ValueError(f"Pattern in '{field}' is not a valid regex: {e}") from e
+
+
+# ---------------------------------------------------------------------------
+# Scan config models
+# ---------------------------------------------------------------------------
+
+
+class SectionModel(BaseModel):
+    """Base for models whose shipped values are one named section of the default config.
+
+    Each subclass declares ``SECTION``, the dotted path in
+    ``wess/config/default.yaml`` whose values fill its fields.  There is one
+    loading path: :func:`wess.config.loading.load_config` builds the whole
+    tree, and components take their section from the loaded
+    :class:`ScanConfig` (attribute access or :meth:`ScanConfig.section`).
+    :meth:`_from_default_config` is the single exception, for tests that need
+    one section in isolation.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Dotted path of this model's section in the shipped default config.
+    SECTION: ClassVar[str]
+
+    @classmethod
+    def _from_default_config(cls, overrides: Mapping[str, Any] | None = None) -> Self:
+        """Build from this model's :attr:`SECTION` of the shipped file alone (tests only).
+
+        Production code always goes through
+        :func:`wess.config.loading.load_config`, so a ``--config`` layer can
+        never be silently skipped.  *overrides* (a partial mapping of knobs,
+        deep-merged) keeps the values of the fields it does not name.
+        """
+        return default_section_model(cls.SECTION, cls, overrides=overrides)
+
+
+class SecretPatterns(SectionModel):
+    """Secret detection patterns.
+
+    NOTE: All patterns are evaluated in-browser via JS RegExp.
+    They must be JS-compatible: use the `i` flag (not `(?i)`), avoid
+    Python-only syntax like `(?P<name>)`.
+    """
+
+    SECTION: ClassVar[str] = "secrets"
+
+    key_patterns: list[str]
+    value_patterns: list[str]
+    entropy_threshold: float = Field(gt=0.0, le=8.0)
+    entropy_min_length: int = Field(gt=0)
+    exclusions: list[str]
+
+    @field_validator("key_patterns", "value_patterns", "exclusions")
+    @classmethod
+    def _validate_patterns(cls, patterns: list[str], info: Any) -> list[str]:
+        for pattern in patterns:
+            validate_js_pattern(pattern, info.field_name)
+        return patterns
+
+
+class NetworkConfig(SectionModel):
+    SECTION: ClassVar[str] = "network"
+
+    fingerprint_headers: list[str]
+    suspicious_paths: list[str]
+    capture_body_preview_bytes: int = Field(gt=0)
+
+
+class WalkerConfig(SectionModel):
+    SECTION: ClassVar[str] = "walker"
+
+    max_depth: int = Field(gt=0, le=32)
+    max_properties_per_level: int = Field(gt=0)
+    skip_prototypes: bool
+    follow_iframes: bool
+    follow_shadow_dom: bool
+
+
+class CliScanSettings(SectionModel):
+    """Knobs the ``wess scan`` command applies to a run.
+
+    Their values come from ``cli.scan`` in ``default.yaml``, so ``wess
+    show-config`` prints them; a command-line option left ungiven takes the
+    value from here (the option is deferred in :mod:`wess.cli.app`, and
+    whatever the user did give is layered over the file as an override).
+    """
+
+    SECTION: ClassVar[str] = "cli.scan"
+
+    output_format: str
+
+    @field_validator("output_format")
+    @classmethod
+    def _validate_output_format(cls, value: str) -> str:
+        if value not in OUTPUT_FORMATS:
+            raise ValueError(f"must be one of {', '.join(OUTPUT_FORMATS)}, got: {value!r}")
+        return value
+
+
+class CliSyncCacheSettings(SectionModel):
+    """Knobs the ``wess sync-cache`` command applies to a sync.
+
+    Same rule as :class:`CliScanSettings`: values come from ``cli.sync_cache``
+    in ``default.yaml``, an ungiven option takes them from there, and a given
+    one is layered over it.  ``source`` selects *CVE feeds*, which is a
+    different question from anything the scan command does.
+    """
+
+    SECTION: ClassVar[str] = "cli.sync_cache"
+
+    source: str
+    fresh: bool
+
+    @field_validator("source")
+    @classmethod
+    def _validate_source(cls, value: str) -> str:
+        if value not in CVE_SOURCES:
+            raise ValueError(f"must be one of {', '.join(CVE_SOURCES)}, got: {value!r}")
+        return value
+
+
+class CliSettings(SectionModel):
+    """Per-command defaults, one subsection per command.
+
+    These are configuration, not ephemeral flags: they are part of
+    :class:`ScanConfig`, so ``wess show-config`` reveals them and a
+    ``--config`` file can set them.  Options that stay per-run only
+    (``--verbose``, ``--fail-on``, ``--force``, ``--json``) have no field
+    here because they are meaningless outside a single invocation.
+    """
+
+    SECTION: ClassVar[str] = "cli"
+
+    scan: CliScanSettings
+    sync_cache: CliSyncCacheSettings
+
+
+class ScanConfig(BaseModel):
+    """Top-level scan configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Empty means "not set": the shipped default.yaml ships ``target_url: ""``
+    #: and ``show-config`` prints the config without a URL.  The ``scan``
+    #: command requires a non-empty URL at its own boundary.
+    target_url: str = ""
+    timeout_seconds: int = Field(gt=0)
+
+    @field_validator("target_url")
+    @classmethod
+    def _validate_target_url(cls, url: str) -> str:
+        # Empty passes (see the field comment); any non-empty value must be a
+        # usable absolute http(s) URL.
+        if not url:
+            return url
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"must be an absolute http(s) URL, got: {url!r}")
+        return url
+
+    request_delay_ms: int = Field(ge=0)
+    headless: bool
+    active: bool
+    output_dir: Path
+    user_agent: str = Field(min_length=1)
+    secrets: SecretPatterns
+    network: NetworkConfig
+    walker: WalkerConfig
+    cache: CacheConfig
+
+    #: Command defaults (output format, sources, cache freshness), so
+    #: ``show-config`` reveals them too.
+    cli: CliSettings
+
+    #: Finding-type risk texts, a regular section so a ``--config`` file can
+    #: reword findings and ``show-config`` prints it.
+    risk_mapping: RiskMapping
+
+    def section[T: BaseModel](self, dotted: str, model_cls: type[T]) -> T:
+        """Typed view of the already-loaded section *dotted* (e.g. ``"cache.sync"``).
+
+        Walks the validated model tree and returns the child model itself --
+        the very instance :func:`wess.config.loading.load_config` built and
+        validated once -- so a library caller hands its components exactly the
+        merged values the CLI used (shipped defaults, ``--config`` file and
+        overrides included) with no second validation pass and no reach-back
+        to the shipped file.  Unknown dotted paths and mismatched model
+        classes are a :class:`wess.config.defaults.ConfigError`.
+        """
+        node: BaseModel = self
+        for part in dotted.split(".") if dotted else []:
+            child = getattr(node, part, None)
+            if not isinstance(child, BaseModel):
+                raise ConfigError(f"Config has no modelled section '{dotted}' (no model field '{part}')")
+            node = child
+        if not isinstance(node, model_cls):
+            raise ConfigError(f"Config section '{dotted}' is a {type(node).__name__}, not a {model_cls.__name__}")
+        return node
+
+
+# ---------------------------------------------------------------------------
+# CVE cache / feed models
+# ---------------------------------------------------------------------------
+
+
+class SyncFeedSettings(SectionModel):
+    """Feed endpoints and rate-limit/retry tuning for :class:`wess.db.sync.CveSync`.
+
+    Field names, types and ranges are declared here; the shipped *values*
+    live only in ``wess/config/default.yaml`` under ``cache.sync``.  Every
+    field is required, so the file must supply all of them, and they are read
+    through :func:`wess.config.loading.load_config` (``wess sync-cache``
+    layers a ``--config`` file and CLI overrides onto the same section, and
+    library callers take the merged view from the loaded tree).
+
+    ``backoff_*`` covers HTTP 429/5xx; ``retry_*`` covers connection errors
+    and timeouts.  Ranges are enforced here so a bad value from any source
+    (YAML, CLI override, direct construction) is rejected before a request is
+    sent — a page size of 0 would spin forever.
+    """
+
+    SECTION: ClassVar[str] = "cache.sync"
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    nvd_base_url: str = Field(min_length=1)
+    github_base_url: str = Field(min_length=1)
+
+    nvd_page_size: int = Field(gt=0)
+    github_page_size: int = Field(gt=0)
+
+    # Sleep between pages (seconds).  NVD: 5 req/5 s unauthenticated, 50/5 s with key.
+    nvd_sleep_no_key_seconds: float = Field(ge=0)
+    nvd_sleep_with_key_seconds: float = Field(ge=0)
+    github_sleep_seconds: float = Field(ge=0)
+
+    backoff_base_seconds: float = Field(ge=0)
+    backoff_max_retries: int = Field(ge=0)
+
+    # Retry policy for transient failures (connection errors, timeouts).
+    retry_max: int = Field(ge=0)
+    retry_base_delay_seconds: float = Field(ge=0)
+
+
+class CacheConfig(SectionModel):
+    """CVE cache settings (v0.2).
+
+    Values for the fields declared here come only from the ``cache`` section
+    of ``wess/config/default.yaml`` (every field is required).  ``wess
+    sync-cache`` reaches them through :class:`ScanConfig`;
+    :class:`wess.db.sync.CveSync` requires its settings to be handed to it
+    explicitly, so library code takes the merged values from the loaded tree
+    (attribute access or :meth:`ScanConfig.section`).
+    """
+
+    SECTION: ClassVar[str] = "cache"
+
+    db_path: Path
+    nvd_api_key: str
+    sync_timeout_seconds: int = Field(gt=0)
+
+    #: Nested section, same rule: :class:`SyncFeedSettings` declares the fields
+    #: and their ranges, the values come only from ``cache.sync``.
+    sync: SyncFeedSettings
+
+    @field_validator("db_path")
+    @classmethod
+    def _expand_db_path(cls, value: Path) -> Path:
+        """Resolve ``~`` so scan and sync always open the same file."""
+        return value.expanduser()
+
+
+# ---------------------------------------------------------------------------
+# Risk descriptions
+# ---------------------------------------------------------------------------
+
+
+class RiskMapping(SectionModel):
+    """Finding type -> human risk description, one field per known type.
+
+    Values come only from the ``risk_mapping`` section of
+    ``wess/config/default.yaml``; ``default`` is the wording for a finding
+    type the section does not name, so a new scanner never reports an empty
+    risk.  The section is validated with the whole tree by
+    :func:`wess.config.loading.load_config`, so renaming or dropping a key is
+    a :class:`wess.config.defaults.ConfigError` at config load rather than a
+    missing description in a report.
+    """
+
+    SECTION: ClassVar[str] = "risk_mapping"
+
+    secret_key: str = Field(min_length=1)
+    secret_value: str = Field(min_length=1)
+    vuln_header: str = Field(min_length=1)
+    vuln_path: str = Field(min_length=1)
+    cve_match: str = Field(min_length=1)
+    default: str = Field(min_length=1)
+
+    def describe(self, finding_type: str) -> str:
+        """Return the description for *finding_type*, or ``default`` if unknown."""
+        return getattr(self, finding_type, self.default)

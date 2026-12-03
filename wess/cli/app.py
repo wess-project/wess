@@ -1,12 +1,19 @@
 """Typer CLI application.
 
 Commands:
-    wess scan <url> [--config PATH] [--output DIR] [--headless] [--active]
-                [--timeout SECS] [--request-delay MS] [--max-depth N]
-                [--output-format console|csv|json|html]
+    wess scan <url> [--config PATH] [--output DIR] [--headless/--no-headless]
+                [--active/--no-active] [--timeout SECS] [--request-delay MS]
+                [--max-depth N] [--output-format console|csv|json|html]
                 [--confirm-authorization TEXT_OR_FILE] [-v] [-vv]
     wess show-config [--config PATH]
-    wess sync-cache [--source nvd|github-advisory|all]
+    wess sync-cache [--source nvd|github-advisory|all] [--db-path PATH]
+                [--config PATH] [--fresh/--no-fresh]
+
+Every option below declares the single configuration key it overrides in its
+``Annotated`` metadata (:class:`ConfigKey`), and ``wess show-config`` prints
+them all; an option the user does not give leaves the key to ``--config`` or
+to ``wess/config/default.yaml``.  Only ``--verbose`` and
+``--confirm-authorization`` stay per-run.
 
 Exit codes: 0 = ok, 2 = error (bad config, unreachable target, internal).
 """
@@ -14,15 +21,20 @@ Exit codes: 0 = ok, 2 = error (bad config, unreachable target, internal).
 from __future__ import annotations
 
 import asyncio
+import inspect
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
+import yaml
 from rich.console import Console
 
-from wess.cli.config import ConfigError, ScanConfig, config_to_yaml, load_config, merge_config_data, validate_config
+from wess.config.defaults import ConfigError, set_dotted
+from wess.config.loading import load_config
+from wess.config.models import OUTPUT_FORMATS, ScanConfig
 from wess.core.orchestrator import run_scan
-from wess.core.report import OUTPUT_FORMATS
 from wess.utils.logging import setup_logging
 
 app = typer.Typer(
@@ -45,37 +57,67 @@ VerboseOption = Annotated[
 ]
 
 
-def _load_or_exit(config_path: Path | None, overrides: dict[str, object]) -> ScanConfig:
-    """Load config or print a clear error and exit 2."""
-    console = Console()
+@dataclass(frozen=True)
+class ConfigKey:
+    """Annotated metadata binding one command option to the ``default.yaml`` key it overrides."""
+
+    dotted: str
+
+
+def _config_overrides(command: Callable[..., object], values: Mapping[str, object]) -> dict[str, object]:
+    """Build the CLI override map from the command's own option annotations.
+
+    Every knob names its config key exactly once, in its ``Annotated``
+    metadata (a :class:`ConfigKey` next to the ``typer.Option``/``typer.Argument``),
+    so both commands share one derivation and no separate flag table can
+    drift: an option the user did not give is ``None`` and is dropped,
+    letting a ``--config`` file or the shipped default win (see
+    :func:`wess.config.loading.load_config`).  Parameters without a
+    :class:`ConfigKey` (``--config``, ``--verbose``,
+    ``--confirm-authorization``) are not configuration and are skipped.
+    """
+    overrides: dict[str, object] = {}
+    for name, param in inspect.signature(command, eval_str=True).parameters.items():
+        for item in getattr(param.annotation, "__metadata__", ()):
+            if isinstance(item, ConfigKey):
+                value = values[name]
+                if value is not None:
+                    set_dotted(overrides, item.dotted, value)
+                break
+    return overrides
+
+
+def _load_or_exit(
+    config_path: Path | None,
+    overrides: dict[str, object],
+    console: Console | None = None,
+    *,
+    report_violations: bool = False,
+) -> ScanConfig:
+    """Load and validate the config or print a clear error and exit 2.
+
+    Merge and validation happen in a single pass (see
+    :func:`wess.config.loading.load_config`).  With *report_violations* (the
+    ``scan`` command) every invalid value is enumerated; other commands get
+    the compact one-line error.
+    """
+    out = console or Console()
     try:
         return load_config(config_path, overrides)
     except ConfigError as e:
-        console.print(f"[bold red]config error:[/bold red] {e}")
+        if report_violations and e.violations:
+            out.print(f"[bold red]config validation failed with {len(e.violations)} violation(s):[/bold red]")
+            for v in e.violations:
+                out.print(f"  [red]✗[/red] {v}")
+            out.print("[dim]Fix the values above and re-run. No scan was started.[/dim]")
+        else:
+            out.print(f"[bold red]config error:[/bold red] {e}")
         raise typer.Exit(code=2) from None
 
 
-def _validate_or_exit(config_path: Path | None, overrides: dict[str, object], console: Console) -> bool:
-    """Validate all configuration values before a scan runs.
-
-    Merges the same sources the scan would use (shipped defaults, optional
-    --config file, CLI flags) and checks every value against its
-    constraints. Prints every violation found and returns False (caller
-    must exit 2) when any exist.
-    """
-    try:
-        data = merge_config_data(config_path, overrides)
-    except ConfigError as e:
-        console.print(f"[bold red]config error:[/bold red] {e}")
-        return False
-    violations = validate_config(data)
-    if violations:
-        console.print(f"[bold red]config validation failed with {len(violations)} violation(s):[/bold red]")
-        for v in violations:
-            console.print(f"  [red]✗[/red] {v}")
-        console.print("[dim]Fix the values above and re-run. No scan was started.[/dim]")
-        return False
-    return True
+def config_to_yaml(config: ScanConfig) -> str:
+    """Serialize a ScanConfig back to YAML (for ``wess show-config``)."""
+    return yaml.safe_dump(config.model_dump(mode="json"), sort_keys=False, default_flow_style=False)
 
 
 def _read_authorization(text_or_file: str, console: Console) -> None:
@@ -96,27 +138,56 @@ def _read_authorization(text_or_file: str, console: Console) -> None:
 
 @app.command()
 def scan(
-    url: Annotated[str, typer.Argument(help="Target URL to scan.")],
-    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config file.")] = None,
-    output: Annotated[Path | None, typer.Option("--output", help="Report output directory.")] = None,
-    headless: Annotated[bool | None, typer.Option("--headless/--no-headless", help="Run browser headless.")] = None,
-    active: Annotated[bool, typer.Option("--active", help="Enable interaction mode (v0.3).")] = False,
-    timeout: Annotated[int | None, typer.Option("--timeout", help="Page load timeout in seconds.")] = None,
-    request_delay: Annotated[int | None, typer.Option("--request-delay", help="Delay between requests (ms).")] = None,
-    max_depth: Annotated[int | None, typer.Option("--max-depth", help="Max JS object graph depth.")] = None,
-    output_format: Annotated[
+    url: Annotated[
         str,
+        typer.Argument(help="Target URL to scan."),
+        ConfigKey("target_url"),
+    ],
+    config: Annotated[Path | None, typer.Option("--config", help="Path to YAML config file.")] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", help="Report output directory."),
+        ConfigKey("output_dir"),
+    ] = None,
+    headless: Annotated[
+        bool | None,
+        typer.Option("--headless/--no-headless", help="Run browser headless."),
+        ConfigKey("headless"),
+    ] = None,
+    active: Annotated[
+        bool | None,
+        typer.Option("--active/--no-active", help="Enable interaction mode (v0.3)."),
+        ConfigKey("active"),
+    ] = None,
+    timeout: Annotated[
+        int | None,
+        typer.Option("--timeout", help="Page load timeout in seconds."),
+        ConfigKey("timeout_seconds"),
+    ] = None,
+    request_delay: Annotated[
+        int | None,
+        typer.Option("--request-delay", help="Delay between requests (ms)."),
+        ConfigKey("request_delay_ms"),
+    ] = None,
+    max_depth: Annotated[
+        int | None,
+        typer.Option("--max-depth", help="Max JS object graph depth."),
+        ConfigKey("walker.max_depth"),
+    ] = None,
+    output_format: Annotated[
+        str | None,
         typer.Option(
             "--output-format",
-            help=f"Output format: {', '.join(OUTPUT_FORMATS)} (default: console).",
+            help=f"Output format: {', '.join(OUTPUT_FORMATS)}. Defaults to cli.scan.output_format.",
             show_default=False,
         ),
-    ] = "console",
+        ConfigKey("cli.scan.output_format"),
+    ] = None,
     confirm_authorization: Annotated[
         str | None,
         typer.Option(
             "--confirm-authorization",
-            help="Inline authorization text or path to a signed authorization file.",
+            help="Inline authorization text or path to a signed authorization document.",
             show_default=False,
         ),
     ] = None,
@@ -132,34 +203,23 @@ def scan(
         raise typer.Exit(code=2)
     _read_authorization(confirm_authorization, console)
 
-    # Only include explicitly-set flags so config-file values win over
-    # defaults; `active` is a bool flag (default False) so it's always set.
-    overrides: dict[str, object] = {"target_url": url, "active": active}
-    if output is not None:
-        overrides["output_dir"] = output
-    if headless is not None:
-        overrides["headless"] = headless
-    if timeout is not None:
-        overrides["timeout_seconds"] = timeout
-    if request_delay is not None:
-        overrides["request_delay_ms"] = request_delay
-    if max_depth is not None:
-        overrides["walker"] = {"max_depth": max_depth}
-
-    if output_format not in OUTPUT_FORMATS:
-        console.print(
-            f"[bold red]error:[/bold red] unknown output format: {output_format}. "
-            f"Use one of: {', '.join(OUTPUT_FORMATS)}."
-        )
+    # The shipped default target_url is empty by design; a scan always needs
+    # a real target, enforced here (not by config synthesis).
+    if not url.strip():
+        console.print("[bold red]error:[/bold red] target_url must not be empty.")
         raise typer.Exit(code=2)
 
-    # Validate every configuration value before any scan work starts.
-    if not _validate_or_exit(config, overrides, console):
-        raise typer.Exit(code=2)
+    # The override map comes from the ConfigKey annotations above: an option
+    # the user did not give stays None and is dropped, so a --config file or
+    # default.yaml value wins; the model (wess.config.models.CliScanSettings
+    # and friends) validates the merged result, including the output format.
+    overrides = _config_overrides(scan, locals())
 
-    cfg = _load_or_exit(config, overrides)
+    # Validate every configuration value (one merge + validate pass) before
+    # any scan work starts.
+    cfg = _load_or_exit(config, overrides, console, report_violations=True)
 
-    code = asyncio.run(run_scan(cfg, console, output_format=output_format))
+    code = asyncio.run(run_scan(cfg, console))
     raise typer.Exit(code=code)
 
 
@@ -169,35 +229,44 @@ def show_config(
 ) -> None:
     """Print the merged configuration as YAML."""
     console = setup_logging(0)
-    # Placeholder only: show-config has no URL argument, so the required
-    # target_url is synthesized unless the config file provides one.
+    # No target_url override: show-config prints the config with the shipped
+    # (empty) target_url; only the scan command requires one.
     overrides: dict[str, object] = {}
-    cfg = _load_or_exit(config, overrides)
-    console.print(config_to_yaml(cfg))
+    cfg = _load_or_exit(config, overrides, console)
+    # soft_wrap: the YAML must reach stdout byte-exact (long risk texts and
+    # pattern lists must not be word-wrapped into unparseable lines).
+    console.print(config_to_yaml(cfg), soft_wrap=True)
 
 
 @app.command("sync-cache")
 def sync_cache(
     source: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--source",
-            help="CVE data source: nvd, github-advisory, or all.",
-            show_default=True,
+            help="CVE data source: nvd, github-advisory, or all. Defaults to cli.sync_cache.source.",
+            show_default=False,
         ),
-    ] = "all",
+        ConfigKey("cli.sync_cache.source"),
+    ] = None,
     db_path: Annotated[
         Path | None,
         typer.Option("--db-path", help="Custom path to the CVE cache database."),
+        ConfigKey("cache.db_path"),
+    ] = None,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", help="Path to YAML config file (tunes cache.sync feed settings)."),
     ] = None,
     fresh: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--fresh",
+            "--fresh/--no-fresh",
             help="Ignore any stored checkpoint and start from page 1 (full re-sync).",
-            show_default=True,
+            show_default=False,
         ),
-    ] = False,
+        ConfigKey("cli.sync_cache.fresh"),
+    ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
     """Sync the local CVE cache from NVD and/or GitHub Advisory.
@@ -205,22 +274,22 @@ def sync_cache(
     By default, a previously interrupted run is resumed from its stored
     checkpoint (last successfully downloaded page).  Use --fresh to force
     a full re-sync from page 1.
+
+    Which feeds to run and whether to resume come from the ``cli.sync_cache``
+    section; endpoints, page sizes, inter-page delays and retry budgets come
+    from ``cache.sync`` (see ``wess show-config`` or --config).
     """
     from rich.table import Table
 
     from wess.db.models import CveDatabase, CveRow
-    from wess.db.sync import NVD_PAGE_SIZE, CveSync, SyncSource
+    from wess.db.sync import CveSync, SyncSource
 
     console = setup_logging(verbose)
-    if source not in ("nvd", "github-advisory", "all"):
-        console.print(f"[bold red]error:[/bold red] unknown source: {source}")
-        raise typer.Exit(code=2)
-    source_typed: SyncSource = source  # type: ignore[assignment]
-
-    overrides: dict[str, object] = {}
-    if db_path is not None:
-        overrides = {"cache": {"db_path": db_path}}
-    cfg = _load_or_exit(None, overrides)
+    overrides = _config_overrides(sync_cache, locals())
+    cfg = _load_or_exit(config, overrides, console)
+    # CliSyncCacheSettings already restricts the value to CVE_SOURCES, which is
+    # exactly the SyncSource literal in wess.db.sync.
+    sync_source = cast("SyncSource", cfg.cli.sync_cache.source)
 
     db_path_resolved = cfg.cache.db_path
     try:
@@ -229,7 +298,12 @@ def sync_cache(
         console.print(f"[bold red]error:[/bold red] cannot open cache DB at {db_path_resolved}: {e}")
         raise typer.Exit(code=2) from None
 
-    sync = CveSync(db, api_key=cfg.cache.nvd_api_key, timeout=float(cfg.cache.sync_timeout_seconds))
+    sync = CveSync(
+        db,
+        api_key=cfg.cache.nvd_api_key,
+        timeout=float(cfg.cache.sync_timeout_seconds),
+        feed=cfg.cache.sync,
+    )
 
     def progress(src: str, page: int, total: int | None, done: bool) -> None:
         count = f" (…{total} results)" if total else ""
@@ -238,24 +312,24 @@ def sync_cache(
         else:
             console.print(f"[dim]  {src}: downloading page {page}{count} …[/dim]")
 
-    resume = not fresh
-    console.print(f"[bold]Syncing CVE cache[/bold] (source={source}, db={db_path_resolved})")
+    resume = not cfg.cli.sync_cache.fresh
+    console.print(f"[bold]Syncing CVE cache[/bold] (source={sync_source}, db={db_path_resolved})")
     if resume:
         for src in ("nvd", "github-advisory"):
-            if source in (src, "all"):
+            if sync_source in (src, "all"):
                 point = db.get_resume_point(src)
                 if point is not None:
                     if src == "nvd" and point[0] is not None:
                         console.print(
                             f"[yellow]resuming {src} from startIndex={point[0]} "
-                            f"(page {point[0] // NVD_PAGE_SIZE + 1})[/yellow]"
+                            f"(page {point[0] // cfg.cache.sync.nvd_page_size + 1})[/yellow]"
                         )
                     elif point[1]:
                         console.print(f"[yellow]resuming {src} from stored cursor[/yellow]")
     else:
         console.print("[dim]  --fresh: starting from page 1, ignoring any stored checkpoint[/dim]")
     try:
-        result = asyncio.run(sync.sync(source_typed, progress=progress, resume=resume))
+        result = asyncio.run(sync.sync(sync_source, progress=progress, resume=resume))
     finally:
         db.close()
 
