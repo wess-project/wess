@@ -42,7 +42,7 @@ wess/
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage probe
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB probes
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -66,10 +66,12 @@ wess/
     │       ├── cookies.html    # Script-set cookies: auth_token + long-lived (storage audit)
     │       ├── storage.html    # localStorage/sessionStorage canaries (Web Storage probe)
     │       ├── storage_frame.html  # Cross-origin iframe parent (storage probe)
-    │       └── storage_child.html  # Cross-origin iframe: sessionStorage secret
+    │       ├── storage_child.html  # Cross-origin iframe: sessionStorage secret
+    │       └── indexeddb.html    # appdb canaries (IndexedDB probe)
     ├── node/
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
-    │   └── storage_probe.test.js   # Node tests for the Web Storage probe asset
+    │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
+    │   └── indexeddb_probe.test.js # Node tests for the IndexedDB probe asset
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
@@ -79,7 +81,7 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Web Storage probe + Python matcher mirror tests
+    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB probes + Python matcher mirror tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -116,8 +118,10 @@ without activating the venv.
 Scan a single page (plus its iframes/shadow roots). Walks the in-browser JS
 object graph, matches values against secret patterns (regex, Shannon
 entropy over raw and decoded forms), audits client-side storage — cookies
-(secrets + HttpOnly/Secure/SameSite hygiene) and Web Storage
-(localStorage/sessionStorage secrets, probed per frame) — and prints findings.
+(secrets + HttpOnly/Secure/SameSite hygiene), Web Storage
+(localStorage/sessionStorage secrets, probed per frame), and IndexedDB
+(record keys/values, Blob payloads, and CryptoKey presence) — and prints
+findings.
 
 ```bash
 uv run wess scan https://example.com \
@@ -429,6 +433,7 @@ storage:
   surfaces:
     - cookies
     - web_storage
+    - indexeddb
   cookie_check_flags: false
 cli:
   scan:
@@ -481,7 +486,7 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`) |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`) |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -580,7 +585,15 @@ Constraints enforced per field:
    from frames whose origin differs from the page's). Only matched
    findings cross the IPC boundary, values only as ≤ 80-char previews, and
    each store is capped at 256 keys per frame — over the cap, the run logs
-   truncation rather than silently dropping keys. **Cookies** next: every
+   truncation rather than silently dropping keys. **IndexedDB** next: the
+   same read-only discipline extends to databases — a bounded cursor walk
+   per object store (256 records per store per frame) matching record keys
+   and values, Blob/File payloads sliced under an 8 KiB byte cap, and
+   stored `CryptoKey` objects reported by presence (key material never
+   crosses) → `indexeddb:<db>/<store>/<key>` findings; a database is only
+   opened after `databases()` confirms it exists, and an upgrade
+   transaction that fires anyway is aborted, so the probe never creates
+   one. **Cookies** last: every
    one of them — HttpOnly ones included, via Playwright's
    `context.cookies([url])`, scoped so a script-readability claim can never
    overreach — is matched with the same secret engine the walk uses (a

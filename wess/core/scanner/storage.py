@@ -471,29 +471,51 @@ def audit_cookies(
 #: matcher's normalization caps).
 _MAX_KEYS_PER_STORE = 256
 
+#: IndexedDB walk bounds. ``_MAX_RECORDS_PER_STORE``: the per-store record
+#: cap (a store over the cap is reported truncated, never silently
+#: dropped). ``_MAX_BLOB_BYTES``: Blob/File payloads are sliced before
+#: they are read, so a huge blob is never fully buffered.
+#: ``_MAX_RECORD_DEPTH``: how deep the property walk descends into
+#: plain-object records (record → own properties → one level of nested
+#: properties). Engine constants, not config knobs (same discipline as
+#: ``_MAX_KEYS_PER_STORE``).
+_MAX_RECORDS_PER_STORE = 256
+_MAX_BLOB_BYTES = 8192
+_MAX_RECORD_DEPTH = 2
+
 _MATCHER_JS_PATH = Path(__file__).parent / "secret_matcher.js"
 _STORAGE_PROBE_JS_PATH = Path(__file__).parent / "storage_probe.js"
+_INDEXEDDB_PROBE_JS_PATH = Path(__file__).parent / "indexeddb_probe.js"
 
 
-def build_storage_probe_script() -> str:
-    """Return the Web Storage probe script with the matcher body spliced in.
+def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
+    """Splice the matcher body into one of the in-browser probe assets.
 
     Same splice contract as :func:`wess.core.walker.build_walker_script`: the
     matcher module's ``module.exports`` line is stripped so the body
     (function declarations + ``buildMatcher``) can be inlined into the
     probe's arrow-function scope; both sources go through the cached
-    shipped-asset reader.
+    shipped-asset reader.  The asset is a bare arrow-function expression
+    (the runner splices it as ``(<script>)(<args>)``); prettier keeps
+    module-style files in expression-statement form, so drop the
+    statement-terminating semicolon the formatter adds.
     """
     matcher_js = read_text(_MATCHER_JS_PATH, label="Matcher script", cached=True)
     matcher_body = matcher_js.replace("module.exports = { buildMatcher };", "").strip()
-    probe_js = read_text(_STORAGE_PROBE_JS_PATH, label="Storage probe script", cached=True).strip()
-    # The asset is a bare arrow-function expression (the runner splices it as
-    # ``(<script>)(<args>)``); prettier keeps module-style files in
-    # expression-statement form, so drop the statement-terminating semicolon
-    # the formatter adds.
+    probe_js = read_text(probe_js_path, label=probe_label, cached=True).strip()
     if probe_js.endswith(";"):
         probe_js = probe_js[:-1]
     return probe_js.replace("__MATCHER_BODY__", matcher_body)
+
+
+def build_storage_probe_script() -> str:
+    """Return the Web Storage probe script with the matcher body spliced in."""
+    return _splice_matcher(_STORAGE_PROBE_JS_PATH, "Storage probe script")
+
+
+def build_indexeddb_probe_script() -> str:
+    """Return the IndexedDB probe script with the matcher body spliced in."""
+    return _splice_matcher(_INDEXEDDB_PROBE_JS_PATH, "IndexedDB probe script")
 
 
 def _origin_of(url: str) -> str:
@@ -506,8 +528,8 @@ def _origin_of(url: str) -> str:
     return url
 
 
-async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
-    """Run the Web Storage probe in every frame; return raw finding dicts.
+async def _run_frame_probe(page: Page, script: str, args: str, surface_label: str) -> list[dict[str, Any]]:
+    """Run one in-browser probe script in every distinct-origin frame.
 
     One ``frame.evaluate`` per frame: each probe runs in that frame's own
     execution context, so a cross-origin iframe is matched against *its*
@@ -518,11 +540,9 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict
     origin differs from the page's carry an ``@<origin>`` suffix on the
     location (e.g. ``localStorage:token@https://cdn.example``).
 
-    A frame whose storage access throws (blocked cookies, opaque origin) or
+    A frame whose probe access throws (blocked cookies, opaque origin) or
     that detaches mid-probe is skipped with a debug log, never a failure.
     """
-    script = build_storage_probe_script()
-    args = json.dumps({"maxKeysPerStore": _MAX_KEYS_PER_STORE, "patterns": patterns_payload(secret_cfg)})
     findings: list[dict[str, Any]] = []
     seen_origins: set[str] = set()
     main_origin = _origin_of(page.url)
@@ -535,7 +555,7 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict
             result = await frame.evaluate(f"({script})({args})")
         except Exception as e:
             # Detached frame, navigation in flight, or an opaque origin.
-            log.debug("Web Storage probe skipped frame %s: %s", frame.url, e)
+            log.debug("%s probe skipped frame %s: %s", surface_label, frame.url, e)
             continue
         if not isinstance(result, dict):
             continue
@@ -552,10 +572,11 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict
             if origin != main_origin and isinstance(f.get("location"), str):
                 f["location"] = f"{f['location']}@{origin}"
             findings.append(f)
-        scanned = result.get("scannedKeys") or {}
+        scanned = result.get("stats") or {}
         truncated = result.get("truncated") or {}
         log.info(
-            "Web Storage probe [%s]: %d finding(s) from %d key(s)%s",
+            "%s probe [%s]: %d finding(s) from %d record(s)%s",
+            surface_label,
             origin,
             len(frame_findings),
             sum(v for v in scanned.values() if isinstance(v, int)),
@@ -564,12 +585,52 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict
     return findings
 
 
+async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+    """Run the Web Storage probe in every frame; return raw finding dicts.
+
+    One ``frame.evaluate`` per distinct origin via :func:`_run_frame_probe`:
+    each probe runs in that frame's own execution context, so a cross-origin
+    iframe is matched against *its* origin's storage (the CHIPS-partitioned
+    bucket when the iframe is partitioned), and findings from frames whose
+    origin differs from the page's carry an ``@<origin>`` suffix on the
+    location (e.g. ``localStorage:token@https://cdn.example``).
+    """
+    script = build_storage_probe_script()
+    args = json.dumps({"maxKeysPerStore": _MAX_KEYS_PER_STORE, "patterns": patterns_payload(secret_cfg)})
+    return await _run_frame_probe(page, script, args, "Web Storage")
+
+
+async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+    """Run the IndexedDB probe in every frame; return raw finding dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin, findings from foreign frames
+    carrying the ``@<origin>`` suffix. The probe is read-only: it opens
+    only databases ``indexedDB.databases()`` confirmed, aborts any upgrade
+    transaction rather than create a database, and walks each store with a
+    capped cursor over record keys, record values, Blob/File payloads
+    under a byte cap, and stored ``CryptoKey`` objects.
+    """
+    script = build_indexeddb_probe_script()
+    args = json.dumps(
+        {
+            "maxRecordsPerStore": _MAX_RECORDS_PER_STORE,
+            "maxBlobBytes": _MAX_BLOB_BYTES,
+            "maxDepth": _MAX_RECORD_DEPTH,
+            "patterns": patterns_payload(secret_cfg),
+        }
+    )
+    return await _run_frame_probe(page, script, args, "IndexedDB")
+
+
 __all__ = [
     "SetCookieObservations",
     "StorageScanner",
     "audit_cookies",
+    "build_indexeddb_probe_script",
     "build_storage_probe_script",
     "inspect_set_cookie_headers",
+    "probe_indexeddb",
     "probe_web_storage",
     "script_cookie_names",
 ]

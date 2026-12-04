@@ -30,7 +30,7 @@ precedence rules and the validation constraints table.
 | `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
 | `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
-| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage). |
+| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB). |
 | `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
 | `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
@@ -93,8 +93,8 @@ performance knobs: the walk runs in the page context and its cost scales with
 ## `storage` (`StorageConfig`)
 
 Client-side storage audit: what the site leaves in the scan's own browser
-context. Two surfaces ship: **cookies** and **Web Storage**
-(`localStorage`/`sessionStorage`).
+context. Three surfaces ship: **cookies**, **Web Storage**
+(`localStorage`/`sessionStorage`), and **IndexedDB**.
 
 Cookies are read after the page has settled through Playwright
 (`context.cookies([url])`, scoped to the scanned URL so script-readability
@@ -126,14 +126,25 @@ matched findings cross the IPC boundary (values appear as ≤80-char
 previews); each store is capped at 256 keys per frame, and a store over
 the cap is reported truncated, never silently dropped.
 
-IndexedDB, Cache API, OPFS and quota/persistence land in later phases and
-join `surfaces`; naming a surface the shipped audit cannot run aborts the
+IndexedDB is probed in-browser as well: a read-only probe asset with the
+JS matcher spliced in enumerates every database (`indexedDB.databases()`)
+and object store, then walks each store with a capped cursor — matching
+record keys and record values (own enumerable properties, bounded depth),
+Blob/File payloads under a byte cap, and flagging stored `CryptoKey`
+objects. A database is only opened after `databases()` confirms it
+exists, and an upgrade transaction that fires anyway is aborted, so the
+probe never creates or modifies a database. Findings are labelled
+`indexeddb:<db>/<store>/<key>` (plus `/<property>` for property-level
+matches), with the same `@<origin>` suffix rule for foreign frames.
+
+Cache API, OPFS and quota/persistence land in later phases and join
+`surfaces`; naming a surface the shipped audit cannot run aborts the
 config load.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings. |
-| `surfaces` | list[str] | `["cookies", "web_storage"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies` and `web_storage`); empty list disables the storage audit without touching the master switch. |
+| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, and `indexeddb`); empty list disables the storage audit without touching the master switch. |
 | `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 

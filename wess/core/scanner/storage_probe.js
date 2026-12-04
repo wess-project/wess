@@ -11,11 +11,11 @@
 // walker always share one matching engine.
 //
 // The asset is a single arrow function taking { maxKeysPerStore, patterns }
-// and returning { findings, scannedKeys, truncated }:
+// and returning { findings, stats, truncated }:
 //
 //   - findings: raw finding dicts (the walker's wire shape) with location
 //     set to '<store>:<key>', e.g. 'localStorage:auth_token'.
-//   - scannedKeys: { localStorage: n, sessionStorage: m } — how many keys
+//   - stats: { localStorage: n, sessionStorage: m } — how many keys
 //     were scanned in each store. Counts only; values never cross.
 //   - truncated: { localStorage: bool, sessionStorage: bool } — whether the
 //     store held more keys than maxKeysPerStore; the rest are skipped, not
@@ -31,7 +31,7 @@
     const { matchRecord, entropy } = matcher;
 
     const findings = [];
-    const scannedKeys = { localStorage: 0, sessionStorage: 0 };
+    const stats = { localStorage: 0, sessionStorage: 0 };
     const truncated = { localStorage: false, sessionStorage: false };
 
     function probeStore(label, getStore) {
@@ -66,7 +66,7 @@
                     continue;
                 }
                 if (value === null) continue;
-                scannedKeys[label] += 1;
+                stats[label] += 1;
                 // The same tiers as the walker: key patterns on the key,
                 // value patterns + both entropy tiers over the value's
                 // normalized views.
@@ -84,5 +84,5 @@
     probeStore('localStorage', () => window.localStorage);
     probeStore('sessionStorage', () => window.sessionStorage);
 
-    return { findings: findings, scannedKeys: scannedKeys, truncated: truncated };
+    return { findings: findings, stats: stats, truncated: truncated };
 };

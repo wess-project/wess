@@ -456,3 +456,36 @@ class TestWebStorageProbe:
         # The finding line wraps after the location token (it fits under 80
         # columns), so the token stays intact for the substring check.
         assert "sessionStorage:child_ref@http://localhost" in text
+
+
+class TestIndexedDbProbe:
+    """Phase 4 client-side storage audit: the IndexedDB surface."""
+
+    async def test_indexeddb_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+        """Record values, Blob payloads and CryptoKeys across every probe path."""
+        cfg = make_cfg(f"{fixture_server.base_url}/indexeddb.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # Object record: secret under a credential key (key + value tiers).
+        assert "indexeddb:appdb/sessions/u1/token" in text
+        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "indexeddb:appdb/sessions/u2/apiKey" in text
+        # Scalar record value: matched at the record location.
+        assert "indexeddb:appdb/tokens/raw" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        # Blob payload: sliced under the cap, then matched.
+        assert "indexeddb:appdb/blobs/b1/file" in text
+        # CryptoKey: presence finding; the key material never crosses.
+        assert "indexeddb:appdb/keys/k1" in text
+        assert "<CryptoKey>" in text
+        # Clean value under a clean key stays silent.
+        assert "indexeddb:appdb/sessions/u1/theme" not in text
+
+    async def test_indexeddb_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/indexeddb.html", storage={"surfaces": ["cookies"]})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "indexeddb:" not in text
+        assert "storage_secret" not in text

@@ -1,9 +1,10 @@
-"""Unit tests for the client-side storage audit (cookies + Web Storage).
+"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB).
 
 Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
 (``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
-``StorageScanner`` adapter, and the in-browser Web Storage probe asset.
+``StorageScanner`` adapter, and the in-browser Web Storage / IndexedDB
+probe assets.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from wess.core.scanner.storage import (
     StorageScanner,
     _origin_of,
     audit_cookies,
+    build_indexeddb_probe_script,
     build_storage_probe_script,
     inspect_set_cookie_headers,
     script_cookie_names,
@@ -563,5 +565,39 @@ class TestWebStorageProbe:
         assert len(findings) == 1
         assert findings[0].finding_type == "storage_secret"
         assert findings[0].location == "localStorage:apiKey"
+        assert findings[0].source == "storage"
+        assert findings[0].risk == risk_mapping.describe("storage_secret")
+
+
+class TestIndexedDbProbe:
+    """The in-browser IndexedDB probe asset: splice contract, conversion."""
+
+    def test_probe_script_splices_matcher(self) -> None:
+        script = build_indexeddb_probe_script()
+        assert "function entropy" in script
+        assert "buildMatcher" in script
+        assert "module.exports" not in script
+        assert "__MATCHER_BODY__" not in script
+        assert "indexedDB.databases" in script
+        assert "openCursor" in script
+
+    def test_probe_findings_convert_with_storage_risk(self, risk_mapping: RiskMapping) -> None:
+        # The probe runner remaps the matcher's walker-shaped types to
+        # storage_secret before StorageScanner sees them (the risk mapping
+        # keys off the type), exactly like the Web Storage path.
+        raw = {
+            "finding_type": "storage_secret",
+            "severity": "high",
+            "confidence": 0.9,
+            "location": "indexeddb:appdb/sessions/u1/token",
+            "detail": "Value matches known secret format",
+            "value_preview": AKIA,
+            "matched_pattern": "AKIA[A-Z0-9]{16}",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "storage_secret"
+        assert findings[0].location == "indexeddb:appdb/sessions/u1/token"
         assert findings[0].source == "storage"
         assert findings[0].risk == risk_mapping.describe("storage_secret")

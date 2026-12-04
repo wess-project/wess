@@ -27,6 +27,7 @@ from wess.core.scanner.storage import (
     StorageScanner,
     audit_cookies,
     inspect_set_cookie_headers,
+    probe_indexeddb,
     probe_web_storage,
     script_cookie_names,
 )
@@ -119,6 +120,15 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             if config.storage.enabled and "web_storage" in config.storage.surfaces:
                 ws_raw = await probe_web_storage(ctrl.page, config.secrets)
                 findings.extend(StorageScanner(config.risk_mapping).scan(ws_raw))
+
+            # IndexedDB probe (in-browser, per frame): a read-only bounded
+            # walk of every database and object store — record keys, record
+            # values, Blob/File payloads under a byte cap, CryptoKey
+            # presence — matched in-browser with the spliced JS matcher
+            # (see probe_indexeddb).
+            if config.storage.enabled and "indexeddb" in config.storage.surfaces:
+                idb_raw = await probe_indexeddb(ctrl.page, config.secrets)
+                findings.extend(StorageScanner(config.risk_mapping).scan(idb_raw))
 
             # Client-side storage audit (cookies), after the page has
             # populated its storage: cookies([url]) covers every cookie the

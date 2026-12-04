@@ -150,7 +150,7 @@ test('store over the cap is truncated, not silently dropped', () => {
     setWindow({ localStorage: fakeStore(entries), sessionStorage: fakeStore({}) });
     const result = probe({ maxKeysPerStore: 256, patterns });
     assert.strictEqual(result.truncated.localStorage, true);
-    assert.strictEqual(result.scannedKeys.localStorage, 256);
+    assert.strictEqual(result.stats.localStorage, 256);
     assert.deepStrictEqual(result.findings, []);
 });
 
@@ -163,18 +163,18 @@ test('storage access that throws is skipped, not fatal', () => {
     });
     const result = probe({ maxKeysPerStore: 256, patterns });
     assert.deepStrictEqual(result.findings, []);
-    assert.strictEqual(result.scannedKeys.localStorage, 0);
+    assert.strictEqual(result.stats.localStorage, 0);
     assert.strictEqual(result.truncated.sessionStorage, false);
 });
 
-test('scannedKeys counts every matched key in both stores', () => {
+test('stats counts every scanned key in both stores', () => {
     setWindow({
         localStorage: fakeStore({ a: '1', b: '2' }),
         sessionStorage: fakeStore({ c: '3' }),
     });
     const result = probe({ maxKeysPerStore: 256, patterns });
-    assert.strictEqual(result.scannedKeys.localStorage, 2);
-    assert.strictEqual(result.scannedKeys.sessionStorage, 1);
+    assert.strictEqual(result.stats.localStorage, 2);
+    assert.strictEqual(result.stats.sessionStorage, 1);
 });
 
 console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);
