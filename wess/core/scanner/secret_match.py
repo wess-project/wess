@@ -5,17 +5,22 @@ The JS walker matches inside the browser (``secret_matcher.js``, spliced by
 Python (``context.cookies()``), so it needs the same engine here.  This
 module is that engine: a direct Python mirror of ``secret_matcher.js`` —
 identical ``(?i)``-flag handling, tiers, severities, confidences, detail
-wording and the ≤ 80-char preview policy — so a secret matches alike
-wherever it sits.  (Pattern syntax is validated as JS-compatible at config
-load; a pattern Python's ``re`` still cannot compile is skipped with a debug
-log rather than failing the audit, mirroring the matcher's in-browser skip.)
+wording, normalization views, and the ≤ 80-char preview policy — so a
+secret matches alike wherever it sits.  (Pattern syntax is validated as
+JS-compatible at config load; a pattern Python's ``re`` still cannot
+compile is skipped with a debug log rather than failing the audit,
+mirroring the matcher's in-browser skip.)
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import math
 import re
 from dataclasses import dataclass
+from typing import NoReturn
+from urllib.parse import unquote
 
 from wess.config.models import SecretPatterns
 from wess.utils.logging import get_logger
@@ -24,6 +29,165 @@ log = get_logger("secret_match")
 
 #: Preview policy shared with ``secret_matcher.js``: never a full secret.
 PREVIEW_LIMIT = 80
+
+# Hard caps on the decode-before-match normalization — engine constants,
+# not config knobs; mirrors ``secret_matcher.js``.
+MAX_VIEWS = 12
+MAX_DECODE_ROUNDS = 3
+MAX_JSON_LEAVES = 64
+JSON_LEAF_DEPTH = 3
+
+#: Token shape for the opaque entropy tier: alphanumerics plus the base64
+#: alphabet and ``_+=-``.  Prose, URLs, and user agents carry spaces or
+#: punctuation, so they stay out of the tier.
+_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_+/=-]+")
+
+# A percent escape that is not ``%XX`` — mirrors the JS decodeURIComponent
+# throw, which invalidates the whole string.
+_BAD_PERCENT_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+_B64_STANDARD = re.compile(r"([A-Za-z0-9+/]+)={0,2}")
+_B64_URLSAFE = re.compile(r"([A-Za-z0-9_-]+)={0,2}")
+
+
+def _is_textual(text: str) -> bool:
+    """Whether every char is text-like: no C0 controls (tab/CR/LF excepted)
+    and no DEL, mirroring the JS ``isTextual`` check."""
+    return all((ord(char) >= 0x20 or char in "\t\n\r") and ord(char) != 0x7F for char in text)
+
+
+def _percent_decode(view: str) -> str | None:
+    """Percent-decode one view, or None.
+
+    Mirrors the JS decodeURIComponent throw semantics: any malformed escape
+    invalidates the whole string (pre-validated here, because
+    :func:`~urllib.parse.unquote` silently passes bad escapes through).
+    ``+`` is not treated as a space, like in the JS engine.
+    """
+    if "%" not in view:
+        return None
+    if _BAD_PERCENT_ESCAPE.search(view):
+        return None
+    try:
+        decoded = unquote(view, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    return decoded if decoded != view else None
+
+
+def _reject_json_constant(name: str) -> NoReturn:
+    """parse_constant hook: NaN/Infinity are not JSON — reject them so
+    Python's json.loads mirrors JSON.parse's throw."""
+    raise ValueError(name)
+
+
+def _collect_json_leaves(node: object) -> list[str]:
+    """Bounded leaf walk over a parsed JSON object/array: strings only, at
+    most MAX_JSON_LEAVES of them, at most JSON_LEAF_DEPTH levels below the
+    root.  Dict insertion order matches JS Object.keys order."""
+    leaves: list[str] = []
+
+    def walk(value: object, depth: int) -> None:
+        if len(leaves) >= MAX_JSON_LEAVES or depth > JSON_LEAF_DEPTH:
+            return
+        if isinstance(value, str):
+            leaves.append(value)
+            return
+        if isinstance(value, list):
+            for item in value:
+                walk(item, depth + 1)
+            return
+        if isinstance(value, dict):
+            for key in value:
+                walk(value[key], depth + 1)
+
+    walk(node, 0)
+    return leaves
+
+
+def _json_views(view: str) -> list[str]:
+    """JSON views of one string: a quoted JSON string parses to a single
+    view; an object/array contributes its leaves.  Numbers, booleans, and
+    null parse to nothing."""
+    if not view or view[0] not in '{["':
+        return []
+    try:
+        parsed = json.loads(view, parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError):
+        return []
+    if isinstance(parsed, str):
+        return [parsed]
+    if isinstance(parsed, (dict, list)):
+        return _collect_json_leaves(parsed)
+    return []
+
+
+def _base64_decode(view: str) -> str | None:
+    """Base64 view of one string, standard or URL-safe alphabet, optional
+    padding, or None.
+
+    Shape-gated and length-checked before decoding; the core is re-padded
+    to a multiple of 4, so "QUJD" and "QUJD==" decode alike.  Decoded bytes
+    must be valid UTF-8 and text-like.
+    """
+    match = _B64_STANDARD.fullmatch(view)
+    core = match.group(1) if match else None
+    if core is None:
+        match = _B64_URLSAFE.fullmatch(view)
+        if match:
+            core = match.group(1).replace("-", "+").replace("_", "/")
+    # A core that is 1 mod 4 in length can never be canonical base64.
+    if core is None or len(core) < 4 or len(core) % 4 == 1:
+        return None
+    padded = core + "=" * ((4 - len(core) % 4) % 4)
+    try:
+        data = base64.b64decode(padded, validate=True)
+    except ValueError:
+        return None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text if _is_textual(text) else None
+
+
+def _decode_views(view: str) -> list[str]:
+    """Decoded views of one value, in a deterministic order: percent,
+    JSON, then base64.  Identity decodes are skipped by the caller's
+    seen-set."""
+    out: list[str] = []
+    percent = _percent_decode(view)
+    if percent is not None:
+        out.append(percent)
+    out.extend(_json_views(view))
+    b64 = _base64_decode(view)
+    if b64 is not None:
+        out.append(b64)
+    return out
+
+
+def _normalized_views(value: str) -> list[str]:
+    """All views of a value: the raw value first, then its decoded forms,
+    breadth-first, deduplicated, capped at MAX_VIEWS within
+    MAX_DECODE_ROUNDS rounds."""
+    views = [value]
+    seen = {value}
+    frontier = [value]
+    for _ in range(MAX_DECODE_ROUNDS):
+        if not frontier:
+            break
+        nxt: list[str] = []
+        for view in frontier:
+            for decoded in _decode_views(view):
+                if decoded in seen:
+                    continue
+                seen.add(decoded)
+                views.append(decoded)
+                nxt.append(decoded)
+                if len(views) >= MAX_VIEWS:
+                    return views
+        frontier = nxt
+    return views
 
 
 @dataclass(frozen=True)
@@ -62,7 +226,7 @@ class SecretMatch:
     confidence: float
     detail: str
     value_preview: str  # <= PREVIEW_LIMIT chars, never the full secret
-    matched_pattern: str  # pattern source, or "entropy"
+    matched_pattern: str  # pattern source, "entropy", or "entropy_opaque"
 
 
 class SecretMatcher:
@@ -91,19 +255,21 @@ class SecretMatcher:
         return -sum((count / length) * math.log2(count / length) for count in freq.values())
 
     def key_matches(self, key: str) -> bool:
-        """Whether *key* matches any key pattern (the entropy check's gate, reused by the cookie audit)."""
+        """Whether *key* matches any key pattern (the gated entropy tier's gate, reused by the cookie audit)."""
         return any(compiled.regex.search(key) for compiled in self._key_re)
 
     def match(self, key: str, value: str) -> list[SecretMatch]:
         """Match one key/value pair; mirrors ``matchRecord`` in ``secret_matcher.js``.
 
-        Exclusions win first; then the key-name tier (medium, 0.5), the
-        value-format tier (high, 0.9) and the high-entropy-under-a-secret-key
-        tier (high, 0.7).  A pair can hit several tiers, like in the browser.
+        Exclusions win first (raw key and value); then the key-name tier
+        (medium, 0.5), the value-format tier (high, 0.9) over the raw value
+        and its decoded views, and the entropy tiers: high-entropy under a
+        credential-like key (high, 0.7), or an opaque token-shaped
+        high-entropy value under any other key (medium, 0.5).  A pair can
+        hit several tiers, like in the browser.
         """
         if any(compiled.regex.search(key) or compiled.regex.search(value) for compiled in self._exclusion_re):
             return []
-        preview = value[:PREVIEW_LIMIT]
         matches: list[SecretMatch] = []
         for compiled in self._key_re:
             if compiled.regex.search(key):
@@ -113,34 +279,56 @@ class SecretMatcher:
                         severity="medium",
                         confidence=0.5,
                         detail=f"Key '{key}' matches secret pattern",
-                        value_preview=preview,
+                        value_preview=value[:PREVIEW_LIMIT],
                         matched_pattern=compiled.source,
                     )
                 )
+        views = _normalized_views(value)
         for compiled in self._value_re:
-            if compiled.regex.search(value):
+            for view in views:
+                if compiled.regex.search(view):
+                    matches.append(
+                        SecretMatch(
+                            finding_type="secret_value",
+                            severity="high",
+                            confidence=0.9,
+                            detail="Value matches known secret format",
+                            value_preview=view[:PREVIEW_LIMIT],
+                            matched_pattern=compiled.source,
+                        )
+                    )
+                    break
+        key_is_secret = self.key_matches(key)
+        for view in views:
+            entropy = self.entropy(view, self._entropy_min_length)
+            if entropy < self._entropy_threshold:
+                continue
+            if key_is_secret:
                 matches.append(
                     SecretMatch(
                         finding_type="secret_value",
                         severity="high",
-                        confidence=0.9,
-                        detail="Value matches known secret format",
-                        value_preview=preview,
-                        matched_pattern=compiled.source,
+                        confidence=0.7,
+                        detail=f"High-entropy value (H={entropy:.2f}) under key '{key}'",
+                        value_preview=view[:PREVIEW_LIMIT],
+                        matched_pattern="entropy",
                     )
                 )
-        entropy = self.entropy(value, self._entropy_min_length)
-        if entropy >= self._entropy_threshold and self.key_matches(key):
-            matches.append(
-                SecretMatch(
-                    finding_type="secret_value",
-                    severity="high",
-                    confidence=0.7,
-                    detail=f"High-entropy value (H={entropy:.2f}) under key '{key}'",
-                    value_preview=preview,
-                    matched_pattern="entropy",
+                break
+            if _TOKEN_SHAPE.fullmatch(view):
+                matches.append(
+                    SecretMatch(
+                        finding_type="secret_value",
+                        severity="medium",
+                        confidence=0.5,
+                        detail=f"Opaque high-entropy value (H={entropy:.2f}) under key '{key}'",
+                        value_preview=view[:PREVIEW_LIMIT],
+                        matched_pattern="entropy_opaque",
+                    )
                 )
-            )
+                break
+            # Not token-shaped and the key is not credential-like: keep
+            # looking — a decoded view may be token-shaped.
         return matches
 
 

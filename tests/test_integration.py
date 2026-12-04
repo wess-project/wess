@@ -151,6 +151,17 @@ class TestSecretDetection:
         output = console.export_text()
         assert "secret_key" in output
 
+    async def test_secret_page_finds_base64_encoded_secret(self, fixture_server: Any, make_cfg: Any) -> None:
+        """window.encodedSecret = base64('sk-...') -> secret_value via the decoded view."""
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        assert "encodedSecret" in output
+        assert "secret_value" in output
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
+
     async def test_circular_page_scans_without_hanging(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #2: circular refs (a.b = a) -> no hang/crash, completes in <5s."""
         import time
@@ -185,15 +196,18 @@ class TestSecretDetection:
         # The apiKey value contains "placeholder" -> suppressed
         assert "not-a-real-secret" not in output
 
-    async def test_high_entropy_non_secret_key_not_reported(self, fixture_server: Any, make_cfg: Any) -> None:
-        """Acceptance #6: high-entropy string under non-secret key -> NOT a finding."""
+    async def test_high_entropy_non_secret_key_reported_as_opaque(self, fixture_server: Any, make_cfg: Any) -> None:
+        """Acceptance #6 (revised per the plan's gap #2): high-entropy string
+        under non-secret key -> opaque finding, not silence."""
         cfg = make_cfg(f"{fixture_server.base_url}/exclusions.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
         output = console.export_text()
-        # buildId is high-entropy but the key doesn't match the key pattern
-        assert "buildId" not in output
+        # buildId is high-entropy under a non-credential key: the opaque
+        # tier reports it at medium confidence.
+        assert "buildId" in output
+        assert "Opaque high-entropy value" in " ".join(output.split())
 
     async def test_many_props_completes_under_5s(self, fixture_server: Any, make_cfg: Any) -> None:
         """Acceptance #5: walker + matcher < 5s on 10,000 top-level window properties."""

@@ -13,8 +13,10 @@ shape the JS matcher emits — :class:`StorageScanner` turns them into
 :class:`~wess.core.scanner.secret.Finding` dataclasses):
 
 * ``storage_secret`` — the cookie name matches ``secrets.key_patterns``
-  and/or its value matches a value pattern or is high-entropy under such a
-  name; severity and confidence are inherited from the match tier.
+  and/or its value matches a value pattern (over the raw value and its
+  decoded forms), is high-entropy under such a name, or is an opaque
+  token-shaped high-entropy value under any name; severity and confidence
+  are inherited from the match tier.
 * ``cookie_flags`` — flag hygiene on a per-check basis (medium, confidence
   0.8): a credential-like cookie readable by page scripts (missing
   ``HttpOnly``), a missing ``Secure`` flag on an ``https`` target,

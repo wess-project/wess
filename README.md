@@ -110,8 +110,8 @@ without activating the venv.
 ### `wess scan <url>`
 
 Scan a single page (plus its iframes/shadow roots). Walks the in-browser JS
-object graph, matches values against secret patterns (regex + Shannon
-entropy), audits the cookies that affect the target URL (secrets +
+object graph, matches values against secret patterns (regex, Shannon
+entropy over raw and decoded forms), audits the cookies that affect the target URL (secrets +
 HttpOnly/Secure/SameSite hygiene), and prints findings.
 
 ```bash
@@ -243,7 +243,7 @@ risk_mapping:
   vuln_header: "A vulnerable or information-leaking HTTP header ..."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected ..."
   cve_match: "A known vulnerable component version was detected ..."
-  storage_secret: "A live secret (or a credential-bearing key carrying a high-entropy value) was found in client-side storage ..."
+  storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage ..."
   cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) ..."
   default: "A security finding was detected; review the detail and location ..."
 ```
@@ -504,12 +504,17 @@ Constraints enforced per field:
    - For each string/number/boolean value, runs the matcher:
      - **Key patterns** — if the property name matches a key regex →
        `secret_key` finding (medium, confidence 0.5).
-     - **Value patterns** — if the value matches a known secret format
-       (AWS keys, GitHub tokens, private keys, etc.) → `secret_value`
+     - **Value patterns** — if the value (or any decoded form of it —
+       base64, percent-encoded, JSON strings/leaves) matches a known secret
+       format (AWS keys, GitHub tokens, private keys, etc.) → `secret_value`
        finding (high, confidence 0.9).
      - **Entropy** — if the value is a string ≥ `entropy_min_length` chars
-       with Shannon entropy ≥ `entropy_threshold` **and** the key matches a
-       key pattern → `secret_value` finding (high, confidence 0.7).
+       with Shannon entropy ≥ `entropy_threshold` → `secret_value` finding.
+       Two tiers: under a key matching a key pattern → high, confidence
+       0.7; under any other key → medium, confidence 0.5, but only when the
+       value is token-shaped (alphanumerics plus the base64 alphabet), so
+       URLs, user agents, and prose stay quiet. Both tiers also run over
+       decoded views of the value.
        Note: Assuming that private-keys/API-keys are strings with random characters, Shannon entropy is useful as it helps measure that randomness. Higher values indicate more randomness and lower values indicate more structure or predictability.
      - **Exclusions** — if the key or value matches an exclusion pattern,
        no finding is produced.

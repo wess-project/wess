@@ -220,6 +220,6 @@ risk_mapping:
   vuln_header: "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation."
   cve_match: "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."
-  storage_secret: "A live secret (or a credential-bearing key carrying a high-entropy value) was found in client-side storage, where any script running on the page — including an injected XSS payload — can read it directly."
+  storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage (cookies today; more surfaces in later phases), where any script running on the page — including an injected XSS payload — can read it directly. Treat it as exposed: rotate it and move it server-side."
   cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) or carries risky cookie state — an over-broad Domain scope, a very long lifetime, CHIPS partitioning, __Host-/__Secure- prefix misuse, or SameSite=None without Secure — so page scripts, plain-HTTP transport, or cross-site requests can expose it."
   default: "A security finding was detected; review the detail and location for the context needed to triage it."

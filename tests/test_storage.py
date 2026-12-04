@@ -8,6 +8,8 @@ the ``StorageScanner`` adapter.
 
 from __future__ import annotations
 
+import base64
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -29,6 +31,8 @@ from wess.core.scanner.storage import (
 HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
 #: Matches the shipped AKIA value pattern; entropy ~3.7 < 4.0 (no entropy tier).
 AKIA = "AKIAIOSFODNN7EXAMPLE"
+#: Known-format secret; base64/percent/JSON wrappers exercise the normalization views.
+ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
 
 
 def make_secrets(**overrides: Any) -> SecretPatterns:
@@ -87,7 +91,57 @@ class TestSecretMatcher:
         hits = [m for m in matcher.match("auth_token", HIGH_ENTROPY) if m.matched_pattern == "entropy"]
         assert [(m.severity, m.confidence) for m in hits] == [("high", 0.7)]
         assert "H=4.82" in hits[0].detail
-        assert matcher.match("buildId", HIGH_ENTROPY) == []
+
+    def test_opaque_entropy_tier_for_non_secret_key(self) -> None:
+        # High entropy under a non-credential key: the opaque tier reports
+        # it at medium/0.5 instead of staying silent (the old gated-only
+        # behavior missed opaque tokens like session ids).
+        matches = SecretMatcher(make_secrets()).match("buildId", HIGH_ENTROPY)
+        assert [(m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches] == [
+            ("secret_value", "medium", 0.5, "entropy_opaque")
+        ]
+        assert "Opaque high-entropy value" in matches[0].detail
+        assert "H=4.82" in matches[0].detail
+
+    def test_entropy_tier_skips_non_token_shaped_values(self) -> None:
+        # A URL is long enough to qualify but not token-shaped: the opaque
+        # tier stays quiet so page chrome never fires.
+        url = "https://" + "aB3xK9mP2qR7" * 3
+        assert SecretMatcher(make_secrets()).match("buildId", url) == []
+
+    def test_encoded_secret_found_via_base64_view(self) -> None:
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        matches = SecretMatcher(make_secrets()).match("data", blob)
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+        sk = [m for m in matches if m.matched_pattern == "sk-[A-Za-z0-9]{32,}"]
+        assert sk[0].value_preview == ENCODED_SECRET  # the decoded view, not the blob
+        # The raw blob is itself opaque high entropy: a second, medium finding.
+        assert ("secret_value", "medium", 0.5, "entropy_opaque") in [
+            (m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches
+        ]
+
+    def test_encoded_secret_found_via_percent_view(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("data", "sk-Zx9%51w7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz")
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+
+    def test_encoded_secret_found_via_json_views(self) -> None:
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        # A JSON string wrapping a base64 blob (two decode rounds) and a JSON
+        # object whose leaf is the blob.
+        for value in (json.dumps(blob), json.dumps({"k": blob})):
+            matches = SecretMatcher(make_secrets()).match("data", value)
+            assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+
+    def test_malformed_percent_escape_is_not_decoded(self) -> None:
+        # Mirrors decodeURIComponent's all-or-nothing throw: one bad escape
+        # kills the whole view instead of half-decoding.
+        assert SecretMatcher(make_secrets()).match("data", "sk-%zzZx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz") == []
+
+    def test_exclusion_sees_raw_value_only(self) -> None:
+        # Exclusions test the raw value: the base64 blob is suppressed even
+        # though its decoded view would match.
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        assert SecretMatcher(make_secrets(exclusions=["c2st"])).match("data", blob) == []
 
     def test_short_value_is_never_entropy_flagged(self) -> None:
         matches = SecretMatcher(make_secrets()).match("token", "aX9")
@@ -197,6 +251,28 @@ class TestAuditCookiesSecrets:
         assert secret["location"] == "cookie:auth_token"
         assert secret["value_preview"] == HIGH_ENTROPY
         assert secret["source"] == "storage"
+
+    def test_opaque_cookie_reported(self) -> None:
+        # High entropy under a non-credential cookie name: the opaque tier
+        # reports it; no cookie_flags (the name is not credential-like).
+        findings = audit([cookie("session_id", HIGH_ENTROPY)])
+        assert [(f["finding_type"], f["severity"], f["confidence"], f["matched_pattern"]) for f in findings] == [
+            ("storage_secret", "medium", 0.5, "entropy_opaque")
+        ]
+        assert findings[0]["location"] == "cookie:session_id"
+        assert findings[0]["value_preview"] == HIGH_ENTROPY
+
+    def test_encoded_secret_cookie(self) -> None:
+        # A base64-wrapped secret in a cookie: the value tier fires on the
+        # decoded view; the raw blob also trips the opaque tier.
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        findings = [f for f in audit([cookie("session_ref", blob)]) if f["finding_type"] == "storage_secret"]
+        assert [(f["severity"], f["confidence"], f["matched_pattern"]) for f in findings] == [
+            ("high", 0.9, "sk-[A-Za-z0-9]{32,}"),
+            ("medium", 0.5, "entropy_opaque"),
+        ]
+        assert findings[0]["value_preview"] == ENCODED_SECRET
+        assert findings[0]["location"] == "cookie:session_ref"
 
     def test_known_format_value(self) -> None:
         findings = [f for f in audit([cookie("api_key", AKIA)]) if f["finding_type"] == "storage_secret"]

@@ -43,11 +43,17 @@ case-insensitivity, not `(?i)`; avoid Python-only syntax like `(?P<name>)`.
 Invalid patterns are rejected at config-load time (the scan aborts with exit
 code 2) and, as defense in depth, skipped in-browser if they slip through.
 
+Values are normalized before matching: each value is tested as-is plus
+decoded views (percent-decoded, JSON strings and object leaves, base64
+standard/urlsafe), so an encoded secret is caught by `value_patterns` too.
+Decoding is capped (bounded views and rounds); key patterns and exclusions
+test the raw key/value only.
+
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `key_patterns` | list[str] | 1 credential-name pattern | If a property **name** matches, the value is flagged `secret_key` (medium, confidence 0.5) — a credential-bearing key was exposed. Also gates the entropy check below. More patterns → more `secret_key` findings; matching runs per visited key, so keep the list small. |
+| `key_patterns` | list[str] | 1 credential-name pattern | If a property **name** matches, the value is flagged `secret_key` (medium, confidence 0.5) — a credential-bearing key was exposed. Also gates the high-confidence entropy tier below (the opaque tier does not need it). More patterns → more `secret_key` findings; matching runs per visited key, so keep the list small. |
 | `value_patterns` | list[str] | 6 known-secret formats (AWS, GitHub, private keys, `sk-` tokens) | If a **value** matches, it is flagged `secret_value` (high, confidence 0.9). These are format-anchored regexes; adding a new known format here is the main way to extend detection. Matching runs per visited value — each pattern is a full regex scan, so very long patterns or very large lists measurably slow the walk on big object graphs. |
-| `entropy_threshold` | float | `4.0` | Shannon entropy cutoff (0–8). A string ≥ `entropy_min_length` chars with entropy ≥ this **and** a key matching `key_patterns` is flagged `secret_value` (high, confidence 0.7). Lower → more findings, more false positives; higher → fewer, more precise. |
+| `entropy_threshold` | float | `4.0` | Shannon entropy cutoff (0–8). A string ≥ `entropy_min_length` chars with entropy ≥ this is flagged `secret_value` under two tiers: **gated** — the key matches `key_patterns` → high, confidence 0.7; **opaque** — any other key → medium, confidence 0.5, but only when the value is token-shaped (alphanumerics plus the base64 alphabet), so URLs and prose stay quiet. Both tiers also run over decoded views (base64, percent-encoded, JSON strings/leaves) of the value. Lower → more findings, more false positives; higher → fewer, more precise. |
 | `entropy_min_length` | int | `16` | Minimum string length for the entropy check to apply. Shorter strings are never entropy-flagged regardless of their entropy. |
 | `exclusions` | list[str] | `[]` | If a key **or** value matches any exclusion pattern, no finding is produced. Checked before the other matchers, so exclusions win. Use for known-safe values (e.g. `"placeholder"`, demo keys). |
 

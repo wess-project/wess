@@ -7,8 +7,8 @@
     // Key matches the default key pattern (api_key), but the value is a
     // placeholder that should be suppressed by the exclusion pattern.
     window.api_key = "not-a-real-secret-just-a-placeholder";
-    // This key does NOT match the key pattern; its high-entropy value must
-    // NOT produce a finding (entropy only fires under secret-like keys).
+    // This key does NOT match the key pattern; its high-entropy value is
+    // reported by the opaque tier (medium confidence), not the gated tier.
     window.buildId = "x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAe";
   </script>
 </head>

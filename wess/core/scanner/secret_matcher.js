@@ -12,9 +12,28 @@
 //     location: "",            // filled in by the walker
 //     detail: string,
 //     value_preview: string,   // truncated to <= 80 chars
-//     matched_pattern: string,
+//     matched_pattern: string, // pattern source, "entropy", or "entropy_opaque"
 //     source: "js_walk",
 //   }
+//
+// Normalization: encoded values are decoded before matching, so value
+// patterns and both entropy tiers also run over percent-decoded, JSON
+// string/leaf, and base64 views of the raw value.  Key patterns and
+// exclusions test the raw key/value only.
+
+// Hard caps on the decode-before-match normalization — engine constants,
+// not config knobs: enough to unwrap nested encodings, bounded so a
+// pathological value cannot blow up the walk.  JWT dotted segments are
+// deliberately not decoded here; token analysis owns JWTs.
+const MAX_VIEWS = 12;
+const MAX_DECODE_ROUNDS = 3;
+const MAX_JSON_LEAVES = 64;
+const JSON_LEAF_DEPTH = 3;
+
+// Token shape for the opaque entropy tier: alphanumerics plus the base64
+// alphabet and ``_+=-``.  Prose, URLs, and user agents carry spaces or
+// punctuation, so they stay out of the tier.
+const TOKEN_SHAPE = /^[A-Za-z0-9_+/=-]+$/;
 
 function buildMatcher(config) {
     // Every pattern value comes from wess/config/default.yaml (secrets:) and
@@ -64,17 +83,147 @@ function buildMatcher(config) {
         return e;
     }
 
+    // --- normalization -------------------------------------------------
+
+    // Percent-decode one view, or null.  Mirrors the JS throw semantics:
+    // any malformed escape invalidates the whole string.  '+' is not a
+    // space here (form encoding is a different beast); decodeURIComponent
+    // agrees.
+    function percentDecode(view) {
+        if (!view.includes('%')) return null;
+        try {
+            const decoded = decodeURIComponent(view);
+            return decoded !== view ? decoded : null;
+        } catch {
+            return null;
+        }
+    }
+
+    // Bounded leaf walk over a parsed JSON object/array: strings only, at
+    // most MAX_JSON_LEAVES of them, at most JSON_LEAF_DEPTH levels below
+    // the root.  Object.keys order is the same order the Python mirror
+    // walks (dict insertion order).
+    function collectJsonLeaves(node) {
+        const leaves = [];
+        function walk(value, depth) {
+            if (leaves.length >= MAX_JSON_LEAVES || depth > JSON_LEAF_DEPTH) return;
+            if (typeof value === 'string') {
+                leaves.push(value);
+                return;
+            }
+            if (Array.isArray(value)) {
+                for (const item of value) walk(item, depth + 1);
+                return;
+            }
+            if (value !== null && typeof value === 'object') {
+                for (const key of Object.keys(value)) walk(value[key], depth + 1);
+            }
+        }
+        walk(node, 0);
+        return leaves;
+    }
+
+    // JSON views of one string: a quoted JSON string parses to a single
+    // view; an object/array contributes its leaves.  Numbers, booleans,
+    // and null parse to nothing.  NaN/Infinity literals are not JSON; the
+    // Python mirror rejects them to match JSON.parse's throw.
+    function jsonViews(view) {
+        const first = view.charAt(0);
+        if (first !== '{' && first !== '[' && first !== '"') return [];
+        let parsed;
+        try {
+            parsed = JSON.parse(view);
+        } catch {
+            return [];
+        }
+        if (typeof parsed === 'string') return [parsed];
+        if (parsed !== null && typeof parsed === 'object') return collectJsonLeaves(parsed);
+        return [];
+    }
+
+    // Control characters (other than tab/CR/LF) and DEL mean the decoded
+    // bytes were not really text — a base64 blob of binary data, most
+    // often.  Such views are dropped.
+    function isTextual(text) {
+        for (let i = 0; i < text.length; i++) {
+            const code = text.charCodeAt(i);
+            if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return false;
+        }
+        return true;
+    }
+
+    // Base64 view of one string, standard or URL-safe alphabet, optional
+    // padding, or null.  Shape-gated and length-checked before decoding;
+    // the core is re-padded to a multiple of 4, so "QUJD" and "QUJD=="
+    // decode alike.  Decoded bytes must be valid UTF-8 and text-like.
+    function base64Decode(view) {
+        let match = view.match(/^([A-Za-z0-9+/]+)={0,2}$/);
+        let core = match ? match[1] : null;
+        if (core === null) {
+            match = view.match(/^([A-Za-z0-9_-]+)={0,2}$/);
+            if (match) core = match[1].replace(/-/g, '+').replace(/_/g, '/');
+        }
+        // A core that is 1 mod 4 in length can never be canonical base64.
+        if (core === null || core.length < 4 || core.length % 4 === 1) return null;
+        const bin = core + '='.repeat((4 - (core.length % 4)) % 4);
+        let text;
+        try {
+            const bytes = Uint8Array.from(atob(bin), (c) => c.charCodeAt(0));
+            text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch {
+            return null;
+        }
+        return isTextual(text) ? text : null;
+    }
+
+    // Decoded views of one value, in a deterministic order: percent,
+    // JSON, then base64.  Identity decodes are skipped by the caller's
+    // seen-set.
+    function decodeViews(view) {
+        const out = [];
+        const percent = percentDecode(view);
+        if (percent !== null) out.push(percent);
+        out.push(...jsonViews(view));
+        const b64 = base64Decode(view);
+        if (b64 !== null) out.push(b64);
+        return out;
+    }
+
+    // All views of a value: the raw value first, then its decoded forms,
+    // breadth-first, deduplicated, capped at MAX_VIEWS within
+    // MAX_DECODE_ROUNDS rounds.
+    function normalizedViews(value) {
+        const views = [value];
+        const seen = new Set([value]);
+        let frontier = [value];
+        for (let round = 0; round < MAX_DECODE_ROUNDS && frontier.length > 0; round++) {
+            const next = [];
+            for (const view of frontier) {
+                for (const decoded of decodeViews(view)) {
+                    if (seen.has(decoded)) continue;
+                    seen.add(decoded);
+                    views.push(decoded);
+                    next.push(decoded);
+                    if (views.length >= MAX_VIEWS) return views;
+                }
+            }
+            frontier = next;
+        }
+        return views;
+    }
+
+    // --- matching ------------------------------------------------------
+
     // Match a single record; returns an array of finding objects (may be empty).
     function matchRecord(key, value, type, ent) {
         const findings = [];
-        const preview = value.slice(0, 80);
 
-        // Exclusion check: skip if key or value matches an exclusion pattern.
+        // Exclusion check first, on the raw key and value: exclusions win.
         for (const ex of exclusionRe) {
             if (ex.re.test(key) || ex.re.test(value)) return [];
         }
 
-        // Key-name match.
+        // Key-name match (raw key only).
         for (const pat of keyRe) {
             if (pat.re.test(key)) {
                 findings.push({
@@ -83,41 +232,76 @@ function buildMatcher(config) {
                     confidence: 0.5,
                     location: '',
                     detail: `Key '${key}' matches secret pattern`,
-                    value_preview: preview,
+                    value_preview: value.slice(0, 80),
                     matched_pattern: pat.source,
                     source: 'js_walk',
                 });
             }
         }
 
-        // Value-format match (known secret shapes: AWS keys, PATs, RSA blocks).
+        // Value-format match (known secret shapes: AWS keys, PATs, RSA
+        // blocks).  Each pattern fires at most once per record, on the
+        // first view that matches — raw first, then decoded forms.
+        const views = normalizedViews(value);
         for (const pat of valueRe) {
-            if (pat.re.test(value)) {
-                findings.push({
-                    finding_type: 'secret_value',
-                    severity: 'high',
-                    confidence: 0.9,
-                    location: '',
-                    detail: 'Value matches known secret format',
-                    value_preview: preview,
-                    matched_pattern: pat.source,
-                    source: 'js_walk',
-                });
+            for (const view of views) {
+                if (pat.re.test(view)) {
+                    findings.push({
+                        finding_type: 'secret_value',
+                        severity: 'high',
+                        confidence: 0.9,
+                        location: '',
+                        detail: 'Value matches known secret format',
+                        value_preview: view.slice(0, 80),
+                        matched_pattern: pat.source,
+                        source: 'js_walk',
+                    });
+                    break;
+                }
             }
         }
 
-        // High-entropy value under a secret-like key.
-        if (type === 'string' && ent >= entropyThreshold && keyRe.some((p) => p.re.test(key))) {
-            findings.push({
-                finding_type: 'secret_value',
-                severity: 'high',
-                confidence: 0.7,
-                location: '',
-                detail: `High-entropy value (H=${ent.toFixed(2)}) under key '${key}'`,
-                value_preview: preview,
-                matched_pattern: 'entropy',
-                source: 'js_walk',
-            });
+        // Entropy tiers, string values only.  A high-entropy value under a
+        // credential-like key is the strong signal (high, 0.7).  The same
+        // entropy under any other key is an opaque token — session ids,
+        // refresh tokens — reported at medium/0.5, but only when the value
+        // is token-shaped, so URLs, user agents, and prose stay quiet.
+        // At most one entropy finding per record.
+        if (type === 'string') {
+            const keyIsSecret = keyRe.some((p) => p.re.test(key));
+            for (let i = 0; i < views.length; i++) {
+                const view = views[i];
+                const e = i === 0 ? ent : entropy(view);
+                if (e < entropyThreshold) continue;
+                if (keyIsSecret) {
+                    findings.push({
+                        finding_type: 'secret_value',
+                        severity: 'high',
+                        confidence: 0.7,
+                        location: '',
+                        detail: `High-entropy value (H=${e.toFixed(2)}) under key '${key}'`,
+                        value_preview: view.slice(0, 80),
+                        matched_pattern: 'entropy',
+                        source: 'js_walk',
+                    });
+                    break;
+                }
+                if (TOKEN_SHAPE.test(view)) {
+                    findings.push({
+                        finding_type: 'secret_value',
+                        severity: 'medium',
+                        confidence: 0.5,
+                        location: '',
+                        detail: `Opaque high-entropy value (H=${e.toFixed(2)}) under key '${key}'`,
+                        value_preview: view.slice(0, 80),
+                        matched_pattern: 'entropy_opaque',
+                        source: 'js_walk',
+                    });
+                    break;
+                }
+                // Not token-shaped and the key is not credential-like:
+                // keep looking — a decoded view may be token-shaped.
+            }
         }
 
         return findings;

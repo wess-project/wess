@@ -66,13 +66,87 @@ test('entropy match fires for high-entropy value under secret key', () => {
     assert.strictEqual(entFindings[0].confidence, 0.7);
 });
 
-test('entropy does NOT fire for high-entropy value under non-secret key', () => {
+test('high-entropy value under non-secret key produces opaque finding', () => {
     const m = buildMatcher(defaultPatterns);
     const value = 'x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAe';
     const ent = m.entropy(value);
     assert.ok(ent >= 4.0, `expected entropy >= 4.0, got ${ent}`);
     const findings = m.matchRecord('buildId', value, 'string', ent);
+    assert.strictEqual(findings.length, 1);
+    assert.strictEqual(findings[0].finding_type, 'secret_value');
+    assert.strictEqual(findings[0].severity, 'medium');
+    assert.strictEqual(findings[0].confidence, 0.5);
+    assert.strictEqual(findings[0].matched_pattern, 'entropy_opaque');
+    assert.ok(findings[0].detail.includes('Opaque high-entropy value'));
+});
+
+const ENCODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
+const B64_BLOB = Buffer.from(ENCODED_SECRET).toString('base64url');
+
+test('base64-encoded secret found via decoded view', () => {
+    const m = buildMatcher(defaultPatterns);
+    const findings = m.matchRecord('data', B64_BLOB, 'string', m.entropy(B64_BLOB));
+    const valueFindings = findings.filter((f) => f.matched_pattern === 'sk-[A-Za-z0-9]{32,}');
+    assert.strictEqual(valueFindings.length, 1);
+    assert.strictEqual(valueFindings[0].severity, 'high');
+    assert.strictEqual(valueFindings[0].confidence, 0.9);
+    assert.strictEqual(valueFindings[0].value_preview, ENCODED_SECRET);
+    // The raw blob is itself opaque high entropy: a second, medium finding.
+    assert.ok(findings.some((f) => f.matched_pattern === 'entropy_opaque'));
+});
+
+test('percent-encoded secret found via decoded view', () => {
+    const m = buildMatcher(defaultPatterns);
+    const findings = m.matchRecord('data', 'sk-Zx9%51w7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz', 'string', 0);
+    const valueFindings = findings.filter((f) => f.matched_pattern === 'sk-[A-Za-z0-9]{32,}');
+    assert.strictEqual(valueFindings.length, 1);
+    assert.strictEqual(valueFindings[0].confidence, 0.9);
+});
+
+test('JSON-wrapped secrets found via decoded views', () => {
+    const m = buildMatcher(defaultPatterns);
+    // A JSON string wrapping a base64 blob (two decode rounds) and a JSON
+    // object whose leaf is the blob.
+    for (const value of [JSON.stringify(B64_BLOB), JSON.stringify({ k: B64_BLOB })]) {
+        const findings = m.matchRecord('data', value, 'string', 0);
+        const valueFindings = findings.filter((f) => f.matched_pattern === 'sk-[A-Za-z0-9]{32,}');
+        assert.strictEqual(valueFindings.length, 1);
+        assert.strictEqual(valueFindings[0].confidence, 0.9);
+    }
+});
+
+test('malformed percent escape is not decoded', () => {
+    const m = buildMatcher(defaultPatterns);
+    // decodeURIComponent throws all-or-nothing on a bad escape: no view,
+    // no findings, no crash.
+    const findings = m.matchRecord('data', 'sk-%zzZx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz', 'string', 0);
     assert.strictEqual(findings.length, 0);
+});
+
+test('URL-shaped high-entropy value does not fire opaque tier', () => {
+    const m = buildMatcher(defaultPatterns);
+    const url = 'https://' + 'aB3xK9mP2qR7'.repeat(3);
+    assert.ok(m.entropy(url) >= 4.0);
+    assert.strictEqual(m.matchRecord('buildId', url, 'string', m.entropy(url)).length, 0);
+});
+
+test('exclusion pattern sees the raw value only', () => {
+    const cfg = { ...defaultPatterns, exclusions: ['c2st'] };
+    const m = buildMatcher(cfg);
+    // The blob's decoded view would match, but the exclusion tests the raw
+    // value: suppressed.
+    assert.strictEqual(m.matchRecord('data', B64_BLOB, 'string', 0).length, 0);
+});
+
+test('pathological values complete without blowing up', () => {
+    const m = buildMatcher(defaultPatterns);
+    // 10k alphanumerics and deeply nested JSON: capped normalization keeps
+    // the walk bounded.
+    const big = 'A'.repeat(10000);
+    assert.ok(Array.isArray(m.matchRecord('data', big, 'string', m.entropy(big))));
+    let deep = 'x';
+    for (let i = 0; i < 200; i++) deep = '[' + deep + ']';
+    assert.ok(Array.isArray(m.matchRecord('data', deep, 'string', 0)));
 });
 
 test('exclusion pattern suppresses findings', () => {
