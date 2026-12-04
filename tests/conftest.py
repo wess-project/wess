@@ -127,6 +127,9 @@ class _Handler(BaseHTTPRequestHandler):
     - ``/apache``: serves the index page with a ``Server: Apache/2.4.49
       (Ubuntu)`` header for fingerprinting tests.
     - ``/wp-admin``: a 200 HTML response on a suspicious path.
+    - ``/cookies.html``: adds ``Set-Cookie`` headers (HttpOnly + explicit
+      SameSite, plain + explicit SameSite, plain + no SameSite) so the
+      cookie audit has server-set cookies to classify.
     """
 
     def do_GET(self) -> None:
@@ -157,6 +160,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Server", server_header)
+        if path == "/cookies.html":
+            # Server-set cookies for the cookie audit: the HttpOnly session
+            # id (low entropy, non-credential name) and the plain preference
+            # cookie carry explicit SameSite attributes, so both stay
+            # finding-free. legacy_pref sends no SameSite at all: Chromium's
+            # jar reports it as Lax and only the header text reveals the
+            # absence, so it is the one cookie here that must earn a
+            # missing_samesite finding. Their names let the audit classify
+            # server-set vs script-set provenance.
+            self.send_header("Set-Cookie", "php_session_id=abcdef123456abcdef; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Set-Cookie", "theme=dark; Path=/; SameSite=Lax")
+            self.send_header("Set-Cookie", "legacy_pref=on; Path=/")
         self.end_headers()
         self.wfile.write(body)
 

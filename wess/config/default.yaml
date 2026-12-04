@@ -151,6 +151,20 @@ walker:
   follow_iframes: true
   follow_shadow_dom: true
 
+# Client-side storage audit: the data the site leaves in the scan's own
+# browser context. The first shipped surface is cookies — every cookie that
+# affects the scanned URL (context.cookies([url]), HttpOnly ones included)
+# is matched with the same
+# secrets engine (key/value patterns + entropy) and checked for flag
+# hygiene. Web Storage, IndexedDB, Cache API, OPFS and quota/persistence
+# land in later phases and join `surfaces`.
+storage:
+  enabled: true             # master switch for the storage audit
+  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies)
+    - cookies
+  cookie_check_flags: true  # false: keep secret matching, skip flag-hygiene findings (HttpOnly/Secure/SameSite/Domain/expiry/CHIPS/prefixes)
+  cookie_max_lifetime_days: 365  # flag a cookie whose remaining lifetime exceeds this many days
+
 cache:
   db_path: ~/.wess/cve_cache.db
   nvd_api_key: ""
@@ -206,4 +220,6 @@ risk_mapping:
   vuln_header: "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation."
   cve_match: "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."
+  storage_secret: "A live secret (or a credential-bearing key carrying a high-entropy value) was found in client-side storage, where any script running on the page — including an injected XSS payload — can read it directly."
+  cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) or carries risky cookie state — an over-broad Domain scope, a very long lifetime, CHIPS partitioning, __Host-/__Secure- prefix misuse, or SameSite=None without Secure — so page scripts, plain-HTTP transport, or cross-site requests can expose it."
   default: "A security finding was detected; review the detail and location for the context needed to triage it."

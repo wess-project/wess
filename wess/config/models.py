@@ -41,6 +41,12 @@ OUTPUT_FORMATS = ("console", "csv", "json", "html")
 #: Accepted ``sync-cache --source`` values: which CVE feeds to pull.
 CVE_SOURCES = ("nvd", "github-advisory", "all")
 
+#: Storage surfaces the client-side storage audit ships.  ``cookies`` is the
+#: first slice; later phases (Web Storage, IndexedDB, Cache API, OPFS,
+#: quota/persistence) extend this tuple, and a ``--config`` file may only name
+#: surfaces that exist.
+STORAGE_SURFACES = ("cookies",)
+
 # ---------------------------------------------------------------------------
 # JS pattern validation
 # ---------------------------------------------------------------------------
@@ -157,6 +163,34 @@ class WalkerConfig(SectionModel):
     follow_shadow_dom: bool
 
 
+class StorageConfig(SectionModel):
+    """Client-side storage audit (first surface: cookies).
+
+    The audit reads the scan's own browser context after the page has
+    settled: every cookie the browser would send to the scanned URL
+    (``context.cookies([url])``, HttpOnly ones included) is matched with
+    the same ``secrets`` patterns and then checked for flag hygiene.
+    ``surfaces`` gates which surfaces are probed; the
+    remaining storage surfaces (Web Storage, IndexedDB, Cache API, OPFS,
+    quota) land in later phases and extend :data:`STORAGE_SURFACES`.
+    """
+
+    SECTION: ClassVar[str] = "storage"
+
+    enabled: bool
+    surfaces: list[str]
+    cookie_check_flags: bool
+    cookie_max_lifetime_days: int = Field(gt=0)
+
+    @field_validator("surfaces")
+    @classmethod
+    def _validate_surfaces(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if name not in STORAGE_SURFACES:
+                raise ValueError(f"must be one of {', '.join(STORAGE_SURFACES)}, got: {name!r}")
+        return value
+
+
 class CliScanSettings(SectionModel):
     """Knobs the ``wess scan`` command applies to a run.
 
@@ -247,6 +281,7 @@ class ScanConfig(BaseModel):
     secrets: SecretPatterns
     network: NetworkConfig
     walker: WalkerConfig
+    storage: StorageConfig
     cache: CacheConfig
 
     #: Command defaults (output format, sources, cache freshness), so
@@ -375,6 +410,8 @@ class RiskMapping(SectionModel):
     vuln_header: str = Field(min_length=1)
     vuln_path: str = Field(min_length=1)
     cve_match: str = Field(min_length=1)
+    storage_secret: str = Field(min_length=1)
+    cookie_flags: str = Field(min_length=1)
     default: str = Field(min_length=1)
 
     def describe(self, finding_type: str) -> str:

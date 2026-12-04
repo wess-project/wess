@@ -30,6 +30,7 @@ precedence rules and the validation constraints table.
 | `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
 | `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
+| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (first surface: cookies). |
 | `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
 | `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
@@ -82,6 +83,40 @@ performance knobs: the walk runs in the page context and its cost scales with
 | `skip_prototypes` | bool | `true` | Skip prototype-chain properties when traversing. `false` would also inspect inherited members — far more properties, mostly noise, and slower. |
 | `follow_iframes` | bool | `true` | Descend into same-origin iframes (cross-origin iframes throw on access and are skipped). `false` limits the walk to the top frame. |
 | `follow_shadow_dom` | bool | `true` | Descend into open `shadowRoot`s. Reading `shadowRoot` is guarded: cross-origin frames throw `SecurityError` and are skipped. `false` skips shadow roots entirely. |
+
+## `storage` (`StorageConfig`)
+
+Client-side storage audit: what the site leaves in the scan's own browser
+context. The first shipped surface is **cookies** — read after the page has
+settled through Playwright (`context.cookies([url])`, scoped to the scanned
+URL so script-readability claims stay truthful; **HttpOnly** cookies
+`document.cookie` cannot see are still in view), matched with the same
+[`secrets`](#secrets-secretpatterns) engine (key/value patterns + entropy),
+and checked for flag hygiene. Secret hits yield `storage_secret` findings
+(severity/confidence inherited from the match tier). The hygiene checks
+yield `cookie_flags` findings (medium, 0.8): missing `HttpOnly` on a
+credential-like cookie readable by page scripts (corroborated by the
+`document.cookie` / `cookieStore` view), a missing `Secure` flag on an
+HTTPS target, `SameSite=None` — including the `SameSite=None` without
+`Secure` combination browsers reject — or a `SameSite` attribute the server
+never sent (the absence read from the captured `Set-Cookie` headers,
+because Chromium's jar normalizes attribute-less cookies to `Lax`); plus an
+over-broad `Domain` scope, a remaining lifetime over
+`cookie_max_lifetime_days`, CHIPS `PartitionKey` state, and
+`__Host-`/`__Secure-` prefix violations (browsers enforce the prefix rules
+on live `Set-Cookie`, so those surface seeded or foreign-engine jar state).
+Each detail names provenance: *server-set* (the name appeared in a captured
+`Set-Cookie` response header) or *script-set*. Web Storage, IndexedDB,
+Cache API, OPFS and quota/persistence land in later phases and join
+`surfaces`; naming a surface the shipped audit cannot run aborts the config
+load.
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings. |
+| `surfaces` | list[str] | `["cookies"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently only `cookies`); empty list disables the cookie audit without touching the master switch. |
+| `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
+| `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 
 ## `cli` (`CliSettings`)
 
@@ -277,4 +312,6 @@ for any finding type the section does not name.
 | `vuln_header` | str | see `wess/config/default.yaml` | Risk text for `vuln_header` findings. |
 | `vuln_path` | str | see `wess/config/default.yaml` | Risk text for `vuln_path` findings. |
 | `cve_match` | str | see `wess/config/default.yaml` | Risk text for `cve_match` findings. |
+| `storage_secret` | str | see `wess/config/default.yaml` | Risk text for `storage_secret` findings. |
+| `cookie_flags` | str | see `wess/config/default.yaml` | Risk text for `cookie_flags` findings. |
 | `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |

@@ -1,0 +1,448 @@
+"""Unit tests for the client-side storage audit (cookie surface).
+
+Covers the Python secret matcher mirror (``secret_match.py``), the pure
+cookie audit (``audit_cookies`` on plain dicts), the script-cookie
+(``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, and
+the ``StorageScanner`` adapter.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from wess.config.models import RiskMapping, SecretPatterns, StorageConfig
+from wess.core.network import NetworkRecord
+from wess.core.scanner.secret import Finding
+from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
+from wess.core.scanner.storage import (
+    SetCookieObservations,
+    StorageScanner,
+    audit_cookies,
+    inspect_set_cookie_headers,
+    script_cookie_names,
+)
+
+#: 40 distinct-ish chars: Shannon entropy ~4.82 > the shipped 4.0 threshold.
+HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
+#: Matches the shipped AKIA value pattern; entropy ~3.7 < 4.0 (no entropy tier).
+AKIA = "AKIAIOSFODNN7EXAMPLE"
+
+
+def make_secrets(**overrides: Any) -> SecretPatterns:
+    return SecretPatterns._from_default_config(overrides)
+
+
+def make_storage(**overrides: Any) -> StorageConfig:
+    return StorageConfig._from_default_config(overrides)
+
+
+def cookie(name: str, value: str, **flags: Any) -> dict[str, Any]:
+    """One Playwright ``context.cookies()`` entry with sane Chromium defaults."""
+    return {"name": name, "value": value, "domain": ".example.com", "path": "/", "sameSite": "Lax", **flags}
+
+
+def audit(
+    cookies: list[dict[str, Any]],
+    *,
+    js_names: list[str] | None = None,
+    server_set: list[str] | None = None,
+    samesite_absent: list[str] | None = None,
+    url: str = "http://example.com",
+    storage_cfg: StorageConfig | None = None,
+    secret_cfg: SecretPatterns | None = None,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Run the audit; by default the script view sees every cookie (nothing is HttpOnly)."""
+    names = js_names if js_names is not None else [str(c.get("name", "")) for c in cookies]
+    observations = SetCookieObservations(
+        seen=frozenset(server_set or ()), samesite_absent=frozenset(samesite_absent or ())
+    )
+    return audit_cookies(
+        cookies, names, observations, url, storage_cfg or make_storage(), secret_cfg or make_secrets(), now
+    )
+
+
+class TestSecretMatcher:
+    """The Python engine must mirror secret_matcher.js tiers and wording."""
+
+    def test_key_tier(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("apiKey", "short")
+        assert [(m.finding_type, m.severity, m.confidence) for m in matches] == [("secret_key", "medium", 0.5)]
+        # (?i) prefix is consumed as a flag, like the JS matcher: the
+        # reported pattern is the source without it, matching mixed case.
+        assert matches[0].matched_pattern == "(password|passwd|pwd|api[_-]?key|secret|token|auth)"
+        assert matches[0].detail == "Key 'apiKey' matches secret pattern"
+        assert SecretMatcher(make_secrets()).key_matches("API_TOKEN")
+
+    def test_value_tier(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("aws_cred", AKIA)
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+        assert "AKIA[A-Z0-9]{16}" in [m.matched_pattern for m in matches]
+
+    def test_entropy_tier_needs_secret_key(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        hits = [m for m in matcher.match("auth_token", HIGH_ENTROPY) if m.matched_pattern == "entropy"]
+        assert [(m.severity, m.confidence) for m in hits] == [("high", 0.7)]
+        assert "H=4.82" in hits[0].detail
+        assert matcher.match("buildId", HIGH_ENTROPY) == []
+
+    def test_short_value_is_never_entropy_flagged(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("token", "aX9")
+        assert [m for m in matches if m.matched_pattern == "entropy"] == []
+
+    def test_exclusions_win(self) -> None:
+        matcher = SecretMatcher(make_secrets(exclusions=["placeholder"]))
+        assert matcher.match("apiKey", "placeholder-value") == []
+        assert matcher.match("apiKey-placeholder", "x") == []
+
+    def test_preview_is_capped(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("token", "t" * (PREVIEW_LIMIT + 220))
+        assert all(len(m.value_preview) == PREVIEW_LIMIT for m in matches)
+
+    def test_key_matches_gates_httponly_check(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        assert matcher.key_matches("session_token")
+        assert not matcher.key_matches("user_pref")
+
+    def test_javascript_only_pattern_is_skipped_not_fatal(self) -> None:
+        # (?<name>) is valid JS the config validator passes through but
+        # Python's re cannot compile: the matcher skips it instead of
+        # crashing the audit.
+        matcher = SecretMatcher(make_secrets(key_patterns=["(?<grp>token)"]))
+        assert matcher.key_matches("token") is False
+        assert matcher.match("token", "x") == []
+
+    def test_entropy_matches_jshandler_computation(self) -> None:
+        # -sum(p*log2(p)): four distinct chars -> exactly 2 bits/char;
+        # below min_length the matcher returns 0.
+        assert SecretMatcher.entropy("abcd", 1) == pytest.approx(2.0)
+        assert SecretMatcher.entropy("abcd", 16) == 0.0
+
+
+def make_record(headers: list[dict[str, str]]) -> NetworkRecord:
+    return NetworkRecord(
+        request_id="req-0001",
+        method="GET",
+        url="http://example.com/",
+        resource_type="document",
+        request_headers={},
+        response_status=200,
+        response_headers={},
+        response_header_list=headers,
+        response_body_preview="",
+        timestamp_ms=0.0,
+        initiator_type="parser",
+    )
+
+
+class TestInspectSetCookieHeaders:
+    def test_extracts_names_and_samesite_presence(self) -> None:
+        record = make_record(
+            [
+                {"name": "set-cookie", "value": "session=abc; Path=/; HttpOnly"},
+                {"name": "set-cookie", "value": "theme = dark ; Path=/; SameSite=Lax"},
+                {"name": "server", "value": "Apache/2.4.49"},
+            ]
+        )
+        obs = inspect_set_cookie_headers([record])
+        assert obs.seen == frozenset({"session", "theme"})
+        # session never sent SameSite; theme sent it explicitly.
+        assert obs.samesite_absent == frozenset({"session"})
+
+    def test_multiple_records_and_header_case(self) -> None:
+        r1 = make_record([{"name": "Set-Cookie", "value": "a=1"}])
+        r2 = make_record(
+            [
+                {"name": "set-cookie", "value": "=novalue"},
+                {"name": "set-cookie", "value": "b=2; Secure; samesite=none"},
+            ]
+        )
+        obs = inspect_set_cookie_headers([r1, r2])
+        assert obs.seen == frozenset({"a", "b"})
+        # Attribute names are case-insensitive; the value-less entry is skipped.
+        assert obs.samesite_absent == frozenset({"a"})
+
+    def test_samesite_text_in_value_is_not_the_attribute(self) -> None:
+        record = make_record([{"name": "set-cookie", "value": "data=SameSite=x; note=SameSite=none; Path=/"}])
+        obs = inspect_set_cookie_headers([record])
+        assert obs.seen == frozenset({"data"})
+        # Only attributes after the name/value pair count, case-insensitively.
+        assert obs.samesite_absent == frozenset({"data"})
+
+    def test_any_line_with_samesite_counts_for_the_name(self) -> None:
+        record = make_record(
+            [
+                {"name": "set-cookie", "value": "a=1; Path=/"},
+                {"name": "set-cookie", "value": "a=2; Path=/; SameSite=Strict"},
+            ]
+        )
+        obs = inspect_set_cookie_headers([record])
+        assert obs.seen == frozenset({"a"})
+        assert obs.samesite_absent == frozenset()
+
+
+class TestAuditCookiesSecrets:
+    """The secrets engine applied to cookie names/values -> storage_secret."""
+
+    def test_high_entropy_token_cookie(self) -> None:
+        findings = audit([cookie("auth_token", HIGH_ENTROPY)])
+        secrets = [f for f in findings if f["finding_type"] == "storage_secret"]
+        # Credential-like name: key tier plus entropy tier, flags after.
+        assert [(f["severity"], f["confidence"]) for f in secrets] == [("medium", 0.5), ("high", 0.7)]
+        assert [f["matched_pattern"] for f in findings if f["finding_type"] == "cookie_flags"] == ["missing_httponly"]
+        secret = secrets[1]
+        assert secret["location"] == "cookie:auth_token"
+        assert secret["value_preview"] == HIGH_ENTROPY
+        assert secret["source"] == "storage"
+
+    def test_known_format_value(self) -> None:
+        findings = [f for f in audit([cookie("api_key", AKIA)]) if f["finding_type"] == "storage_secret"]
+        assert {f["matched_pattern"] for f in findings} == {
+            "(password|passwd|pwd|api[_-]?key|secret|token|auth)",
+            "AKIA[A-Z0-9]{16}",
+        }
+        assert max(f["confidence"] for f in findings) == 0.9
+
+    def test_boring_cookie_yields_nothing(self) -> None:
+        assert audit([cookie("prefs", "light")]) == []
+
+    def test_httponly_cookie_still_matched(self) -> None:
+        # HttpOnly hides the cookie from document.cookie, not from the audit:
+        # context.cookies() hands it over with its flags.
+        findings = audit([cookie("api_key", AKIA, httpOnly=True)], js_names=[])
+        secrets = [f for f in findings if f["finding_type"] == "storage_secret"]
+        assert max(f["confidence"] for f in secrets) == 0.9
+        assert [f for f in findings if f["finding_type"] == "cookie_flags"] == []
+
+    def test_exclusion_config_suppresses_secrets_not_flags(self) -> None:
+        # Exclusions silence the secret tiers; flag hygiene is independent
+        # of the secrets engine and stays reported.
+        findings = audit(
+            [cookie("auth_token", "placeholder-" + HIGH_ENTROPY)], secret_cfg=make_secrets(exclusions=["placeholder"])
+        )
+        assert {f["finding_type"] for f in findings} == {"cookie_flags"}
+
+
+class TestAuditCookiesFlags:
+    """HttpOnly / Secure / SameSite hygiene -> cookie_flags."""
+
+    def test_script_readable_credential_cookie_flagged(self) -> None:
+        findings = audit([cookie("session_token", "abc123")])
+        flags = [f for f in findings if f["finding_type"] == "cookie_flags"]
+        assert [f["matched_pattern"] for f in flags] == ["missing_httponly"]
+        assert flags[0]["severity"] == "medium" and flags[0]["confidence"] == 0.8
+        assert flags[0]["value_preview"] == ""
+        assert "readable by page scripts" in flags[0]["detail"]
+
+    def test_httponly_credential_cookie_not_flagged(self) -> None:
+        findings = audit([cookie("session_token", "abc123", httpOnly=True)], js_names=[])
+        assert [f for f in findings if f["finding_type"] == "cookie_flags"] == []
+
+    def test_httponly_cookie_visible_in_document_cookie_is_flagged(self) -> None:
+        # Jar inconsistency: flagged HttpOnly yet scripts read it anyway.
+        findings = audit([cookie("session_token", "abc123", httpOnly=True)], js_names=["session_token"])
+        assert [f["matched_pattern"] for f in findings if f["finding_type"] == "cookie_flags"] == ["missing_httponly"]
+
+    def test_non_credential_name_never_needs_httponly(self) -> None:
+        findings = audit([cookie("ui_theme", "dark")])
+        assert findings == []
+
+    def test_secure_check_only_on_https_targets(self) -> None:
+        on_https = audit([cookie("prefs", "light")], url="https://example.com")
+        assert [f["matched_pattern"] for f in on_https] == ["missing_secure"]
+        assert [f["matched_pattern"] for f in on_https if f["finding_type"] == "cookie_flags"] == ["missing_secure"]
+
+        secure_ok = audit([cookie("prefs", "light", secure=True)], url="https://example.com")
+        assert secure_ok == []
+
+        on_http = audit([cookie("prefs", "light")], url="http://example.com")
+        assert on_http == []
+
+    def test_samesite_none_flagged(self) -> None:
+        none_site = audit([cookie("prefs", "light", sameSite="None", secure=True)], url="https://example.com")
+        assert [f["matched_pattern"] for f in none_site] == ["samesite_none"]
+
+    def test_missing_samesite_from_header_absence(self) -> None:
+        # Chromium normalizes attribute-less cookies to Lax in the jar, so
+        # the observable signal is the captured Set-Cookie header never
+        # carrying SameSite — samesite_absent carries exactly that.
+        missing = audit(
+            [cookie("prefs", "light")], server_set=["prefs"], samesite_absent=["prefs"], url="http://example.com"
+        )
+        flags = [f for f in missing if f["finding_type"] == "cookie_flags"]
+        assert [f["matched_pattern"] for f in flags] == ["missing_samesite"]
+        assert flags[0]["detail"] == "Cookie 'prefs' (.example.com/) has no SameSite attribute (server-set)"
+
+    def test_samesite_lax_is_quiet(self) -> None:
+        # Jar Lax with the attribute explicitly sent — or a script-set
+        # cookie, whose attributes are unobservable — is nothing to report.
+        assert audit([cookie("prefs", "light")], url="http://example.com") == []
+
+    def test_cookie_check_flags_off_keeps_secrets(self) -> None:
+        findings = audit([cookie("auth_token", HIGH_ENTROPY)], storage_cfg=make_storage(cookie_check_flags=False))
+        assert {f["finding_type"] for f in findings} == {"storage_secret"}
+
+
+class TestAuditCookiesScopeAndState:
+    """Domain breadth, expiry, CHIPS partitioning, prefix misuse, SameSite=None combos."""
+
+    def test_broad_domain_flagged_for_subdomain_target(self) -> None:
+        findings = audit([cookie("prefs", "light", domain=".example.com")], url="http://app.example.com")
+        assert [f["matched_pattern"] for f in findings] == ["broad_domain"]
+
+    def test_broad_domain_quiet_when_domain_equals_host(self) -> None:
+        assert audit([cookie("prefs", "light", domain=".example.com")]) == []
+
+    def test_broad_domain_quiet_for_single_label_domain(self) -> None:
+        findings = audit([cookie("prefs", "light", domain="intranet")], url="http://host.intranet")
+        assert findings == []
+
+    def test_long_expiry_flagged_over_threshold(self) -> None:
+        now = 1_800_000_000.0
+        findings = audit([cookie("prefs", "light", expires=now + 400 * 86400)], now=now)
+        assert [f["matched_pattern"] for f in findings] == ["long_expiry"]
+        assert "over the 365-day limit" in findings[0]["detail"]
+
+    def test_session_cookie_never_flagged_for_expiry(self) -> None:
+        assert audit([cookie("prefs", "light", expires=-1)]) == []
+
+    def test_expiry_at_threshold_is_quiet(self) -> None:
+        # Strictly-over: exactly 365 days of remaining life is fine.
+        now = 1_800_000_000.0
+        assert audit([cookie("prefs", "light", expires=now + 365 * 86400)], now=now) == []
+
+    def test_partitioned_cookie_flagged(self) -> None:
+        findings = audit([cookie("prefs", "light", partitionKey="https://other.example")])
+        assert [f["matched_pattern"] for f in findings] == ["chips_partitioned"]
+        assert "top-level site https://other.example" in findings[0]["detail"]
+
+    def test_unpartitioned_cookie_quiet(self) -> None:
+        assert audit([cookie("prefs", "light", partitionKey=None)]) == []
+
+    def test_samesite_none_insecure_flagged(self) -> None:
+        findings = audit([cookie("prefs", "light", sameSite="None", secure=False)], url="http://example.com")
+        assert [f["matched_pattern"] for f in findings] == ["samesite_none_insecure"]
+
+    def test_host_prefix_violations_flagged(self) -> None:
+        findings = audit(
+            [cookie("__Host-prefs", "light", secure=False, domain="example.com", path="/app")],
+            url="http://example.com",
+        )
+        assert [f["matched_pattern"] for f in findings] == ["host_prefix_misuse"]
+        detail = findings[0]["detail"]
+        assert "missing Secure" in detail
+        assert "Path must be /" in detail
+        assert "Domain attribute" not in detail
+
+    def test_host_prefix_domain_attribute_flagged(self) -> None:
+        findings = audit(
+            [cookie("__Host-prefs", "light", secure=True, domain=".example.com")], url="https://example.com"
+        )
+        assert [f["matched_pattern"] for f in findings] == ["host_prefix_misuse"]
+        assert "Domain attribute present" in findings[0]["detail"]
+
+    def test_well_formed_host_prefix_quiet(self) -> None:
+        assert audit([cookie("__Host-prefs", "light", secure=True, domain="example.com")]) == []
+
+    def test_secure_prefix_missing_secure_flagged(self) -> None:
+        findings = audit(
+            [cookie("__Secure-prefs", "light", secure=False, domain="example.com")], url="http://example.com"
+        )
+        assert [f["matched_pattern"] for f in findings] == ["secure_prefix_misuse"]
+
+    def test_secure_prefix_with_secure_quiet(self) -> None:
+        assert audit([cookie("__Secure-prefs", "light", secure=True, domain="example.com")]) == []
+
+    def test_flags_off_skips_scope_and_state_checks(self) -> None:
+        now = 1_800_000_000.0
+        findings = audit(
+            [
+                cookie("prefs", "light", domain=".example.com", expires=now + 400 * 86400),
+                cookie("__Host-prefs", "light", secure=False, path="/app"),
+            ],
+            url="http://app.example.com",
+            now=now,
+            storage_cfg=make_storage(cookie_check_flags=False),
+        )
+        assert findings == []
+
+
+class TestAuditCookiesProvenance:
+    def test_server_set_versus_script_set(self) -> None:
+        findings = audit(
+            [cookie("session_token", "abc123", httpOnly=True), cookie("auth_token", HIGH_ENTROPY)],
+            js_names=["auth_token"],
+            server_set=["session_token"],
+        )
+        httponly = [f for f in findings if f["matched_pattern"] == "missing_httponly"]
+        # Only the script-set cookie is script-readable -> only it is flagged;
+        # and the server-set cookie's secret finding names its provenance.
+        assert [f["detail"] for f in httponly] == [
+            "Credential-like cookie 'auth_token' (.example.com/) is readable by page scripts "
+            "(missing HttpOnly) (script-set)"
+        ]
+        secrets = {f["location"]: f["detail"] for f in findings if f["finding_type"] == "storage_secret"}
+        assert secrets["cookie:session_token"].endswith("(server-set)")
+        assert secrets["cookie:auth_token"].endswith("(script-set)")
+
+    def test_cookieless_input_is_clean(self) -> None:
+        assert audit([]) == []
+        assert audit([{"value": "no name"}]) == []
+
+
+class TestScriptCookieNames:
+    async def test_returns_names_from_evaluation(self) -> None:
+        page = AsyncMock()
+        page.evaluate = AsyncMock(return_value=["a", "b"])
+        assert await script_cookie_names(page) == ["a", "b"]
+        page.evaluate.assert_awaited_once()
+
+    async def test_evaluation_failure_degrades_to_empty(self) -> None:
+        page = AsyncMock()
+        page.evaluate = AsyncMock(side_effect=RuntimeError("closed"))
+        assert await script_cookie_names(page) == []
+
+    async def test_non_list_result_degrades_to_empty(self) -> None:
+        page = AsyncMock()
+        page.evaluate = AsyncMock(return_value=None)
+        assert await script_cookie_names(page) == []
+
+
+class TestStorageScanner:
+    def _raw(self, finding_type: str, severity: str, confidence: float) -> dict[str, object]:
+        return {
+            "finding_type": finding_type,
+            "severity": severity,
+            "confidence": confidence,
+            "location": "cookie:auth_token",
+            "detail": "d",
+            "value_preview": "v",
+            "matched_pattern": "p",
+            "source": "storage",
+        }
+
+    def test_storage_findings_get_their_risk_texts(self, risk_mapping: RiskMapping) -> None:
+        findings = StorageScanner(risk_mapping).scan(
+            [self._raw("storage_secret", "high", 0.9), self._raw("cookie_flags", "medium", 0.8)]
+        )
+        assert [f.finding_type for f in findings] == ["storage_secret", "cookie_flags"]  # severity-sorted
+        assert {f.risk for f in findings} == {
+            risk_mapping.describe("storage_secret"),
+            risk_mapping.describe("cookie_flags"),
+        }
+        assert findings[0].risk != risk_mapping.describe("secret_value")  # own texts, not the JS-walk ones
+
+    def test_source_survives_conversion(self, risk_mapping: RiskMapping) -> None:
+        findings = StorageScanner(risk_mapping).scan([self._raw("cookie_flags", "medium", 0.8)])
+        assert findings[0].source == "storage"
+
+    def test_malformed_entry_is_skipped(self, risk_mapping: RiskMapping) -> None:
+        good = self._raw("cookie_flags", "medium", 0.8)
+        findings: list[Finding] = StorageScanner(risk_mapping).scan([good, {"finding_type": "cookie_flags"}])
+        assert len(findings) == 1
+
+    def test_shipped_risk_texts_cover_storage_types(self, risk_mapping: RiskMapping) -> None:
+        assert risk_mapping.storage_secret and risk_mapping.cookie_flags

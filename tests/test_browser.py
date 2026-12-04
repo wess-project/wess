@@ -101,6 +101,26 @@ class TestTitle:
             assert await ctrl.title() == "Hello"
 
 
+class TestCookies:
+    async def test_cookies_delegates_to_context(self) -> None:
+        # context.cookies([url]) — not document.cookie — is the audit's
+        # source: HttpOnly cookies and the authoritative flags, scoped to
+        # the scanned URL so script-readability claims stay truthful.
+        factory, _pw, _browser, context, _page = make_mock_stack()
+        jar = [{"name": "session_token", "value": "abc", "httpOnly": True, "secure": True, "sameSite": "Lax"}]
+        context.cookies = AsyncMock(return_value=jar)
+        with patch("wess.core.browser.async_playwright", return_value=factory):
+            ctrl = BrowserController()
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
+            assert await ctrl.cookies("https://example.com/page") == jar
+        context.cookies.assert_awaited_once_with(["https://example.com/page"])
+
+    async def test_cookies_before_start_raises(self) -> None:
+        ctrl = BrowserController()
+        with pytest.raises(RuntimeError, match="start"):
+            await ctrl.cookies("https://example.com")
+
+
 class TestStop:
     async def test_stop_closes_in_order(self) -> None:
         factory, playwright, browser, context, _ = make_mock_stack()

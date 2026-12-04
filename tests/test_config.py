@@ -26,6 +26,7 @@ from wess.config.models import (
     ScanConfig,
     SecretPatterns,
     SectionModel,
+    StorageConfig,
     SyncFeedSettings,
     WalkerConfig,
     validate_js_pattern,
@@ -203,6 +204,25 @@ class TestValidation:
     def test_extra_fields_rejected(self) -> None:
         with pytest.raises(ConfigError, match="bogus_field"):
             load_config(None, {"bogus_field": 1})
+
+    def test_storage_surfaces_ship_cookies(self) -> None:
+        storage = StorageConfig._from_default_config()
+        assert storage.enabled is True
+        assert storage.surfaces == ["cookies"]
+        assert storage.cookie_check_flags is True
+        assert storage.cookie_max_lifetime_days == 365
+
+    def test_cookie_max_lifetime_days_must_be_positive(self) -> None:
+        with pytest.raises(ConfigError, match="cookie_max_lifetime_days"):
+            StorageConfig._from_default_config({"cookie_max_lifetime_days": 0})
+
+    def test_storage_unknown_surface_rejected(self) -> None:
+        # Later phases widen STORAGE_SURFACES; a --config may not name a
+        # surface the shipped audit cannot run.
+        with pytest.raises(ConfigError, match="surfaces"):
+            StorageConfig._from_default_config({"surfaces": ["web_storage"]})
+        with pytest.raises(ConfigError, match=r"storage\.surfaces"):
+            load_config(None, {"target_url": "https://x", "storage": {"surfaces": ["indexeddb"]}})
 
     def test_python_named_group_rejected(self) -> None:
         with pytest.raises(ConfigError, match=r"Python-only named groups"):
@@ -533,6 +553,7 @@ SECTION_ACCESSORS = {
     "secrets": SecretPatterns,
     "network": NetworkConfig,
     "walker": WalkerConfig,
+    "storage": StorageConfig,
     "cache": CacheConfig,
     "cache.sync": SyncFeedSettings,
     "cli": CliSettings,

@@ -337,3 +337,65 @@ class TestVulnScan:
         assert "vuln_path" in text
         assert "cve_match" in text
         assert "CVE-2024-0001" in text
+
+
+class TestCookieAudit:
+    """Phase 1 client-side storage audit: the cookie surface."""
+
+    async def test_script_set_token_cookie_found(self, fixture_server: Any, make_cfg: Any) -> None:
+        """cookies.html sets auth_token via document.cookie: entropy secret + missing-HttpOnly flag."""
+        cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        text = console.export_text()
+        assert "storage_secret" in text
+        assert "cookie_flags" in text
+        assert "cookie:auth_token" in text
+        assert "(script-set)" in text
+        # Boring server-set cookies (HttpOnly session id, plain prefs) and a
+        # script-set theme cookie stay finding-free.
+        assert "php_session_id" not in text
+        assert "cookie:theme" not in text
+        assert "cookie:prefs" not in text
+
+    async def test_long_lived_cookie_flagged(self, fixture_server: Any, make_cfg: Any) -> None:
+        """cookies.html sets a max-age cookie past the 365-day limit: the expiry check flags it."""
+        cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "cookie:stale_theme" in text
+        # Console wraps long details; collapse whitespace so the threshold phrase is checked intact.
+        assert "over the 365-day limit" in " ".join(text.split())
+
+    async def test_server_cookie_without_samesite_flagged(self, fixture_server: Any, make_cfg: Any) -> None:
+        """legacy_pref sends no SameSite: the jar says Lax, the captured header reveals the absence."""
+        cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "cookie:legacy_pref" in text
+        assert "no SameSite attribute" in text
+
+    async def test_storage_disabled_suppresses_audit(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/cookies.html", storage={"enabled": False})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "storage_secret" not in text
+        assert "cookie_flags" not in text
+
+    async def test_cookie_surface_deselected_suppresses_audit(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/cookies.html", storage={"surfaces": []})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        assert "storage_secret" not in console.export_text()
+
+    async def test_cookie_check_flags_off_keeps_secrets(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/cookies.html", storage={"cookie_check_flags": False})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "storage_secret" in text
+        assert "cookie_flags" not in text

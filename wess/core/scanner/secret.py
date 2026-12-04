@@ -34,14 +34,15 @@ _SEVERITY_ALIASES: dict[str, str] = {"moderate": "medium", "informational": "inf
 class Finding:
     """A single security finding produced by the scan."""
 
-    finding_type: str  # "secret_key" | "secret_value" | "vuln_header" | "vuln_path" | "cve_match"
+    # secret_* | vuln_header/vuln_path/cve_match | storage_secret/cookie_flags
+    finding_type: str
     severity: str  # "critical" | "high" | "medium" | "low" | "info"
     confidence: float  # 0.0 - 1.0
-    location: str  # JS path or URL
+    location: str  # JS path, URL, or "cookie:<name>"
     detail: str  # human-readable description
     value_preview: str  # truncated (<=80 chars), never full secret
     matched_pattern: str  # which pattern fired
-    source: str  # "js_walk" | "network" | "interaction"
+    source: str  # "js_walk" | "network" | "storage" | "interaction"
     risk: str  # what the risk related to this finding is (from the injected RiskMapping)
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
     cve: CveDetail | None = None  # structured CVE cache data backing a cve_match finding

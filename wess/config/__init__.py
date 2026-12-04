@@ -14,6 +14,7 @@ from wess.config.loading import load_config, merge_config_data
 from wess.config.models import (
     CVE_SOURCES,
     OUTPUT_FORMATS,
+    STORAGE_SURFACES,
     CacheConfig,
     CliScanSettings,
     CliSettings,
@@ -23,6 +24,7 @@ from wess.config.models import (
     ScanConfig,
     SecretPatterns,
     SectionModel,
+    StorageConfig,
     SyncFeedSettings,
     WalkerConfig,
 )
@@ -30,6 +32,7 @@ from wess.config.models import (
 __all__ = [
     "CVE_SOURCES",
     "OUTPUT_FORMATS",
+    "STORAGE_SURFACES",
     "CacheConfig",
     "CliScanSettings",
     "CliSettings",
@@ -40,6 +43,7 @@ __all__ = [
     "ScanConfig",
     "SecretPatterns",
     "SectionModel",
+    "StorageConfig",
     "SyncFeedSettings",
     "WalkerConfig",
     "load_config",

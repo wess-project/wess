@@ -32,15 +32,17 @@ wess/
 │   │   └── loading.py      # The one layered loader: default.yaml < --config file < flags
 │   ├── core/
 │   │   ├── __init__.py
-│   │   ├── browser.py      # Playwright controller (start/navigate/title/stop)
+│   │   ├── browser.py      # Playwright controller (start/navigate/title/cookies/stop)
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
-│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → report
+│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → cookie audit → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
+│   │       ├── secret_match.py  # Python matcher mirror (cookie data; same tiers & preview policy)
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -60,7 +62,8 @@ wess/
     │       ├── shadow.html     # Shadow DOM + ghp_ secret
     │       ├── exclusions.html # Exclusion pattern + high-entropy non-secret
     │       ├── longpoll.html   # SPA-like: holds a connection open (never idles)
-    │       └── apache.html     # Apache Server header + /wp-admin reference (v0.2)
+    │       ├── apache.html     # Apache Server header + /wp-admin reference (v0.2)
+    │       └── cookies.html    # Script-set cookies: auth_token + long-lived (storage audit)
     ├── node/
     │   └── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     ├── test_config.py      # Config model + validation tests
@@ -72,6 +75,7 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
+    ├── test_storage.py     # Cookie audit + Python matcher mirror tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -107,7 +111,8 @@ without activating the venv.
 
 Scan a single page (plus its iframes/shadow roots). Walks the in-browser JS
 object graph, matches values against secret patterns (regex + Shannon
-entropy), and prints findings.
+entropy), audits the cookies that affect the target URL (secrets +
+HttpOnly/Secure/SameSite hygiene), and prints findings.
 
 ```bash
 uv run wess scan https://example.com \
@@ -238,6 +243,8 @@ risk_mapping:
   vuln_header: "A vulnerable or information-leaking HTTP header ..."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected ..."
   cve_match: "A known vulnerable component version was detected ..."
+  storage_secret: "A live secret (or a credential-bearing key carrying a high-entropy value) was found in client-side storage ..."
+  cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) ..."
   default: "A security finding was detected; review the detail and location ..."
 ```
 
@@ -412,6 +419,11 @@ secrets:
 walker:
   max_depth: 8
   max_properties_per_level: 1000
+storage:
+  enabled: true
+  surfaces:
+    - cookies
+  cookie_check_flags: false
 cli:
   scan:
     output_format: json
@@ -425,7 +437,7 @@ not, so the file's value is used. Config-file values override the shipped
 defaults. Unknown keys in the config file are rejected (Pydantic
 `extra="forbid"`), and so is a field the schema does not have.
 
-For a per-field reference — what each `secrets`, `network`, `walker`, `cache`
+For a per-field reference — what each `secrets`, `network`, `walker`, `storage`, `cache`
 (including the nested `cache.sync` feed-tuning) and `cli` field does and how it
 affects performance — see [`docs/config.md`](docs/config.md).
 
@@ -463,6 +475,7 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`) |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -547,7 +560,29 @@ Constraints enforced per field:
      affected range, fixed version, package identifiers); both are shown
      in every report format. Without a cache DB the scan still emits header and
      path findings.
-6. **Report** — Findings are printed to the console with severity, type,
+6. **Cookie audit** — After the page has populated its storage, the scan
+   audits the cookies that affect the scanned URL (the first client-side
+   storage surface). Every one of them — HttpOnly ones included, via
+   Playwright's `context.cookies([url])`, scoped so a script-readability
+   claim can never overreach — is matched with the same secret engine the
+   walk uses (a Python mirror of the JS matcher: key patterns, value
+   patterns, entropy under a credential-like key) → `storage_secret`
+   findings inheriting the match tier's severity and confidence. Then
+   flag hygiene: a credential-like cookie readable by page scripts
+   (missing `HttpOnly`; corroborated by the `document.cookie` /
+   `cookieStore` view), a missing `Secure` flag on an HTTPS target,
+   `SameSite=None` — including the invalid `SameSite=None` without `Secure`
+   combination — or a `SameSite` attribute the server never sent (the
+   absence read from the captured `Set-Cookie` headers, because Chromium's
+   jar normalizes attribute-less cookies to `Lax`), plus over-broad `Domain`
+   scope, remaining lifetime over `storage.cookie_max_lifetime_days`, CHIPS
+   `PartitionKey` state, and `__Host-`/`__Secure-` prefix violations →
+   `cookie_flags` findings (medium, confidence 0.8). Each detail names
+   provenance — *server-set* (the name appeared in a captured `Set-Cookie`
+   response header) vs *script-set*. Cookie values reach findings only as
+   ≤ 80-char previews, and the audit never modifies the jar. Gated by
+   `storage.enabled` / `storage.surfaces` / `storage.cookie_check_flags`.
+7. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.
    Findings are ranked by descending `(severity, confidence)`: the most

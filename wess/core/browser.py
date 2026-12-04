@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from playwright.async_api import Browser, BrowserContext, Page, Playwright, TimeoutError, async_playwright
+from playwright.async_api import Browser, BrowserContext, Cookie, Page, Playwright, TimeoutError, async_playwright
 
 from wess.config.models import ScanConfig
 from wess.utils.logging import get_logger
@@ -64,6 +64,22 @@ class BrowserController:
 
     async def title(self) -> str:
         return await self.page.title()
+
+    async def cookies(self, url: str) -> list[Cookie]:
+        """Return the cookies that affect *url*, including HttpOnly ones.
+
+        Playwright's serialization of ``context.cookies([url])``: name,
+        value, domain, path, expiry plus the ``httpOnly`` / ``secure`` /
+        ``sameSite`` flags — the full picture ``document.cookie`` cannot
+        see.  Scoped to *url* on purpose: only cookies the browser would
+        send there are within the scanned page's reach, so a "readable by
+        page scripts" claim stays truthful; the unscoped jar can hold
+        third-party cookies no script on the page can touch.  Read-only:
+        the audit never mutates the jar.
+        """
+        if self._context is None:
+            raise RuntimeError("BrowserController.start() was not called")
+        return await self._context.cookies([url])
 
     async def stop(self) -> None:
         """Tear down page -> context -> browser -> playwright, in order."""
