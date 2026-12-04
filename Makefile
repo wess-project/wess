@@ -9,6 +9,7 @@ test-python:
 test-js:
 	@echo "\n==== Running javascript tests\n"
 	node tests/node/secret_matcher.test.js
+	node tests/node/storage_probe.test.js
 
 lint: lint-python lint-js
 

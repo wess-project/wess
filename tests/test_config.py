@@ -205,10 +205,10 @@ class TestValidation:
         with pytest.raises(ConfigError, match="bogus_field"):
             load_config(None, {"bogus_field": 1})
 
-    def test_storage_surfaces_ship_cookies(self) -> None:
+    def test_storage_surfaces_ship_cookies_and_web_storage(self) -> None:
         storage = StorageConfig._from_default_config()
         assert storage.enabled is True
-        assert storage.surfaces == ["cookies"]
+        assert storage.surfaces == ["cookies", "web_storage"]
         assert storage.cookie_check_flags is True
         assert storage.cookie_max_lifetime_days == 365
 
@@ -220,7 +220,7 @@ class TestValidation:
         # Later phases widen STORAGE_SURFACES; a --config may not name a
         # surface the shipped audit cannot run.
         with pytest.raises(ConfigError, match="surfaces"):
-            StorageConfig._from_default_config({"surfaces": ["web_storage"]})
+            StorageConfig._from_default_config({"surfaces": ["opfs"]})
         with pytest.raises(ConfigError, match=r"storage\.surfaces"):
             load_config(None, {"target_url": "https://x", "storage": {"surfaces": ["indexeddb"]}})
 

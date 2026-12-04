@@ -413,3 +413,46 @@ class TestCookieAudit:
         text = console.export_text()
         assert "storage_secret" in text
         assert "cookie_flags" not in text
+
+
+class TestWebStorageProbe:
+    """Phase 3 client-side storage audit: the Web Storage surface."""
+
+    async def test_web_storage_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+        """localStorage/sessionStorage canaries across every matcher tier."""
+        cfg = make_cfg(f"{fixture_server.base_url}/storage.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # Key + value tiers on the planted AWS key.
+        assert "localStorage:apiKey" in text
+        assert "AKIAIOSFODNN7EXAMPLE" in text
+        # Gated entropy tier under a credential-like key.
+        assert "localStorage:auth_token" in text
+        # Opaque tier under a non-credential key.
+        assert "localStorage:buildId" in text
+        # Value tier on the decoded view of the base64-wrapped secret, plus
+        # the opaque tier on the raw blob.
+        assert "sessionStorage:ref" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        # Clean value under a clean key stays silent.
+        assert "localStorage:theme" not in text
+
+    async def test_web_storage_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/storage.html", storage={"surfaces": ["cookies"]})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "storage_secret" not in text
+        assert "localStorage:apiKey" not in text
+
+    async def test_cross_origin_frame_storage_found(self, fixture_server: Any, make_cfg: Any) -> None:
+        """A cross-origin iframe's storage is probed in that frame's own context."""
+        cfg = make_cfg(f"{fixture_server.base_url}/storage_frame.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # The child frame's finding carries its origin as a location suffix.
+        # The finding line wraps after the location token (it fits under 80
+        # columns), so the token stays intact for the substring check.
+        assert "sessionStorage:child_ref@http://localhost" in text

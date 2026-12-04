@@ -34,15 +34,15 @@ wess/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/cookies/stop)
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
-│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → cookie audit → report
+│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → storage audit → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
-│   │       ├── secret_match.py  # Python matcher mirror (cookie data; same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene
+│   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage probe
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -63,9 +63,13 @@ wess/
     │       ├── exclusions.html # Exclusion pattern + high-entropy non-secret
     │       ├── longpoll.html   # SPA-like: holds a connection open (never idles)
     │       ├── apache.html     # Apache Server header + /wp-admin reference (v0.2)
-    │       └── cookies.html    # Script-set cookies: auth_token + long-lived (storage audit)
+    │       ├── cookies.html    # Script-set cookies: auth_token + long-lived (storage audit)
+    │       ├── storage.html    # localStorage/sessionStorage canaries (Web Storage probe)
+    │       ├── storage_frame.html  # Cross-origin iframe parent (storage probe)
+    │       └── storage_child.html  # Cross-origin iframe: sessionStorage secret
     ├── node/
-    │   └── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
+    │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
+    │   └── storage_probe.test.js   # Node tests for the Web Storage probe asset
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
@@ -75,7 +79,7 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Python matcher mirror tests
+    ├── test_storage.py     # Cookie audit + Web Storage probe + Python matcher mirror tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -111,8 +115,9 @@ without activating the venv.
 
 Scan a single page (plus its iframes/shadow roots). Walks the in-browser JS
 object graph, matches values against secret patterns (regex, Shannon
-entropy over raw and decoded forms), audits the cookies that affect the target URL (secrets +
-HttpOnly/Secure/SameSite hygiene), and prints findings.
+entropy over raw and decoded forms), audits client-side storage — cookies
+(secrets + HttpOnly/Secure/SameSite hygiene) and Web Storage
+(localStorage/sessionStorage secrets, probed per frame) — and prints findings.
 
 ```bash
 uv run wess scan https://example.com \
@@ -423,6 +428,7 @@ storage:
   enabled: true
   surfaces:
     - cookies
+    - web_storage
   cookie_check_flags: false
 cli:
   scan:
@@ -475,7 +481,7 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`) |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`) |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -565,28 +571,37 @@ Constraints enforced per field:
      affected range, fixed version, package identifiers); both are shown
      in every report format. Without a cache DB the scan still emits header and
      path findings.
-6. **Cookie audit** — After the page has populated its storage, the scan
-   audits the cookies that affect the scanned URL (the first client-side
-   storage surface). Every one of them — HttpOnly ones included, via
-   Playwright's `context.cookies([url])`, scoped so a script-readability
-   claim can never overreach — is matched with the same secret engine the
-   walk uses (a Python mirror of the JS matcher: key patterns, value
-   patterns, entropy under a credential-like key) → `storage_secret`
-   findings inheriting the match tier's severity and confidence. Then
-   flag hygiene: a credential-like cookie readable by page scripts
-   (missing `HttpOnly`; corroborated by the `document.cookie` /
-   `cookieStore` view), a missing `Secure` flag on an HTTPS target,
-   `SameSite=None` — including the invalid `SameSite=None` without `Secure`
-   combination — or a `SameSite` attribute the server never sent (the
-   absence read from the captured `Set-Cookie` headers, because Chromium's
-   jar normalizes attribute-less cookies to `Lax`), plus over-broad `Domain`
-   scope, remaining lifetime over `storage.cookie_max_lifetime_days`, CHIPS
-   `PartitionKey` state, and `__Host-`/`__Secure-` prefix violations →
-   `cookie_flags` findings (medium, confidence 0.8). Each detail names
-   provenance — *server-set* (the name appeared in a captured `Set-Cookie`
-   response header) vs *script-set*. Cookie values reach findings only as
-   ≤ 80-char previews, and the audit never modifies the jar. Gated by
-   `storage.enabled` / `storage.surfaces` / `storage.cookie_check_flags`.
+6. **Storage audit** — After the page has populated its storage, the scan
+   probes it surface by surface. **Web Storage** first: a read-only probe
+   asset with the JS matcher spliced in is evaluated in every frame's own
+   context — including cross-origin iframes, each matched against its own
+   origin's storage — reporting `localStorage:<key>` /
+   `sessionStorage:<key>` findings (an `@<origin>` suffix labels findings
+   from frames whose origin differs from the page's). Only matched
+   findings cross the IPC boundary, values only as ≤ 80-char previews, and
+   each store is capped at 256 keys per frame — over the cap, the run logs
+   truncation rather than silently dropping keys. **Cookies** next: every
+   one of them — HttpOnly ones included, via Playwright's
+   `context.cookies([url])`, scoped so a script-readability claim can never
+   overreach — is matched with the same secret engine the walk uses (a
+   Python mirror of the JS matcher: key patterns, value patterns, entropy
+   under a credential-like key) → `storage_secret` findings inheriting the
+   match tier's severity and confidence. Then flag hygiene: a credential-like
+   cookie readable by page scripts (missing `HttpOnly`; corroborated by the
+   `document.cookie` / `cookieStore` view), a missing `Secure` flag on an
+   HTTPS target, `SameSite=None` — including the invalid `SameSite=None`
+   without `Secure` combination — or a `SameSite` attribute the server never
+   sent (the absence read from the captured `Set-Cookie` headers, because
+   Chromium's jar normalizes attribute-less cookies to `Lax`), plus
+   over-broad `Domain` scope, remaining lifetime over
+   `storage.cookie_max_lifetime_days`, CHIPS `PartitionKey` state, and
+   `__Host-`/`__Secure-` prefix violations → `cookie_flags` findings
+   (medium, confidence 0.8). Each detail names provenance — *server-set*
+   (the name appeared in a captured `Set-Cookie` response header) vs
+   *script-set*. Cookie values reach findings only as ≤ 80-char previews,
+   and the audit never modifies the jar. Gated by `storage.enabled` and,
+   per surface, `storage.surfaces`; `storage.cookie_check_flags` narrows
+   the cookie surface to secret matching.
 7. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.

@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Cross-Origin Frame Fixture</title></head>
+<body>
+  <p>Cross-origin frame fixture: a same-server, different-hostname iframe.</p>
+  <script>
+    // Different hostname -> different origin (and site): the child gets its
+    // own storage bucket, and the probe must reach it in the child's own
+    // frame context. The port is whatever the fixture server picked.
+    const f = document.createElement('iframe');
+    f.src = location.protocol + '//localhost:' + location.port + '/storage_child.html';
+    document.body.appendChild(f);
+  </script>
+</body>
+</html>

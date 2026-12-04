@@ -152,16 +152,18 @@ walker:
   follow_shadow_dom: true
 
 # Client-side storage audit: the data the site leaves in the scan's own
-# browser context. The first shipped surface is cookies — every cookie that
-# affects the scanned URL (context.cookies([url]), HttpOnly ones included)
-# is matched with the same
-# secrets engine (key/value patterns + entropy) and checked for flag
-# hygiene. Web Storage, IndexedDB, Cache API, OPFS and quota/persistence
-# land in later phases and join `surfaces`.
+# browser context. Shipped surfaces: cookies — every cookie that affects
+# the scanned URL (context.cookies([url]), HttpOnly ones included) is
+# matched with the same secrets engine (key/value patterns + entropy) and
+# checked for flag hygiene — and web_storage: localStorage/sessionStorage
+# in every frame's own context, matched in-browser with the spliced JS
+# matcher. IndexedDB, Cache API, OPFS and quota/persistence land in later
+# phases and join `surfaces`.
 storage:
   enabled: true             # master switch for the storage audit
-  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies)
+  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage)
     - cookies
+    - web_storage
   cookie_check_flags: true  # false: keep secret matching, skip flag-hygiene findings (HttpOnly/Secure/SameSite/Domain/expiry/CHIPS/prefixes)
   cookie_max_lifetime_days: 365  # flag a cookie whose remaining lifetime exceeds this many days
 

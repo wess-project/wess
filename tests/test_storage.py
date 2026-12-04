@@ -1,9 +1,9 @@
-"""Unit tests for the client-side storage audit (cookie surface).
+"""Unit tests for the client-side storage audit (cookies + Web Storage).
 
 Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
-(``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, and
-the ``StorageScanner`` adapter.
+(``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
+``StorageScanner`` adapter, and the in-browser Web Storage probe asset.
 """
 
 from __future__ import annotations
@@ -22,7 +22,9 @@ from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
 from wess.core.scanner.storage import (
     SetCookieObservations,
     StorageScanner,
+    _origin_of,
     audit_cookies,
+    build_storage_probe_script,
     inspect_set_cookie_headers,
     script_cookie_names,
 )
@@ -522,3 +524,44 @@ class TestStorageScanner:
 
     def test_shipped_risk_texts_cover_storage_types(self, risk_mapping: RiskMapping) -> None:
         assert risk_mapping.storage_secret and risk_mapping.cookie_flags
+
+
+class TestWebStorageProbe:
+    """The in-browser probe asset: splice contract, origin labeling, conversion."""
+
+    def test_probe_script_splices_matcher(self) -> None:
+        script = build_storage_probe_script()
+        assert "function entropy" in script
+        assert "buildMatcher" in script
+        assert "module.exports" not in script
+        assert "__MATCHER_BODY__" not in script
+        assert "localStorage" in script and "sessionStorage" in script
+
+    def test_origin_of_normalizes_http_origins(self) -> None:
+        assert _origin_of("http://example.com:8080/a/b?c=d") == "http://example.com:8080"
+        assert _origin_of("https://example.com/x") == "https://example.com"
+
+    def test_origin_of_passes_opaque_urls_through(self) -> None:
+        assert _origin_of("about:blank") == "about:blank"
+        assert _origin_of("data:text/html,hi") == "data:text/html,hi"
+
+    def test_probe_findings_convert_with_storage_risk(self, risk_mapping: RiskMapping) -> None:
+        # The probe runner remaps the matcher's walker-shaped types to
+        # storage_secret before StorageScanner sees them (the risk mapping
+        # keys off the type), exactly like the cookie path.
+        raw = {
+            "finding_type": "storage_secret",
+            "severity": "high",
+            "confidence": 0.9,
+            "location": "localStorage:apiKey",
+            "detail": "Value matches known secret format",
+            "value_preview": AKIA,
+            "matched_pattern": "AKIA[A-Z0-9]{16}",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "storage_secret"
+        assert findings[0].location == "localStorage:apiKey"
+        assert findings[0].source == "storage"
+        assert findings[0].risk == risk_mapping.describe("storage_secret")

@@ -18,6 +18,7 @@ from playwright.async_api import Page
 
 from wess.config.defaults import read_text
 from wess.config.models import SecretPatterns, WalkerConfig
+from wess.core.scanner.secret_match import patterns_payload
 from wess.utils.logging import get_logger
 
 log = get_logger("walker")
@@ -118,16 +119,6 @@ def build_walker_script() -> str:
     return _WALKER_TEMPLATE.replace("__MATCHER_BODY__", matcher_body)
 
 
-def _patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
-    return {
-        "keyPatterns": list(secrets.key_patterns),
-        "valuePatterns": list(secrets.value_patterns),
-        "exclusions": list(secrets.exclusions),
-        "entropyThreshold": secrets.entropy_threshold,
-        "entropyMinLength": secrets.entropy_min_length,
-    }
-
-
 async def walk_and_match(page: Page, walker_cfg: WalkerConfig, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
     """Execute traversal + secret matching in-browser.
 
@@ -141,7 +132,7 @@ async def walk_and_match(page: Page, walker_cfg: WalkerConfig, secret_cfg: Secre
             "maxProps": walker_cfg.max_properties_per_level,
             "followIframes": walker_cfg.follow_iframes,
             "followShadowDom": walker_cfg.follow_shadow_dom,
-            "patterns": _patterns_payload(secret_cfg),
+            "patterns": patterns_payload(secret_cfg),
         }
     )
     raw = await page.evaluate(f"({script})({args})")

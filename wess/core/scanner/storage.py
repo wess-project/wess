@@ -1,4 +1,4 @@
-"""Client-side storage audit (first surface: cookies).
+"""Client-side storage audit (shipped surfaces: cookies, Web Storage).
 
 The audit inspects what the site leaves in the scan's own browser context,
 with the same matching engine that covers the JS object graph.  Cookies are
@@ -8,15 +8,21 @@ scopes ``context.cookies()`` to the scanned URL — HttpOnly cookies the page's
 would actually send there, so every script-readability claim stays truthful),
 so no JS probe is needed for this surface.
 
+The Web Storage surface (``localStorage``/``sessionStorage``) is probed
+in-browser instead: ``storage_probe.js`` is spliced with the JS matcher and
+evaluated in every frame's own context, so each frame is matched against
+its own origin's storage. Only matched findings cross the IPC boundary;
+same-origin frames share their origin's storage and are probed once.
+
 Two finding types leave this module (as raw finding dicts, the same wire
 shape the JS matcher emits — :class:`StorageScanner` turns them into
 :class:`~wess.core.scanner.secret.Finding` dataclasses):
 
-* ``storage_secret`` — the cookie name matches ``secrets.key_patterns``
-  and/or its value matches a value pattern (over the raw value and its
-  decoded forms), is high-entropy under such a name, or is an opaque
-  token-shaped high-entropy value under any name; severity and confidence
-  are inherited from the match tier.
+* ``storage_secret`` — a cookie name (or a Web Storage key) matches
+  ``secrets.key_patterns`` and/or its value matches a value pattern (over
+  the raw value and its decoded forms), is high-entropy under such a name,
+  or is an opaque token-shaped high-entropy value under any name; severity
+  and confidence are inherited from the match tier.
 * ``cookie_flags`` — flag hygiene on a per-check basis (medium, confidence
   0.8): a credential-like cookie readable by page scripts (missing
   ``HttpOnly``), a missing ``Secure`` flag on an ``https`` target,
@@ -41,18 +47,21 @@ classifies what page scripts can actually read.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from playwright.async_api import Page
 
+from wess.config.defaults import read_text
 from wess.config.models import RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import Finding, SecretScanner
-from wess.core.scanner.secret_match import SecretMatcher
+from wess.core.scanner.secret_match import SecretMatcher, patterns_payload
 from wess.utils.logging import get_logger
 
 log = get_logger("storage")
@@ -455,10 +464,112 @@ def audit_cookies(
     return findings
 
 
+#: Hard cap on keys matched per store per frame. localStorage/sessionStorage
+#: hold a handful of keys in real apps; the cap bounds pathological pages —
+#: a store over the cap is reported truncated (and logged), never silently
+#: dropped. Engine constant, not a config knob (same discipline as the
+#: matcher's normalization caps).
+_MAX_KEYS_PER_STORE = 256
+
+_MATCHER_JS_PATH = Path(__file__).parent / "secret_matcher.js"
+_STORAGE_PROBE_JS_PATH = Path(__file__).parent / "storage_probe.js"
+
+
+def build_storage_probe_script() -> str:
+    """Return the Web Storage probe script with the matcher body spliced in.
+
+    Same splice contract as :func:`wess.core.walker.build_walker_script`: the
+    matcher module's ``module.exports`` line is stripped so the body
+    (function declarations + ``buildMatcher``) can be inlined into the
+    probe's arrow-function scope; both sources go through the cached
+    shipped-asset reader.
+    """
+    matcher_js = read_text(_MATCHER_JS_PATH, label="Matcher script", cached=True)
+    matcher_body = matcher_js.replace("module.exports = { buildMatcher };", "").strip()
+    probe_js = read_text(_STORAGE_PROBE_JS_PATH, label="Storage probe script", cached=True).strip()
+    # The asset is a bare arrow-function expression (the runner splices it as
+    # ``(<script>)(<args>)``); prettier keeps module-style files in
+    # expression-statement form, so drop the statement-terminating semicolon
+    # the formatter adds.
+    if probe_js.endswith(";"):
+        probe_js = probe_js[:-1]
+    return probe_js.replace("__MATCHER_BODY__", matcher_body)
+
+
+def _origin_of(url: str) -> str:
+    """Origin label for a frame URL: ``scheme://netloc`` for http(s); the URL
+    itself otherwise (about:blank, data:, file: — opaque origins that carry
+    no readable storage anyway)."""
+    parsed = urlparse(url)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return url
+
+
+async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+    """Run the Web Storage probe in every frame; return raw finding dicts.
+
+    One ``frame.evaluate`` per frame: each probe runs in that frame's own
+    execution context, so a cross-origin iframe is matched against *its*
+    origin's storage (the CHIPS-partitioned bucket when the iframe is
+    partitioned). Same-origin frames share their origin's storage with the
+    main frame, so each origin is probed once — otherwise every same-origin
+    iframe would re-report the same secrets. Findings from frames whose
+    origin differs from the page's carry an ``@<origin>`` suffix on the
+    location (e.g. ``localStorage:token@https://cdn.example``).
+
+    A frame whose storage access throws (blocked cookies, opaque origin) or
+    that detaches mid-probe is skipped with a debug log, never a failure.
+    """
+    script = build_storage_probe_script()
+    args = json.dumps({"maxKeysPerStore": _MAX_KEYS_PER_STORE, "patterns": patterns_payload(secret_cfg)})
+    findings: list[dict[str, Any]] = []
+    seen_origins: set[str] = set()
+    main_origin = _origin_of(page.url)
+    for frame in page.frames:
+        origin = _origin_of(frame.url)
+        if origin in seen_origins:
+            continue
+        seen_origins.add(origin)
+        try:
+            result = await frame.evaluate(f"({script})({args})")
+        except Exception as e:
+            # Detached frame, navigation in flight, or an opaque origin.
+            log.debug("Web Storage probe skipped frame %s: %s", frame.url, e)
+            continue
+        if not isinstance(result, dict):
+            continue
+        frame_findings = result.get("findings")
+        if not isinstance(frame_findings, list):
+            continue
+        for f in frame_findings:
+            if not isinstance(f, dict):
+                continue
+            # The matcher emits walker-shaped types (secret_key/secret_value);
+            # the storage audit reports them as storage_secret, the same as
+            # the cookie path (the risk mapping keys off the type).
+            f["finding_type"] = "storage_secret"
+            if origin != main_origin and isinstance(f.get("location"), str):
+                f["location"] = f"{f['location']}@{origin}"
+            findings.append(f)
+        scanned = result.get("scannedKeys") or {}
+        truncated = result.get("truncated") or {}
+        log.info(
+            "Web Storage probe [%s]: %d finding(s) from %d key(s)%s",
+            origin,
+            len(frame_findings),
+            sum(v for v in scanned.values() if isinstance(v, int)),
+            " (truncated)" if any(truncated.values()) else "",
+        )
+    return findings
+
+
 __all__ = [
     "SetCookieObservations",
     "StorageScanner",
     "audit_cookies",
+    "build_storage_probe_script",
     "inspect_set_cookie_headers",
+    "probe_web_storage",
     "script_cookie_names",
 ]

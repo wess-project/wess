@@ -19,7 +19,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from typing import NoReturn
+from typing import Any, NoReturn
 from urllib.parse import unquote
 
 from wess.config.models import SecretPatterns
@@ -48,6 +48,20 @@ _BAD_PERCENT_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 _B64_STANDARD = re.compile(r"([A-Za-z0-9+/]+)={0,2}")
 _B64_URLSAFE = re.compile(r"([A-Za-z0-9_-]+)={0,2}")
+
+
+def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
+    """The browser-IPC wire format ``buildMatcher()`` in ``secret_matcher.js``
+    consumes: the walker and the Web Storage probe both serialize a
+    ``SecretPatterns`` into this dict and pass it into the spliced matcher.
+    """
+    return {
+        "keyPatterns": list(secrets.key_patterns),
+        "valuePatterns": list(secrets.value_patterns),
+        "exclusions": list(secrets.exclusions),
+        "entropyThreshold": secrets.entropy_threshold,
+        "entropyMinLength": secrets.entropy_min_length,
+    }
 
 
 def _is_textual(text: str) -> bool:
@@ -332,4 +346,4 @@ class SecretMatcher:
         return matches
 
 
-__all__ = ["PREVIEW_LIMIT", "SecretMatch", "SecretMatcher"]
+__all__ = ["PREVIEW_LIMIT", "SecretMatch", "SecretMatcher", "patterns_payload"]

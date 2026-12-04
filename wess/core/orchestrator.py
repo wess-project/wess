@@ -23,7 +23,13 @@ from wess.core.browser import BrowserController
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
 from wess.core.scanner.secret import Finding, SecretScanner, severity_rank, sort_findings
-from wess.core.scanner.storage import StorageScanner, audit_cookies, inspect_set_cookie_headers, script_cookie_names
+from wess.core.scanner.storage import (
+    StorageScanner,
+    audit_cookies,
+    inspect_set_cookie_headers,
+    probe_web_storage,
+    script_cookie_names,
+)
 from wess.core.scanner.vuln import VulnMatcher, open_cve_db
 from wess.core.walker import walk_and_match
 from wess.utils.logging import get_logger
@@ -105,13 +111,22 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             )
             findings.extend(vuln_findings)
 
-            # Client-side storage audit (first surface: cookies), after the
-            # page has populated its storage: cookies([url]) covers every
-            # cookie the browser sends to the scanned URL, HttpOnly ones
-            # included; the document.cookie / cookieStore view cross-checks
-            # what page scripts can read; the captured Set-Cookie headers
-            # say which cookies were server-set vs script-set and whether
-            # SameSite was ever sent.
+            # Web Storage probe (in-browser, per frame): localStorage and
+            # sessionStorage in every frame's own execution context, matched
+            # with the spliced JS matcher; only matched findings cross the
+            # IPC boundary. Same-origin frames share their origin's storage,
+            # so each origin is probed once (see probe_web_storage).
+            if config.storage.enabled and "web_storage" in config.storage.surfaces:
+                ws_raw = await probe_web_storage(ctrl.page, config.secrets)
+                findings.extend(StorageScanner(config.risk_mapping).scan(ws_raw))
+
+            # Client-side storage audit (cookies), after the page has
+            # populated its storage: cookies([url]) covers every cookie the
+            # browser sends to the scanned URL, HttpOnly ones included; the
+            # document.cookie / cookieStore view cross-checks what page
+            # scripts can read; the captured Set-Cookie headers say which
+            # cookies were server-set vs script-set and whether SameSite
+            # was ever sent.
             if config.storage.enabled and "cookies" in config.storage.surfaces:
                 cookie_raw = audit_cookies(
                     await ctrl.cookies(url),

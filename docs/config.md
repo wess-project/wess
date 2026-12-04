@@ -30,7 +30,7 @@ precedence rules and the validation constraints table.
 | `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
 | `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
-| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (first surface: cookies). |
+| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage). |
 | `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
 | `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
@@ -93,34 +93,47 @@ performance knobs: the walk runs in the page context and its cost scales with
 ## `storage` (`StorageConfig`)
 
 Client-side storage audit: what the site leaves in the scan's own browser
-context. The first shipped surface is **cookies** — read after the page has
-settled through Playwright (`context.cookies([url])`, scoped to the scanned
-URL so script-readability claims stay truthful; **HttpOnly** cookies
-`document.cookie` cannot see are still in view), matched with the same
-[`secrets`](#secrets-secretpatterns) engine (key/value patterns + entropy),
-and checked for flag hygiene. Secret hits yield `storage_secret` findings
-(severity/confidence inherited from the match tier). The hygiene checks
-yield `cookie_flags` findings (medium, 0.8): missing `HttpOnly` on a
-credential-like cookie readable by page scripts (corroborated by the
-`document.cookie` / `cookieStore` view), a missing `Secure` flag on an
-HTTPS target, `SameSite=None` — including the `SameSite=None` without
-`Secure` combination browsers reject — or a `SameSite` attribute the server
-never sent (the absence read from the captured `Set-Cookie` headers,
-because Chromium's jar normalizes attribute-less cookies to `Lax`); plus an
-over-broad `Domain` scope, a remaining lifetime over
-`cookie_max_lifetime_days`, CHIPS `PartitionKey` state, and
-`__Host-`/`__Secure-` prefix violations (browsers enforce the prefix rules
-on live `Set-Cookie`, so those surface seeded or foreign-engine jar state).
-Each detail names provenance: *server-set* (the name appeared in a captured
-`Set-Cookie` response header) or *script-set*. Web Storage, IndexedDB,
-Cache API, OPFS and quota/persistence land in later phases and join
-`surfaces`; naming a surface the shipped audit cannot run aborts the config
-load.
+context. Two surfaces ship: **cookies** and **Web Storage**
+(`localStorage`/`sessionStorage`).
+
+Cookies are read after the page has settled through Playwright
+(`context.cookies([url])`, scoped to the scanned URL so script-readability
+claims stay truthful; **HttpOnly** cookies `document.cookie` cannot see are
+still in view), matched with the same [`secrets`](#secrets-secretpatterns)
+engine (key/value patterns + entropy), and checked for flag hygiene. Secret
+hits yield `storage_secret` findings (severity/confidence inherited from
+the match tier). The hygiene checks yield `cookie_flags` findings (medium,
+0.8): missing `HttpOnly` on a credential-like cookie readable by page
+scripts (corroborated by the `document.cookie` / `cookieStore` view), a
+missing `Secure` flag on an HTTPS target, `SameSite=None` — including the
+`SameSite=None` without `Secure` combination browsers reject — or a
+`SameSite` attribute the server never sent (the absence read from the
+captured `Set-Cookie` headers, because Chromium's jar normalizes
+attribute-less cookies to `Lax`); plus an over-broad `Domain` scope, a
+remaining lifetime over `cookie_max_lifetime_days`, CHIPS `PartitionKey`
+state, and `__Host-`/`__Secure-` prefix violations (browsers enforce the
+prefix rules on live `Set-Cookie`, so those surface seeded or foreign-engine
+jar state). Each detail names provenance: *server-set* (the name appeared in
+a captured `Set-Cookie` response header) or *script-set*.
+
+Web Storage is probed in-browser instead: a read-only probe asset with the
+JS matcher spliced in is evaluated in every frame's own context, so each
+frame — including cross-origin iframes — is matched against its own
+origin's storage (a partitioned iframe sees its CHIPS bucket). Findings
+are labelled `localStorage:<key>` / `sessionStorage:<key>`, with an
+`@<origin>` suffix when the frame's origin differs from the page's. Only
+matched findings cross the IPC boundary (values appear as ≤80-char
+previews); each store is capped at 256 keys per frame, and a store over
+the cap is reported truncated, never silently dropped.
+
+IndexedDB, Cache API, OPFS and quota/persistence land in later phases and
+join `surfaces`; naming a surface the shipped audit cannot run aborts the
+config load.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings. |
-| `surfaces` | list[str] | `["cookies"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently only `cookies`); empty list disables the cookie audit without touching the master switch. |
+| `surfaces` | list[str] | `["cookies", "web_storage"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies` and `web_storage`); empty list disables the storage audit without touching the master switch. |
 | `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 
