@@ -4,7 +4,7 @@ Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
 (``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
 ``StorageScanner`` adapter, and the in-browser Web Storage / IndexedDB /
-Cache API / OPFS probe assets.
+Cache API / OPFS / Service Worker / Push probe assets.
 """
 
 from __future__ import annotations
@@ -30,9 +30,12 @@ from wess.core.scanner.storage import (
     build_indexeddb_probe_script,
     build_opfs_probe_script,
     build_storage_probe_script,
+    build_sw_probe_script,
     inspect_set_cookie_headers,
     probe_cache_api,
     probe_opfs,
+    probe_push,
+    probe_service_worker,
     script_cookie_names,
 )
 
@@ -717,4 +720,117 @@ class TestOpfsProbe:
         assert args["maxEntries"] == 256
         assert args["maxDepth"] == 4
         assert args["maxFileBytes"] == 8192
+        assert "keyPatterns" in args["patterns"]
+
+
+class TestSwProbe:
+    """The in-browser Service Worker + Push probe: splice contract and runner wiring.
+
+    The probe's behavior — the registration enumeration, the script fetch
+    and value-only match, the controller flag, the subscription report —
+    is verified against a fake service worker API in
+    tests/node/sw_probe.test.js; here the splice contract and the
+    Python-side argument wiring are pinned.
+    """
+
+    def test_probe_script_splices_matcher(self) -> None:
+        script = build_sw_probe_script()
+        assert "function entropy" in script
+        assert "buildMatcher" in script
+        assert "module.exports" not in script
+        assert "__MATCHER_BODY__" not in script
+        assert "getRegistrations" in script
+
+    async def test_runner_passes_sw_and_push_types_through(self) -> None:
+        # service_worker and push_subscription are probe-native: the
+        # runner remaps only the walker's secret_key/secret_value types.
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(
+            return_value={
+                "findings": [
+                    {"finding_type": "secret_value", "location": "sw:https://app.example/sw.js", "detail": "d"},
+                    {"finding_type": "service_worker", "location": "sw:https://app.example/", "detail": "d"},
+                    {"finding_type": "push_subscription", "location": "push:endpoint", "detail": "d"},
+                ],
+                "stats": {"registrations": 1},
+                "truncated": {},
+            }
+        )
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        findings = await _run_frame_probe(page, "script", "{}", "Service Worker")
+        assert [f["finding_type"] for f in findings] == ["storage_secret", "service_worker", "push_subscription"]
+
+    async def test_sw_finding_converts_with_own_risk(self, risk_mapping: RiskMapping) -> None:
+        raw = {
+            "finding_type": "service_worker",
+            "severity": "medium",
+            "confidence": 0.9,
+            "location": "sw:https://app.example/",
+            "detail": "Service worker registration enumerated (scope https://app.example/)",
+            "value_preview": "https://app.example/sw.js",
+            "matched_pattern": "registration",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "service_worker"
+        assert findings[0].source == "storage"
+        assert findings[0].risk == risk_mapping.describe("service_worker")
+
+    async def test_push_finding_converts_with_own_risk(self, risk_mapping: RiskMapping) -> None:
+        raw = {
+            "finding_type": "push_subscription",
+            "severity": "medium",
+            "confidence": 0.9,
+            "location": "push:endpoint",
+            "detail": "Push subscription endpoint exposed (scope https://app.example/); applicationServerKey absent",
+            "value_preview": "https://push.example/send/token123",
+            "matched_pattern": "endpoint",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "push_subscription"
+        assert findings[0].source == "storage"
+        assert findings[0].risk == risk_mapping.describe("push_subscription")
+
+    async def test_probe_service_worker_wires_args(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [], "stats": {}, "truncated": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        await probe_service_worker(page, make_secrets())
+        # The runner hands the frame "({script})({args})": peel the exact
+        # script prefix off, then parse the JSON args object.
+        prefix = "(" + build_sw_probe_script() + ")("
+        handed = frame.evaluate.await_args.args[0]
+        assert handed.startswith(prefix)
+        args = json.loads(handed[len(prefix) : -1])
+        assert args["maxRegistrations"] == 16
+        assert args["maxScriptBytes"] == 262144
+        assert args["scanServiceWorker"] is True
+        assert args["scanPush"] is False
+        assert "keyPatterns" in args["patterns"]
+
+    async def test_probe_push_wires_args(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [], "stats": {}, "truncated": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        await probe_push(page, make_secrets())
+        prefix = "(" + build_sw_probe_script() + ")("
+        handed = frame.evaluate.await_args.args[0]
+        assert handed.startswith(prefix)
+        args = json.loads(handed[len(prefix) : -1])
+        assert args["maxRegistrations"] == 16
+        assert args["maxScriptBytes"] == 262144
+        assert args["scanServiceWorker"] is False
+        assert args["scanPush"] is True
         assert "keyPatterns" in args["patterns"]

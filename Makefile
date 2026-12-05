@@ -13,6 +13,7 @@ test-js:
 	node tests/node/indexeddb_probe.test.js
 	node tests/node/cache_probe.test.js
 	node tests/node/opfs_probe.test.js
+	node tests/node/sw_probe.test.js
 
 lint: lint-python lint-js
 

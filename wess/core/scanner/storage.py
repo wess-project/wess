@@ -1,4 +1,5 @@
-"""Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS).
+"""Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS,
+Service Workers and Push).
 
 The audit inspects what the site leaves in the scan's own browser context,
 with the same matching engine that covers the JS object graph.  Cookies are
@@ -29,13 +30,22 @@ bounded by an entry budget and a depth cap, reading text-ish files
 (extension gate plus NUL-byte sniff) as slices under a byte cap and
 matching their content.
 
-Three finding types leave this module (as raw finding dicts, the same wire
+The Service Worker and Push surfaces (``sw_probe.js``) join them: the
+Service Worker half enumerates ``navigator.serviceWorker.getRegistrations()``,
+flags pages the origin's worker controls via ``navigator.serviceWorker.controller``,
+and fetches each registration's scripts to match value-only; the Push half
+reports each registration's ``pushManager.getSubscription()`` — the endpoint
+(a bearer-like URL) and the VAPID ``applicationServerKey`` presence. One
+probe asset serves both halves, with scan flags so each surface gates its
+own data.
+
+Five finding types leave this module (as raw finding dicts, the same wire
 shape the JS matcher emits — :class:`StorageScanner` turns them into
 :class:`~wess.core.scanner.secret.Finding` dataclasses):
 
 * ``storage_secret`` — a cookie name (or a probed storage key, a cached
-  URL's query parameter, a cached response header, a body excerpt, or an
-  OPFS file's content) matches
+  URL's query parameter, a cached response header, a body excerpt, an OPFS
+  file's content, or a service worker script's source) matches
   ``secrets.key_patterns`` and/or its value matches a value pattern (over
   the raw value and its decoded forms), is high-entropy under such a name,
   or is an opaque token-shaped high-entropy value under any name; severity
@@ -44,6 +54,12 @@ shape the JS matcher emits — :class:`StorageScanner` turns them into
   ``network.suspicious_paths`` list (the Cache API probe; the network layer
   emits the same type for live requests).  Probe-native: the runner passes
   it through instead of remapping it to ``storage_secret``.
+* ``service_worker`` — a service worker registration enumerated for the
+  origin, or the page controlled by one (the Service Worker probe).
+  Probe-native: the runner passes it through instead of remapping it.
+* ``push_subscription`` — a push subscription endpoint present on one of
+  the origin's service worker registrations (the Push probe).  Probe-native,
+  same pass-through.
 * ``cookie_flags`` — flag hygiene on a per-check basis (medium, confidence
   0.8): a credential-like cookie readable by page scripts (missing
   ``HttpOnly``), a missing ``Secure`` flag on an ``https`` target,
@@ -525,11 +541,26 @@ _MAX_OPFS_ENTRIES = 256
 _MAX_OPFS_DEPTH = 4
 _MAX_OPFS_FILE_BYTES = 8192
 
+#: Service Worker probe bounds. ``_MAX_SW_REGISTRATIONS``: the per-origin
+#: registration cap — real sites register a handful at most, and the cap
+#: bounds the per-registration script fetches (an over-cap origin is
+#: reported truncated, never silently dropped). ``_MAX_SW_SCRIPT_BYTES``:
+#: each worker script is read through its stream and cancelled past the
+#: cap, so an oversized worker bundle is never fully buffered; the excerpt
+#: under the cap is still matched. The script cap is larger than the 8 KiB
+#: content caps elsewhere on purpose: a worker script is source code the
+#: audit deliberately scans, and 8 KiB would truncate most bundled workers
+#: before their embedded secrets. Engine constants, not config knobs
+#: (same discipline as ``_MAX_KEYS_PER_STORE``).
+_MAX_SW_REGISTRATIONS = 16
+_MAX_SW_SCRIPT_BYTES = 262144
+
 _MATCHER_JS_PATH = Path(__file__).parent / "secret_matcher.js"
 _STORAGE_PROBE_JS_PATH = Path(__file__).parent / "storage_probe.js"
 _INDEXEDDB_PROBE_JS_PATH = Path(__file__).parent / "indexeddb_probe.js"
 _CACHE_PROBE_JS_PATH = Path(__file__).parent / "cache_probe.js"
 _OPFS_PROBE_JS_PATH = Path(__file__).parent / "opfs_probe.js"
+_SW_PROBE_JS_PATH = Path(__file__).parent / "sw_probe.js"
 
 
 def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
@@ -570,6 +601,11 @@ def build_cache_probe_script() -> str:
 def build_opfs_probe_script() -> str:
     """Return the OPFS probe script with the matcher body spliced in."""
     return _splice_matcher(_OPFS_PROBE_JS_PATH, "OPFS probe script")
+
+
+def build_sw_probe_script() -> str:
+    """Return the Service Worker + Push probe script with the matcher body spliced in."""
+    return _splice_matcher(_SW_PROBE_JS_PATH, "Service Worker probe script")
 
 
 def _origin_of(url: str) -> str:
@@ -735,6 +771,61 @@ async def probe_opfs(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, A
     return await _run_frame_probe(page, script, args, "OPFS")
 
 
+async def probe_service_worker(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+    """Run the Service Worker probe in every frame; return raw finding dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin, findings from foreign frames
+    carrying the ``@<origin>`` suffix. The probe is read-only: it
+    enumerates ``navigator.serviceWorker.getRegistrations()`` (an origin
+    over the registration cap is reported truncated, never silently
+    dropped), reports each registration as a probe-native
+    ``service_worker`` finding, flags a page the origin's worker controls
+    via ``navigator.serviceWorker.controller``, and fetches each
+    registration's scripts (active/waiting/installing, deduped) to match
+    value-only under a stream-capped byte budget. Service Workers are a
+    secure-context API: on plain http:// targets (other than localhost)
+    the probe contributes nothing.
+    """
+    script = build_sw_probe_script()
+    args = json.dumps(
+        {
+            "maxRegistrations": _MAX_SW_REGISTRATIONS,
+            "maxScriptBytes": _MAX_SW_SCRIPT_BYTES,
+            "scanServiceWorker": True,
+            "scanPush": False,
+            "patterns": patterns_payload(secret_cfg),
+        }
+    )
+    return await _run_frame_probe(page, script, args, "Service Worker")
+
+
+async def probe_push(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+    """Run the Push probe in every frame; return raw finding dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin, findings from foreign frames
+    carrying the ``@<origin>`` suffix. The probe is read-only: for each
+    service worker registration it reads
+    ``registration.pushManager.getSubscription()`` and reports an existing
+    subscription as a probe-native ``push_subscription`` finding — the
+    endpoint (a bearer-like URL) as a ≤ 80-char preview — noting whether a
+    VAPID ``applicationServerKey`` was supplied. No subscription is ever
+    created or modified.
+    """
+    script = build_sw_probe_script()
+    args = json.dumps(
+        {
+            "maxRegistrations": _MAX_SW_REGISTRATIONS,
+            "maxScriptBytes": _MAX_SW_SCRIPT_BYTES,
+            "scanServiceWorker": False,
+            "scanPush": True,
+            "patterns": patterns_payload(secret_cfg),
+        }
+    )
+    return await _run_frame_probe(page, script, args, "Push")
+
+
 __all__ = [
     "SetCookieObservations",
     "StorageScanner",
@@ -743,10 +834,13 @@ __all__ = [
     "build_indexeddb_probe_script",
     "build_opfs_probe_script",
     "build_storage_probe_script",
+    "build_sw_probe_script",
     "inspect_set_cookie_headers",
     "probe_cache_api",
     "probe_indexeddb",
     "probe_opfs",
+    "probe_push",
+    "probe_service_worker",
     "probe_web_storage",
     "script_cookie_names",
 ]

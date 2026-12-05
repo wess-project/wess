@@ -565,3 +565,35 @@ class TestOpfsProbe:
         text = console.export_text()
         assert "opfs:" not in text
         assert "storage_secret" not in text
+
+
+class TestSwProbe:
+    """Phase 6 client-side storage audit: the Service Worker + Push surfaces."""
+
+    async def test_service_worker_registration_script_and_control(self, fixture_server: Any, make_cfg: Any) -> None:
+        """Registration enumerated, controlled page flagged, worker script scanned."""
+        cfg = make_cfg(f"{fixture_server.base_url}/sw.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # The registration is enumerated at its scope …
+        assert "service_worker" in text
+        assert "sw:" in text
+        # … the page it controls is flagged …
+        assert "sw:controller" in text
+        # … and its script is fetched and scanned: the embedded canary.
+        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "sw.js" in text
+        # The push half runs too, but a local fixture cannot hold a real
+        # push subscription (PushManager.subscribe needs a push service),
+        # so no push_subscription finding is expected.
+        assert "push_subscription" not in text
+
+    async def test_sw_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/sw.html", storage={"surfaces": ["cookies"]})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "sw:" not in text
+        assert "service_worker" not in text
+        assert "storage_secret" not in text

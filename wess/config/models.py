@@ -45,10 +45,11 @@ CVE_SOURCES = ("nvd", "github-advisory", "all")
 #: first slice, ``web_storage`` (localStorage/sessionStorage, probed
 #: in-browser per frame) the second, ``indexeddb`` (bounded per-store
 #: cursor walk) the third, ``cache`` (keys-first Cache API enumeration) the
-#: fourth, and ``opfs`` (the origin-private file system) the fifth; later
-#: phases (quota/persistence) extend this tuple, and a ``--config`` file
-#: may only name surfaces that exist.
-STORAGE_SURFACES = ("cookies", "web_storage", "indexeddb", "cache", "opfs")
+#: fourth, ``opfs`` (the origin-private file system) the fifth, and
+#: ``service_worker`` + ``push`` (SW registrations/scripts/controlled pages
+#: + push subscription endpoints) the sixth; later phases (quota/persistence)
+#: extend this tuple, and a ``--config`` file may only name surfaces that exist.
+STORAGE_SURFACES = ("cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push")
 
 # ---------------------------------------------------------------------------
 # JS pattern validation
@@ -167,15 +168,16 @@ class WalkerConfig(SectionModel):
 
 
 class StorageConfig(SectionModel):
-    """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS).
+    """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS,
+    Service Workers and Push subscriptions).
 
     The audit reads the scan's own browser context after the page has
     settled: every cookie the browser would send to the scanned URL
     (``context.cookies([url])``, HttpOnly ones included) is matched with
     the same ``secrets`` patterns and then checked for flag hygiene; Web
-    Storage (``localStorage``/``sessionStorage``), IndexedDB, the Cache API
-    and OPFS are probed in-browser in every frame's own context with the
-    spliced JS matcher.
+    Storage (``localStorage``/``sessionStorage``), IndexedDB, the Cache API,
+    OPFS, Service Workers and Push subscriptions are probed in-browser in
+    every frame's own context with the spliced JS matcher.
     ``surfaces`` gates which surfaces are probed; the remaining storage
     surface (quota/persistence) lands in a later phase and extends
     :data:`STORAGE_SURFACES`.
@@ -418,6 +420,8 @@ class RiskMapping(SectionModel):
     cve_match: str = Field(min_length=1)
     storage_secret: str = Field(min_length=1)
     cookie_flags: str = Field(min_length=1)
+    service_worker: str = Field(min_length=1)
+    push_subscription: str = Field(min_length=1)
     default: str = Field(min_length=1)
 
     def describe(self, finding_type: str) -> str:

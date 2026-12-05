@@ -42,7 +42,7 @@ wess/
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS probes
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push probes
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -69,13 +69,16 @@ wess/
     │       ├── storage_child.html  # Cross-origin iframe: sessionStorage secret
     │       ├── indexeddb.html    # appdb canaries (IndexedDB probe)
     │       ├── cache.html        # wess-fixture cache canaries (Cache API probe)
-    │       └── opfs.html         # wess-fixture OPFS files (OPFS probe)
+    │       ├── opfs.html         # wess-fixture OPFS files (OPFS probe)
+    │       ├── sw.html           # Registers the fixture worker (SW probe)
+    │       └── sw.js             # Fixture worker: claims control + AKIA canary (SW probe)
     ├── node/
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
     │   ├── indexeddb_probe.test.js # Node tests for the IndexedDB probe asset
     │   ├── cache_probe.test.js # Node tests for the Cache API probe asset
-    │   └── opfs_probe.test.js  # Node tests for the OPFS probe asset
+    │   ├── opfs_probe.test.js  # Node tests for the OPFS probe asset
+    │   └── sw_probe.test.js    # Node tests for the Service Worker + Push probe asset
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
@@ -85,7 +88,7 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS probes + Python matcher mirror tests
+    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push probes + Python matcher mirror tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -126,8 +129,9 @@ entropy over raw and decoded forms), audits client-side storage — cookies
 (localStorage/sessionStorage secrets, probed per frame), IndexedDB
 (record keys/values, Blob payloads, and CryptoKey presence), the Cache
 API (cached URLs, query parameters, response headers, and body
-excerpts), and OPFS (text-ish file contents under a byte cap) — and
-prints findings.
+excerpts), OPFS (text-ish file contents under a byte cap), Service
+Workers (registrations, controlled pages, worker-script secrets) and
+Push subscriptions (endpoint exposure) — and prints findings.
 
 ```bash
 uv run wess scan https://example.com \
@@ -442,6 +446,8 @@ storage:
     - indexeddb
     - cache
     - opfs
+    - service_worker
+    - push
   cookie_check_flags: false
 cli:
   scan:
@@ -494,7 +500,7 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`) |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`) |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -617,7 +623,17 @@ Constraints enforced per field:
    root, 4 directory levels — reading text-ish files (extension gate,
    NUL-byte sniff) as slices under an 8 KiB cap and matching their
    content → `opfs:<relative-path>` findings; file names are never
-   matched. **Cookies** last: every
+   matched. **Service Workers** and **Push** next: the same read-only
+   discipline extends to service workers — registrations enumerated per
+   frame's origin (16-cap, over-cap reported truncated), each
+   registration reported as a `service_worker` finding at `sw:<scope>`,
+   the page the worker controls flagged at `sw:controller`, and each
+   registration's scripts (active/waiting/installing, deduped) fetched
+   and matched value-only under a 256 KiB stream cap → `sw:<script-url>`
+   findings remapped to `storage_secret`; each registration's push
+   subscription reported as a `push_subscription` finding at
+   `push:endpoint` (the endpoint as a ≤80-char preview, VAPID
+   `applicationServerKey` presence noted). **Cookies** last: every
    one of them — HttpOnly ones included, via Playwright's
    `context.cookies([url])`, scoped so a script-readability claim can never
    overreach — is matched with the same secret engine the walk uses (a

@@ -30,6 +30,8 @@ from wess.core.scanner.storage import (
     probe_cache_api,
     probe_indexeddb,
     probe_opfs,
+    probe_push,
+    probe_service_worker,
     probe_web_storage,
     script_cookie_names,
 )
@@ -148,6 +150,23 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             if config.storage.enabled and "opfs" in config.storage.surfaces:
                 opfs_raw = await probe_opfs(ctrl.page, config.secrets)
                 findings.extend(StorageScanner(config.risk_mapping).scan(opfs_raw))
+
+            # Service Worker probe (in-browser, per frame): the origin's
+            # service worker registrations — enumerated as findings, the
+            # controlled page flagged, and each registration's scripts
+            # fetched and scanned as JS with the spliced matcher (see
+            # probe_service_worker).
+            if config.storage.enabled and "service_worker" in config.storage.surfaces:
+                sw_raw = await probe_service_worker(ctrl.page, config.secrets)
+                findings.extend(StorageScanner(config.risk_mapping).scan(sw_raw))
+
+            # Push probe (in-browser, per frame): the push subscriptions
+            # hanging off the origin's service worker registrations — the
+            # endpoint (a bearer-like URL) reported as a finding, VAPID
+            # applicationServerKey presence noted (see probe_push).
+            if config.storage.enabled and "push" in config.storage.surfaces:
+                push_raw = await probe_push(ctrl.page, config.secrets)
+                findings.extend(StorageScanner(config.risk_mapping).scan(push_raw))
 
             # Client-side storage audit (cookies), after the page has
             # populated its storage: cookies([url]) covers every cookie the

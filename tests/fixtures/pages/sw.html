@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>SW fixture</title>
+        <script>
+            // Register the fixture worker; skipWaiting + clients.claim in
+            // sw.js make the page controlled without a reload.  Fire-and-
+            // forget: a failed registration must never block load.  A push
+            // subscription cannot be planted here (PushManager.subscribe
+            // needs a push service), so the push half stays empty on this
+            // fixture by construction.
+            if (navigator.serviceWorker) {
+                navigator.serviceWorker.register('sw.js').catch(() => {});
+            }
+        </script>
+    </head>
+    <body>
+        <h1>Service worker fixture</h1>
+    </body>
+</html>
