@@ -28,7 +28,7 @@
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
-    const { matchRecord, entropy } = matcher;
+    const { matchRecord, entropy, analyzeJwt } = matcher;
 
     const findings = [];
     const stats = { localStorage: 0, sessionStorage: 0 };
@@ -71,6 +71,11 @@
                 // value patterns + both entropy tiers over the value's
                 // normalized views.
                 for (const f of matchRecord(key, value, 'string', entropy(value))) {
+                    f.location = label + ':' + key;
+                    f.source = 'storage';
+                    findings.push(f);
+                }
+                for (const f of analyzeJwt(value)) {
                     f.location = label + ':' + key;
                     f.source = 'storage';
                     findings.push(f);

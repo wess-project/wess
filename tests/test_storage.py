@@ -1,10 +1,11 @@
-"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB + Cache API + OPFS).
+"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB + Cache API + OPFS + Posture).
 
 Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
 (``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
-``StorageScanner`` adapter, and the in-browser Web Storage / IndexedDB /
-Cache API / OPFS / Service Worker / Push probe assets.
+``StorageScanner`` adapter, the in-browser Web Storage / IndexedDB /
+Cache API / OPFS / Service Worker / Push / Posture probe assets, and the
+JWT token analysis (the ``analyze_jwt`` mirror and its cookie-audit wiring).
 """
 
 from __future__ import annotations
@@ -29,11 +30,13 @@ from wess.core.scanner.storage import (
     build_cache_probe_script,
     build_indexeddb_probe_script,
     build_opfs_probe_script,
+    build_posture_probe_script,
     build_storage_probe_script,
     build_sw_probe_script,
     inspect_set_cookie_headers,
     probe_cache_api,
     probe_opfs,
+    probe_posture,
     probe_push,
     probe_service_worker,
     script_cookie_names,
@@ -45,6 +48,21 @@ HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
 AKIA = "AKIAIOSFODNN7EXAMPLE"
 #: Known-format secret; base64/percent/JSON wrappers exercise the normalization views.
 ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+
+
+def b64url(obj: Any) -> str:
+    """Base64url without padding — the JWT segment encoding."""
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+
+#: JWT canaries mirroring the node-side tests: unsigned, expired, sensitive
+#: claims, and a clean (signed, future exp) token that must stay silent.
+NONE_TOKEN = b64url({"alg": "none", "typ": "JWT"}) + "." + b64url({"sub": "1234567890"}) + "."
+EXPIRED_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "exp": 1600000000}) + ".c2ln"
+SENSITIVE_TOKEN = (
+    b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "api_key": "x", "password": "y"}) + ".c2ln"
+)
+CLEAN_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "exp": 4102444800}) + ".c2ln"
 
 
 def make_secrets(**overrides: Any) -> SecretPatterns:
@@ -834,3 +852,119 @@ class TestSwProbe:
         assert args["scanServiceWorker"] is False
         assert args["scanPush"] is True
         assert "keyPatterns" in args["patterns"]
+
+
+class TestJwtAnalysis:
+    """The Python engine must mirror ``analyzeJwt`` in ``secret_matcher.js``."""
+
+    def test_alg_none(self) -> None:
+        matches = SecretMatcher(make_secrets()).analyze_jwt(NONE_TOKEN)
+        assert [(m.finding_type, m.severity, m.confidence) for m in matches] == [("token_analysis", "high", 0.9)]
+        assert matches[0].matched_pattern == "jwt_alg_none"
+        assert matches[0].detail == "Decoded JWT: alg=none"
+        assert matches[0].value_preview == NONE_TOKEN[:PREVIEW_LIMIT]
+
+    def test_expired(self) -> None:
+        matches = SecretMatcher(make_secrets()).analyze_jwt(EXPIRED_TOKEN, now=1700000000.0)
+        assert [(m.severity, m.confidence, m.matched_pattern) for m in matches] == [("medium", 0.7, "jwt_expired")]
+        assert matches[0].detail == "Decoded JWT: expired (exp=1600000000)"
+
+    def test_sensitive_claims(self) -> None:
+        matches = SecretMatcher(make_secrets()).analyze_jwt(SENSITIVE_TOKEN, now=1700000000.0)
+        assert matches[0].matched_pattern == "jwt_sensitive_claims"
+        assert matches[0].detail == "Decoded JWT: sensitive claims (api_key, password)"
+
+    def test_clean_token_stays_silent(self) -> None:
+        assert SecretMatcher(make_secrets()).analyze_jwt(CLEAN_TOKEN, now=1700000000.0) == []
+
+    def test_garbage_no_alg_and_bad_payloads_are_skipped(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        assert matcher.analyze_jwt("aaaaaaaaAAAAAAAA.bbb.ccc") == []
+        assert (
+            matcher.analyze_jwt(b64url({"typ": "JWT"}) + "." + b64url({"sub": "1", "exp": 1600000000}) + ".c2ln") == []
+        )
+        assert matcher.analyze_jwt(b64url([1, 2]) + "." + b64url({"sub": "1"}) + ".c2ln") == []
+        assert matcher.analyze_jwt(b64url({"alg": "none"}) + "." + b64url([1, 2]) + ".c2ln") == []
+        assert (
+            matcher.analyze_jwt(b64url({"alg": "HS256"}) + "." + b64url({"sub": "1", "exp": "1600000000"}) + ".c2ln")
+            == []
+        )
+
+    def test_bearer_embed_dedupe_and_cap(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        assert len(matcher.analyze_jwt("Bearer " + NONE_TOKEN)) == 1
+        assert len(matcher.analyze_jwt(NONE_TOKEN + " " + NONE_TOKEN)) == 1
+        many = " ".join(b64url({"alg": "none", "i": i}) + "." + b64url({"sub": str(i)}) + "." for i in range(40))
+        assert len(matcher.analyze_jwt(many)) == 32
+
+    def test_exclusion_on_the_raw_value_wins(self) -> None:
+        matcher = SecretMatcher(make_secrets(exclusions=["fixture-exclude"]))
+        assert matcher.analyze_jwt("fixture-exclude " + NONE_TOKEN) == []
+
+
+class TestCookieTokenAnalysis:
+    """A JWT cookie value is decoded by the cookie audit (Python side)."""
+
+    def test_alg_none_cookie_reported_with_provenance(self) -> None:
+        findings = audit([cookie("jwt_cookie", NONE_TOKEN)])
+        token_findings = [f for f in findings if f["finding_type"] == "token_analysis"]
+        assert len(token_findings) == 1
+        f = token_findings[0]
+        assert f["location"] == "cookie:jwt_cookie"
+        assert f["severity"] == "high"
+        assert f["matched_pattern"] == "jwt_alg_none"
+        assert f["detail"] == "Decoded JWT: alg=none (script-set)"
+        assert f["value_preview"] == NONE_TOKEN[:PREVIEW_LIMIT]
+
+    def test_server_set_provenance(self) -> None:
+        findings = audit([cookie("jwt_cookie", NONE_TOKEN)], server_set=["jwt_cookie"])
+        token_findings = [f for f in findings if f["finding_type"] == "token_analysis"]
+        assert token_findings[0]["detail"] == "Decoded JWT: alg=none (server-set)"
+
+    def test_expired_cookie_with_injected_clock(self) -> None:
+        findings = audit([cookie("sess", EXPIRED_TOKEN)], now=1700000000.0)
+        token_findings = [f for f in findings if f["finding_type"] == "token_analysis"]
+        assert len(token_findings) == 1
+        assert token_findings[0]["matched_pattern"] == "jwt_expired"
+        assert token_findings[0]["severity"] == "medium"
+
+    def test_clean_cookie_stays_silent(self) -> None:
+        findings = audit([cookie("sess", CLEAN_TOKEN)], now=1700000000.0)
+        assert [f for f in findings if f["finding_type"] == "token_analysis"] == []
+
+
+class TestPostureProbe:
+    """The Posture probe: no matcher splice, pass-through findings, wired args."""
+
+    def test_probe_script_has_no_matcher_splice(self) -> None:
+        script = build_posture_probe_script()
+        assert "__MATCHER_BODY__" not in script
+        assert not script.endswith(";")
+        assert "permissions.query" in script
+        assert "allowsFeature" in script
+
+    async def test_probe_posture_wires_args(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [], "stats": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        await probe_posture(page)
+        handed = frame.evaluate.await_args.args[0]
+        assert handed == "(" + build_posture_probe_script() + ")({})"
+
+    async def test_posture_findings_pass_through_untouched(self) -> None:
+        raw = {
+            "location": "permission:camera",
+            "detail": "Permission 'camera' is granted to this origin",
+        }
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [raw], "stats": {"permissions": 6, "features": 6}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        out = await probe_posture(page)
+        assert out[0]["location"] == "permission:camera"
+        assert out[0]["detail"] == "Permission 'camera' is granted to this origin"

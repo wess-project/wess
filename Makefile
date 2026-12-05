@@ -14,6 +14,8 @@ test-js:
 	node tests/node/cache_probe.test.js
 	node tests/node/opfs_probe.test.js
 	node tests/node/sw_probe.test.js
+	node tests/node/token_analysis.test.js
+	node tests/node/posture_probe.test.js
 
 lint: lint-python lint-js
 

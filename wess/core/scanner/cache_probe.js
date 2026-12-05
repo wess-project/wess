@@ -44,7 +44,7 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
-    const { matchRecord, entropy } = matcher;
+    const { matchRecord, entropy, analyzeJwt } = matcher;
 
     const findings = [];
     const stats = {};
@@ -198,6 +198,7 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns }) => {
         // formats, both entropy tiers) on the value's normalized views.
         url.searchParams.forEach((value, name) => {
             pushAt(matchRecord(name, value, 'string', entropy(value)), base + '?' + name);
+            pushAt(analyzeJwt(value), base + '?' + name);
         });
 
         let res;
@@ -219,12 +220,14 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns }) => {
             res.headers.forEach((value, name) => {
                 if (name.toLowerCase() === 'set-cookie') return;
                 pushAt(matchRecord(name, value, 'string', entropy(value)), base + '/response-headers/' + name);
+                pushAt(analyzeJwt(value), base + '/response-headers/' + name);
             });
             const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
             for (const raw of setCookies) {
                 const pair = cookiePair(raw);
                 if (pair) {
                     pushAt(matchRecord(pair[0], pair[1], 'string', entropy(pair[1])), base + '/set-cookie/' + pair[0]);
+                    pushAt(analyzeJwt(pair[1]), base + '/set-cookie/' + pair[0]);
                 }
             }
         } catch {
@@ -238,6 +241,7 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns }) => {
         const text = await readBodyExcerpt(res, maxBodyBytes);
         if (text === null) return;
         pushAt(matchRecord('', text, 'string', entropy(text)), base + '/body');
+        pushAt(analyzeJwt(text), base + '/body');
     }
 
     if (typeof caches === 'undefined' || typeof caches.keys !== 'function') {

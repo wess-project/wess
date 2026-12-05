@@ -208,7 +208,17 @@ class TestValidation:
     def test_storage_surfaces_ship_all_shipped(self) -> None:
         storage = StorageConfig._from_default_config()
         assert storage.enabled is True
-        assert storage.surfaces == ["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push"]
+        assert storage.surfaces == [
+            "cookies",
+            "web_storage",
+            "indexeddb",
+            "cache",
+            "opfs",
+            "service_worker",
+            "push",
+            "posture",
+        ]
+        assert storage.posture_enabled is True
         assert storage.cookie_check_flags is True
         assert storage.cookie_max_lifetime_days == 365
 

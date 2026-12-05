@@ -47,9 +47,11 @@ CVE_SOURCES = ("nvd", "github-advisory", "all")
 #: cursor walk) the third, ``cache`` (keys-first Cache API enumeration) the
 #: fourth, ``opfs`` (the origin-private file system) the fifth, and
 #: ``service_worker`` + ``push`` (SW registrations/scripts/controlled pages
-#: + push subscription endpoints) the sixth; later phases (quota/persistence)
+#: + push subscription endpoints) the sixth, and ``posture`` (permission
+#: grants via ``navigator.permissions.query()``, feature-policy blocks, and
+#: the security-context state) the seventh; later phases (quota/persistence)
 #: extend this tuple, and a ``--config`` file may only name surfaces that exist.
-STORAGE_SURFACES = ("cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push")
+STORAGE_SURFACES = ("cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push", "posture")
 
 # ---------------------------------------------------------------------------
 # JS pattern validation
@@ -178,8 +180,9 @@ class StorageConfig(SectionModel):
     Storage (``localStorage``/``sessionStorage``), IndexedDB, the Cache API,
     OPFS, Service Workers and Push subscriptions are probed in-browser in
     every frame's own context with the spliced JS matcher.
-    ``surfaces`` gates which surfaces are probed; the remaining storage
-    surface (quota/persistence) lands in a later phase and extends
+    ``surfaces`` gates which surfaces are probed and ``posture_enabled``
+    additionally switches the Posture probe; the remaining storage surface
+    (quota/persistence) lands in a later phase and extends
     :data:`STORAGE_SURFACES`.
     """
 
@@ -187,6 +190,7 @@ class StorageConfig(SectionModel):
 
     enabled: bool
     surfaces: list[str]
+    posture_enabled: bool
     cookie_check_flags: bool
     cookie_max_lifetime_days: int = Field(gt=0)
 
@@ -422,6 +426,7 @@ class RiskMapping(SectionModel):
     cookie_flags: str = Field(min_length=1)
     service_worker: str = Field(min_length=1)
     push_subscription: str = Field(min_length=1)
+    token_analysis: str = Field(min_length=1)
     default: str = Field(min_length=1)
 
     def describe(self, finding_type: str) -> str:

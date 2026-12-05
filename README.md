@@ -39,10 +39,11 @@ wess/
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
+│   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push probes
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture probes + JWT token analysis
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -71,14 +72,19 @@ wess/
     │       ├── cache.html        # wess-fixture cache canaries (Cache API probe)
     │       ├── opfs.html         # wess-fixture OPFS files (OPFS probe)
     │       ├── sw.html           # Registers the fixture worker (SW probe)
-    │       └── sw.js             # Fixture worker: claims control + AKIA canary (SW probe)
+    │       ├── sw.js             # Fixture worker: claims control + AKIA canary (SW probe)
+    │       ├── tokens.html       # JWT canaries: storage + cookie + network (token analysis)
+    │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
+    │       └── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
     ├── node/
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
     │   ├── indexeddb_probe.test.js # Node tests for the IndexedDB probe asset
     │   ├── cache_probe.test.js # Node tests for the Cache API probe asset
     │   ├── opfs_probe.test.js  # Node tests for the OPFS probe asset
-    │   └── sw_probe.test.js    # Node tests for the Service Worker + Push probe asset
+    │   ├── sw_probe.test.js     # Node tests for the Service Worker + Push probe asset
+    │   ├── token_analysis.test.js # Node tests for the JWT analyzer
+    │   └── posture_probe.test.js  # Node tests for the Posture probe asset
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
@@ -88,7 +94,8 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push probes + Python matcher mirror tests
+    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture probes + Python matcher mirror + JWT tests
+    ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -130,8 +137,12 @@ entropy over raw and decoded forms), audits client-side storage — cookies
 (record keys/values, Blob payloads, and CryptoKey presence), the Cache
 API (cached URLs, query parameters, response headers, and body
 excerpts), OPFS (text-ish file contents under a byte cap), Service
-Workers (registrations, controlled pages, worker-script secrets) and
-Push subscriptions (endpoint exposure) — and prints findings.
+Workers (registrations, controlled pages, worker-script secrets), Push
+subscriptions (endpoint exposure) and Posture (granted permissions,
+blocked features, insecure context) — every value-bearing surface also
+decodes JWT tokens in place (alg=none, expiry, sensitive claims), folds
+same-value findings across surfaces into one, and correlates stored
+values with captured request headers — and prints findings.
 
 ```bash
 uv run wess scan https://example.com \
@@ -186,10 +197,10 @@ though `--timeout` has a value in `--help`.
 
 | Format | Description |
 |---|---|
-| `console` (default) | Rich terminal output with severity colors (current behaviour) |
-| `csv` | CSV table with one row per finding (header + data) |
-| `json` | Pretty-printed JSON array of finding objects |
-| `html` | Self-contained single-file HTML report with a color-coded, sortable and searchable findings table |
+| `console` (default) | Rich terminal output with severity colors; posture findings get their own `Posture Findings` section |
+| `csv` | CSV table with one row per finding (header + data); posture findings are appended as a labelled second section |
+| `json` | Pretty-printed JSON object with `findings` and `postureFindings` arrays |
+| `html` | Self-contained single-file HTML report with a color-coded, sortable and searchable findings table; posture findings get their own `Posture Findings` section |
 
 
 Findings are ranked by descending `(severity, confidence)`: `critical`
@@ -198,6 +209,20 @@ confidence first. Severity dominates confidence, so a `high` finding at
 confidence 0.7 is listed above a `low` finding at confidence 0.9. Findings
 unknown to the severity scale sort last within their confidence order. All
 four formats list findings in this order.
+
+Posture findings — the observations the Posture surface collects (granted
+permissions, features blocked by the document's feature policy, an insecure
+security context) — are deterministic API state, not inferences, so they
+carry a slim model: finding type, location, and detail only — no severity,
+confidence, risk text, value preview, references, or CVE data. They are
+reported as a separate named set in every format, never mixed into the
+vulnerability and secret list: `console` and `html` render a `Posture
+Findings` section below the findings (the HTML posture table is a static
+Type/Location/Detail table), `csv` appends a labelled `Posture
+Findings` section with its own slim header after a blank line, and `json`
+reports a top-level object with a `findings` array and a `postureFindings`
+array. The regular set keeps the `(severity, confidence)` ranking above;
+the posture set keeps probe order.
 
 Severity labels are canonical (`critical`, `high`, `medium`, `low`, `info`)
 in every report. Labels cached from the CVE feeds are normalised onto that
@@ -217,6 +242,21 @@ Non-console formats exclude the `matched_pattern` and `source` fields
 (internal details not useful in reports). CVE feed provenance is still
 reported, as the CSV `cve_source` column and the `source` key inside the
 JSON `cve` object.
+
+Every finding also carries a `third_party` boolean: `true` when the finding
+is related to a domain other than the scan target's — a network finding
+(`vuln_header`, `vuln_path`, `cve_match`) whose record URL belongs to
+another host (a CDN, a font host, an analytics endpoint), or a storage
+finding from a cross-origin frame (its `@<origin>` suffix names a different
+host). Hosts are compared exactly and case-insensitively, so subdomains and
+CDN domains count as third-party; JS-graph, cookie, and other page-context
+findings are always first-party. A finding folded from the same value on
+several surfaces inherits the flag when any of its merged observations was
+third-party. All four formats render it: the console appends a
+`(third-party domain)` marker to the finding's line, CSV adds a
+`third_party` column (`true`/`false`), JSON a `third_party` key, and HTML a
+sortable `Third-party` column (`yes`/`no`). Posture findings carry no such
+flag — they describe the scanned page's own context.
 
 `cve_match` findings also carry a `references` list of source URLs
 reconstructed from the cached CVE identifiers: the NVD detail page
@@ -448,6 +488,7 @@ storage:
     - opfs
     - service_worker
     - push
+    - posture
   cookie_check_flags: false
 cli:
   scan:
@@ -500,7 +541,7 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`) |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`) |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -633,7 +674,7 @@ Constraints enforced per field:
    findings remapped to `storage_secret`; each registration's push
    subscription reported as a `push_subscription` finding at
    `push:endpoint` (the endpoint as a ≤80-char preview, VAPID
-   `applicationServerKey` presence noted). **Cookies** last: every
+   `applicationServerKey` presence noted). **Cookies** next: every
    one of them — HttpOnly ones included, via Playwright's
    `context.cookies([url])`, scoped so a script-readability claim can never
    overreach — is matched with the same secret engine the walk uses (a
@@ -655,6 +696,31 @@ Constraints enforced per field:
    and the audit never modifies the jar. Gated by `storage.enabled` and,
    per surface, `storage.surfaces`; `storage.cookie_check_flags` narrows
    the cookie surface to secret matching.
+
+   **Posture** closes the round: a read-only probe (no matcher splice —
+   posture findings match no secrets) queries `navigator.permissions.query()`
+   for the audit's permission names and reads the document's feature
+   policy, reporting **granted** permissions, **blocked** features, and a
+   non-secure context (the reason the secure-context surfaces contribute
+   nothing on plain HTTP targets) as slim `permission_posture`
+   observations — the probe never requests, revokes, or changes a permission.
+   **Token analysis** runs over every value-bearing surface: stored
+   values, cookie values, and captured request headers are decoded in
+   place for JWT-shaped tokens — `alg=none` (high severity) or an
+   expired `exp` / sensitive claims (medium) → `token_analysis` findings
+   — and the same pass folds same-value findings across surfaces into
+   one (most severe kept, other locations named as cross-references) and
+   annotates stored values that also ride a captured request header.
+   Every finding is additionally marked `third_party` when its location
+   points at a host other than the scan target's (the network findings'
+   record URL, or a cross-origin frame's `@<origin>` suffix), so
+   third-party CVEs are distinguishable from first-party ones in every
+   report; the marking pass runs unconditionally (it is not gated by
+   `storage.enabled`), and a folded finding inherits the flag from any of
+   its members.
+   Both are gated by `storage.enabled` and, for the probe,
+   `storage.posture_enabled` and `storage.surfaces`; the token passes run under the master switch
+   alone.
 7. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.

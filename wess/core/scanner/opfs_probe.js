@@ -41,7 +41,7 @@ async ({ maxEntries, maxDepth, maxFileBytes, patterns }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
-    const { matchRecord, entropy } = matcher;
+    const { matchRecord, entropy, analyzeJwt } = matcher;
 
     const findings = [];
     const stats = { files: 0, directories: 0 };
@@ -125,6 +125,7 @@ async ({ maxEntries, maxDepth, maxFileBytes, patterns }) => {
             return;
         }
         pushAt(matchRecord('', text, 'string', entropy(text)), 'opfs:' + relPath);
+        pushAt(analyzeJwt(text), 'opfs:' + relPath);
     }
 
     // Recursive walk: a directory at maxDepth is not entered (reported

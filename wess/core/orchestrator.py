@@ -5,6 +5,10 @@ v0.2 adds passive network capture: the interceptor attaches before
 navigation, and after the walk the captured records are matched for
 server fingerprints, suspicious paths, and offline CVE lookups.
 
+The client-side storage audit (Phase 7) adds the posture probe and the
+post-processing passes — network-side JWT analysis, cross-surface dedup by
+value preview, and storage↔network correlation (wess.core.scanner.postprocess).
+
 Exit codes:
     0 = scan completed (no findings, or findings below --fail-on threshold)
     1 = findings above --fail-on threshold (v0.5)
@@ -22,7 +26,15 @@ from wess.config.models import ScanConfig
 from wess.core.browser import BrowserController
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
+from wess.core.scanner.postprocess import (
+    analyze_network_tokens,
+    correlate_findings,
+    dedup_findings,
+    mark_third_party_findings,
+)
+from wess.core.scanner.posture import PostureFinding, build_posture_findings
 from wess.core.scanner.secret import Finding, SecretScanner, severity_rank, sort_findings
+from wess.core.scanner.secret_match import SecretMatcher
 from wess.core.scanner.storage import (
     StorageScanner,
     audit_cookies,
@@ -30,6 +42,7 @@ from wess.core.scanner.storage import (
     probe_cache_api,
     probe_indexeddb,
     probe_opfs,
+    probe_posture,
     probe_push,
     probe_service_worker,
     probe_web_storage,
@@ -109,6 +122,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # JS object graph traversal + secret matching (in-browser).
             raw_findings = await walk_and_match(ctrl.page, config.walker, config.secrets)
             findings = SecretScanner(config.risk_mapping).scan(raw_findings)
+            posture_findings: list[PostureFinding] = []
 
             # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
             vuln_findings = VulnMatcher(config.network, db=cve_db, risk_mapping=config.risk_mapping).match(
@@ -185,12 +199,42 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                     config.secrets,
                 )
                 findings.extend(StorageScanner(config.risk_mapping).scan(cookie_raw))
+
+            # Mark findings whose location points at a domain other than the
+            # scan target's: network findings are located at the record URL
+            # (a third-party CDN, font host, or analytics endpoint), and
+            # storage findings from cross-origin frames carry an @<origin>
+            # suffix.  Runs before dedup so a folded finding can inherit the
+            # flag from any of its members.
+            findings = mark_third_party_findings(findings, url)
+
+            # Posture probe (in-browser, per frame): permission grants via
+            # navigator.permissions.query(), feature-policy blocks, and the
+            # security-context state — deterministic API state, reported as
+            # slim observations (no severity or confidence); no permission is
+            # ever requested or changed (see probe_posture).
+            if config.storage.enabled and config.storage.posture_enabled and "posture" in config.storage.surfaces:
+                posture_raw = await probe_posture(ctrl.page)
+                posture_findings.extend(build_posture_findings(posture_raw))
+
+            # Phase 7: network-side JWT analysis, cross-surface dedup by value
+            # preview, and storage↔network correlation.  These run under the
+            # storage master switch alone (not the surfaces list): a stored
+            # token that also rides a captured request header is a stronger
+            # signal than either surface alone, and the passes fold whatever
+            # the enabled surfaces reported.
+            if config.storage.enabled:
+                net_raw = analyze_network_tokens(interceptor.records, SecretMatcher(config.secrets))
+                findings.extend(StorageScanner(config.risk_mapping).scan(net_raw))
+                findings = dedup_findings(findings)
+                findings = correlate_findings(findings, interceptor.records)
+
             sort_findings(findings)
 
             if output_format == "console":
-                render_report(findings, format="console", console=console, url=url)
+                render_report([*findings, *posture_findings], format="console", console=console, url=url)
             else:
-                rendered = render_report(findings, format=output_format, console=console, url=url)
+                rendered = render_report([*findings, *posture_findings], format=output_format, console=console, url=url)
                 if rendered is not None:
                     filename = _report_filename(output_format, datetime.now())
                     _write_report(config.output_dir, filename, rendered, console)

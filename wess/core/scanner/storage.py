@@ -1,5 +1,5 @@
 """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS,
-Service Workers and Push).
+Service Workers, Push and Posture).
 
 The audit inspects what the site leaves in the scan's own browser context,
 with the same matching engine that covers the JS object graph.  Cookies are
@@ -39,9 +39,24 @@ reports each registration's ``pushManager.getSubscription()`` — the endpoint
 probe asset serves both halves, with scan flags so each surface gates its
 own data.
 
-Five finding types leave this module (as raw finding dicts, the same wire
-shape the JS matcher emits — :class:`StorageScanner` turns them into
-:class:`~wess.core.scanner.secret.Finding` dataclasses):
+The Posture surface (``posture_probe.js``) joins them: the permission and
+feature-policy posture half of the audit.  It queries
+``navigator.permissions.query()`` for the security-relevant permission names
+the plan lists (geolocation, clipboard-read, notifications, camera,
+microphone, persistent-storage), reads the document's feature policy
+(``document.featurePolicy``), and records the security-context state
+(``window.isSecureContext``).  Only deterministic API state crosses the IPC
+boundary — a granted permission, a blocked feature, or an insecure context —
+as slim ``{location, detail}`` observations — :mod:`wess.core.scanner.posture`
+builds them into :class:`~wess.core.scanner.posture.PostureFinding` models;
+the probe never requests, revokes, or changes any permission.  The asset needs
+no matcher splice: posture findings match no secrets.
+
+Seven finding types leave this module as raw finding dicts; six share the JS
+matcher's wire shape (:class:`StorageScanner` turns them into
+:class:`~wess.core.scanner.secret.Finding` dataclasses), and the posture type
+leaves as a slim ``{location, detail}`` dict (:mod:`wess.core.scanner.posture`
+builds the model):
 
 * ``storage_secret`` — a cookie name (or a probed storage key, a cached
   URL's query parameter, a cached response header, a body excerpt, an OPFS
@@ -60,6 +75,15 @@ shape the JS matcher emits — :class:`StorageScanner` turns them into
 * ``push_subscription`` — a push subscription endpoint present on one of
   the origin's service worker registrations (the Push probe).  Probe-native,
   same pass-through.
+* ``permission_posture`` — a permission granted to the origin, a feature
+  the document's policy blocks, or an insecure context (the Posture probe).
+  Probe-native and slim: the runner passes the raw ``{location, detail}``
+  dicts through instead of remapping them; no severity, confidence, risk, or value
+  data crosses the boundary.
+* ``token_analysis`` — a JSON Web Token decoded in place: ``alg=none``
+  (unsigned), an expired ``exp``, or sensitive claims (the storage probes
+  in-browser, the cookie audit and the network-side pass in Python).  The
+  token's own text is its value preview, the same policy as every tier.
 * ``cookie_flags`` — flag hygiene on a per-check basis (medium, confidence
   0.8): a credential-like cookie readable by page scripts (missing
   ``HttpOnly``), a missing ``Secure`` flag on an ``https`` target,
@@ -282,6 +306,23 @@ def audit_cookies(
             findings.append(
                 _finding(
                     finding_type="storage_secret",
+                    severity=match.severity,
+                    confidence=match.confidence,
+                    location=location,
+                    detail=f"{match.detail} ({provenance})",
+                    value_preview=match.value_preview,
+                    matched_pattern=match.matched_pattern,
+                )
+            )
+
+        # Token analysis: a cookie value carrying a JWT is decoded here
+        # (Python side — cookie values never enter the page): alg=none /
+        # expired / sensitive-claim signals, the same engine as the
+        # storage probes' in-browser analyzeJwt.
+        for match in matcher.analyze_jwt(value, clock):
+            findings.append(
+                _finding(
+                    finding_type=match.finding_type,
                     severity=match.severity,
                     confidence=match.confidence,
                     location=location,
@@ -562,6 +603,10 @@ _CACHE_PROBE_JS_PATH = Path(__file__).parent / "cache_probe.js"
 _OPFS_PROBE_JS_PATH = Path(__file__).parent / "opfs_probe.js"
 _SW_PROBE_JS_PATH = Path(__file__).parent / "sw_probe.js"
 
+#: The Posture probe asset is read straight (no matcher splice: posture
+#: findings match no secrets).
+_POSTURE_PROBE_JS_PATH = Path(__file__).parent / "posture_probe.js"
+
 
 def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
     """Splice the matcher body into one of the in-browser probe assets.
@@ -606,6 +651,16 @@ def build_opfs_probe_script() -> str:
 def build_sw_probe_script() -> str:
     """Return the Service Worker + Push probe script with the matcher body spliced in."""
     return _splice_matcher(_SW_PROBE_JS_PATH, "Service Worker probe script")
+
+
+def build_posture_probe_script() -> str:
+    """Return the Posture probe script — no matcher splice: posture findings
+    match no secrets, so the asset is read straight and its trailing ``;``
+    stripped, like every other probe asset."""
+    script = read_text(_POSTURE_PROBE_JS_PATH, label="Posture probe script", cached=True).strip()
+    if script.endswith(";"):
+        script = script[:-1]
+    return script
 
 
 def _origin_of(url: str) -> str:
@@ -826,6 +881,27 @@ async def probe_push(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, A
     return await _run_frame_probe(page, script, args, "Push")
 
 
+async def probe_posture(page: Page) -> list[dict[str, Any]]:
+    """Run the Posture probe in every frame; return raw posture dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin.  The probe is read-only and
+    needs no matcher — posture findings match no secrets: it queries
+    ``navigator.permissions.query()`` for the security-relevant permission
+    names (geolocation, clipboard-read, notifications, camera, microphone,
+    persistent-storage), reads the document's feature policy
+    (``document.featurePolicy``), and records the security-context state
+    (``window.isSecureContext``).  Only granted permissions, blocked
+    features, and an insecure context are reported, as slim
+    ``{location, detail}`` dicts at ``permission:<name>`` /
+    ``feature-policy:<feature>`` / ``security-context``; an unsupported name
+    or absent API is skipped,
+    never fatal.
+    """
+    script = build_posture_probe_script()
+    return await _run_frame_probe(page, script, "{}", "Posture")
+
+
 __all__ = [
     "SetCookieObservations",
     "StorageScanner",
@@ -833,12 +909,14 @@ __all__ = [
     "build_cache_probe_script",
     "build_indexeddb_probe_script",
     "build_opfs_probe_script",
+    "build_posture_probe_script",
     "build_storage_probe_script",
     "build_sw_probe_script",
     "inspect_set_cookie_headers",
     "probe_cache_api",
     "probe_indexeddb",
     "probe_opfs",
+    "probe_posture",
     "probe_push",
     "probe_service_worker",
     "probe_web_storage",

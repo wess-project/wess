@@ -1,12 +1,13 @@
 // In-browser secret matching.
 //
 // Standalone, Node-testable module. The exported buildMatcher(config)
-// returns { matchRecord, entropy }. The Python bridge (core/walker.py)
+// returns { matchRecord, entropy, analyzeJwt }. The Python bridge (core/walker.py)
 // reads this file and inlines its body into the page.evaluate call.
 //
-// Finding objects returned by matchRecord:
+// Finding objects returned by matchRecord (analyzeJwt emits the same shape
+// with the token_analysis type):
 //   {
-//     finding_type: "secret_key" | "secret_value",
+//     finding_type: "secret_key" | "secret_value" | "token_analysis",
 //     severity: "medium" | "high",
 //     confidence: number,
 //     location: "",            // filled in by the walker
@@ -307,7 +308,84 @@ function buildMatcher(config) {
         return findings;
     }
 
-    return { matchRecord, entropy };
+    // --- token analysis -------------------------------------------------
+    //
+    // JWT shape: three dot-separated base64url segments — the signature
+    // segment allowed empty, which is exactly how an alg=none token ends.
+    // A regex scan finds JWT-shaped substrings embedded in larger text (a
+    // "Bearer <token>" header value, a body excerpt, a script's source), so
+    // one analyzer serves whole values and embedded tokens alike.  The gate
+    // against random dotted text: the first segment must base64url-decode
+    // to a JSON object carrying an "alg" key — every real JWT header has
+    // one — and the second to a JSON object too.  Both segments decode
+    // through the same base64Decode as the normalization pass (URL-safe
+    // alphabet, padding repair, fatal UTF-8); the scan is capped per input.
+    //
+    // Signals, in the plan's order: alg=none (header.alg lowercased ===
+    // 'none' — a signature-verification bypass; high, 0.9), an expired exp
+    // (a NumericDate number in the past; medium, 0.7), and sensitive claims
+    // (top-level payload names matching the key patterns; medium, 0.7).  A
+    // well-formed token with none of the signals is not a finding.  The
+    // token itself is the value preview (<= 80 chars), the same policy as
+    // every other tier.  Exclusions win first, on the raw value, like
+    // matchRecord.  The Python mirror is SecretMatcher.analyze_jwt in
+    // core/scanner/secret_match.py.
+    const JWT_SHAPE = /[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+    const MAX_JWT_CANDIDATES = 32;
+
+    function analyzeJwt(value) {
+        const findings = [];
+        for (const ex of exclusionRe) {
+            if (ex.re.test(value)) return findings;
+        }
+        const nowSeconds = Date.now() / 1000;
+        const seen = new Set();
+        let scanned = 0;
+        for (const match of String(value).matchAll(JWT_SHAPE)) {
+            if (scanned >= MAX_JWT_CANDIDATES) break;
+            scanned += 1;
+            const token = match[0];
+            if (seen.has(token)) continue;
+            seen.add(token);
+            const parts = token.split('.');
+            const headerText = base64Decode(parts[0]);
+            const payloadText = headerText === null ? null : base64Decode(parts[1]);
+            if (headerText === null || payloadText === null) continue;
+            let header;
+            let payload;
+
+            try {
+                header = JSON.parse(headerText);
+                payload = JSON.parse(payloadText);
+            } catch {
+                continue;
+            }
+            if (header === null || typeof header !== 'object' || Array.isArray(header)) continue;
+            if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) continue;
+            if (!('alg' in header)) continue;
+            const algNone = String(header.alg).trim().toLowerCase() === 'none';
+            const expired = typeof payload.exp === 'number' && payload.exp < nowSeconds;
+            const sensitive = Object.keys(payload).filter((name) => keyRe.some((pat) => pat.re.test(name)));
+            if (!algNone && !expired && sensitive.length === 0) continue;
+            const signals = [];
+            if (algNone) signals.push('alg=none');
+            if (expired) signals.push(`expired (exp=${payload.exp})`);
+            if (sensitive.length > 0) signals.push(`sensitive claims (${sensitive.join(', ')})`);
+            findings.push({
+                finding_type: 'token_analysis',
+                severity: algNone ? 'high' : 'medium',
+                confidence: algNone ? 0.9 : 0.7,
+                location: '',
+                detail: 'Decoded JWT: ' + signals.join('; '),
+                value_preview: token.slice(0, 80),
+                matched_pattern: algNone ? 'jwt_alg_none' : expired ? 'jwt_expired' : 'jwt_sensitive_claims',
+                source: 'js_walk',
+            });
+        }
+        return findings;
+    }
+
+    return { matchRecord, entropy, analyzeJwt };
 }
 
 module.exports = { buildMatcher };

@@ -46,6 +46,7 @@ class Finding:
     risk: str  # what the risk related to this finding is (from the injected RiskMapping)
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
     cve: CveDetail | None = None  # structured CVE cache data backing a cve_match finding
+    third_party: bool = False  # True when the finding's location points at a domain other than the scan target's
 
 
 def normalize_severity(severity: str | None) -> str | None:

@@ -13,6 +13,7 @@ from rich.console import Console
 from wess.config.models import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
 from wess.core.report import render_console, render_csv, render_html, render_json, render_report
+from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding
 
 
@@ -28,6 +29,7 @@ def make_finding(
     risk: str = "A live secret value was exposed in the page's JS object graph.",
     references: tuple[str, ...] = (),
     cve: CveDetail | None = None,
+    third_party: bool = False,
 ) -> Finding:
     return Finding(
         finding_type=finding_type,
@@ -41,6 +43,18 @@ def make_finding(
         risk=risk,
         references=references,
         cve=cve,
+        third_party=third_party,
+    )
+
+
+def make_posture_finding(
+    location: str = "permission:camera",
+    detail: str = "Permission 'camera' is granted to this origin",
+) -> PostureFinding:
+    return PostureFinding(
+        finding_type="permission_posture",
+        location=location,
+        detail=detail,
     )
 
 
@@ -112,6 +126,16 @@ class TestRenderConsole:
         render_console([make_finding()], console)
         assert "refs:" not in console.export_text()
 
+    def test_third_party_marker_printed(self) -> None:
+        console = make_console()
+        render_console([make_finding(third_party=True)], console)
+        assert "(third-party domain)" in console.export_text()
+
+    def test_no_third_party_marker_when_first_party(self) -> None:
+        console = make_console()
+        render_console([make_finding()], console)
+        assert "third-party" not in console.export_text()
+
     def test_cve_summary_line(self) -> None:
         console = Console(record=True, file=None, width=400)
         f = make_finding(finding_type="cve_match", cve=make_cve())
@@ -148,6 +172,32 @@ class TestRenderConsole:
         console = make_console()
         render_console([make_finding()], console)
         assert "cve:" not in console.export_text()
+
+    def test_posture_findings_separate_section(self) -> None:
+        posture = make_posture_finding()
+        console = make_console()
+        render_console([make_finding(), posture], console)
+        text = console.export_text()
+        assert "1 finding(s)" in text
+        assert "Posture Findings (1)" in text
+        # Posture observations render below the regular findings, never mixed in.
+        assert text.index("Posture Findings") > text.index("secret_value")
+        assert "permission:camera" in text
+        # Slim model: the posture line carries no severity token.
+        assert "INFO" not in text
+
+    def test_posture_only_renders_posture_section(self) -> None:
+        posture = make_posture_finding()
+        console = make_console()
+        render_console([posture], console)
+        text = console.export_text()
+        assert "Posture Findings (1)" in text
+        assert "1 finding(s)" not in text
+        assert "No secrets detected" not in text
+        # Slim model: no severity token, no confidence, no risk text.
+        assert "INFO" not in text
+        assert "confidence" not in text
+        assert "risk" not in text
 
 
 class TestRenderCsv:
@@ -196,6 +246,14 @@ class TestRenderCsv:
     def test_references_empty_when_absent(self) -> None:
         rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()]))))
         assert rows[0]["references"] == ""
+
+    def test_third_party_column(self) -> None:
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding(third_party=True)]))))
+        assert rows[0]["third_party"] == "true"
+
+    def test_third_party_column_false_by_default(self) -> None:
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()]))))
+        assert rows[0]["third_party"] == "false"
 
     def test_matched_pattern_excluded(self) -> None:
         text = render_csv([make_finding()])
@@ -246,10 +304,26 @@ class TestRenderCsv:
         for column in ("cvss_score", "epss_score", "epss_percentile", "ghsa_id", "vendor"):
             assert row[column] == ""
 
+    def test_posture_section_labeled(self) -> None:
+        posture = make_posture_finding()
+        lines = render_csv([make_finding(), posture]).splitlines()
+        assert lines[0].startswith("finding_type,")
+        assert lines[1].startswith("secret_value,")
+        # Blank line, label row, slim header, posture rows.
+        assert lines[2] == ""
+        assert lines[3] == "Posture Findings"
+        assert lines[4] == "finding_type,location,detail"
+        assert lines[5].startswith("permission_posture,permission:camera")
+
+    def test_no_posture_section_without_posture_findings(self) -> None:
+        text = render_csv([make_finding()])
+        assert "Posture Findings" not in text
+        assert len(text.splitlines()) == 2
+
 
 class TestRenderJson:
     def test_structure(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()]))["findings"]
         assert isinstance(data, list)
         assert len(data) == 1
         assert data[0]["finding_type"] == "secret_value"
@@ -259,10 +333,10 @@ class TestRenderJson:
         assert data[0]["risk"] == "A live secret value was exposed in the page's JS object graph."
 
     def test_empty(self) -> None:
-        assert json.loads(render_json([])) == []
+        assert json.loads(render_json([])) == {"findings": [], "postureFindings": []}
 
     def test_all_fields_present(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()]))["findings"]
         expected_keys = {
             "finding_type",
             "severity",
@@ -271,6 +345,7 @@ class TestRenderJson:
             "detail",
             "value_preview",
             "risk",
+            "third_party",
             "references",
             "cve",
         }
@@ -278,28 +353,33 @@ class TestRenderJson:
 
     def test_references_array(self) -> None:
         f = make_finding(references=("https://nvd.nist.gov/vuln/detail/CVE-2024-0001",))
-        data = json.loads(render_json([f]))
+        data = json.loads(render_json([f]))["findings"]
         assert data[0]["references"] == ["https://nvd.nist.gov/vuln/detail/CVE-2024-0001"]
 
     def test_references_empty_array_when_absent(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()]))["findings"]
         assert data[0]["references"] == []
 
     def test_matched_pattern_excluded(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()]))["findings"]
         assert "matched_pattern" not in data[0]
 
     def test_source_excluded(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()]))["findings"]
         assert "source" not in data[0]
 
+    def test_third_party_boolean(self) -> None:
+        data = json.loads(render_json([make_finding(third_party=True), make_finding()]))["findings"]
+        assert data[0]["third_party"] is True
+        assert data[1]["third_party"] is False
+
     def test_cve_null_without_detail(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()]))["findings"]
         assert data[0]["cve"] is None
 
     def test_cve_nested_object(self) -> None:
         f = make_finding(finding_type="cve_match", cve=make_cve(ghsa_id=None, epss_score=None))
-        cve = json.loads(render_json([f]))[0]["cve"]
+        cve = json.loads(render_json([f]))["findings"][0]["cve"]
         assert cve["cve_id"] == "CVE-2024-0099"
         assert cve["product"] == "Apache HTTP Server"
         assert cve["source"] == "nvd+github-advisory"
@@ -318,6 +398,17 @@ class TestRenderJson:
         assert cve["ghsa_id"] is None
         assert cve["ecosystem"] == "Pipeline"
         assert cve["package_name"] == "apache/httpd"
+
+    def test_top_level_keys(self) -> None:
+        assert set(json.loads(render_json([make_finding()])).keys()) == {"findings", "postureFindings"}
+
+    def test_posture_findings_separated(self) -> None:
+        posture = make_posture_finding()
+        data = json.loads(render_json([make_finding(), posture]))
+        assert [f["finding_type"] for f in data["findings"]] == ["secret_value"]
+        assert [f["finding_type"] for f in data["postureFindings"]] == ["permission_posture"]
+        # Slim model: posture objects carry exactly the three model fields.
+        assert set(data["postureFindings"][0].keys()) == {"finding_type", "location", "detail"}
 
 
 class TestRenderHtml:
@@ -355,7 +446,7 @@ class TestRenderHtml:
         )
         # Each severity cell advertises the rank JS sorts on, so an ascending
         # severity sort ranks like sort_findings (critical first), not A-Z.
-        assert re.findall(r'<td data-sort="(\d+)"', html) == ["4", "0"]
+        assert re.findall(r'<td data-sort="(\d+)" style', html) == ["4", "0"]
 
     def test_empty_findings(self) -> None:
         html = render_html([], "https://example.com")
@@ -390,6 +481,14 @@ class TestRenderHtml:
     def test_source_column_excluded(self) -> None:
         html = render_html([make_finding()], "https://example.com")
         assert "<th>Source</th>" not in html
+
+    def test_third_party_column(self) -> None:
+        html = render_html([make_finding(third_party=True), make_finding()], "https://example.com")
+        assert "<th>Third-party</th>" in html
+        # Yes/no cells carry numeric sort keys so the table script orders
+        # third-party findings together.
+        assert '<td data-sort="1">yes</td>' in html
+        assert '<td data-sort="0">no</td>' in html
 
     def test_references_rendered_as_links(self) -> None:
         f = make_finding(
@@ -440,6 +539,35 @@ class TestRenderHtml:
         html = render_html([make_finding()], "https://example.com")
         # References plus the eight CVE columns collapse to em-dash placeholders.
         assert "<td>—</td>" * 9 + "</tr>" in html
+
+    def test_posture_section_separate_table(self) -> None:
+        posture = make_posture_finding()
+        html = render_html([make_finding(), posture], "https://example.com")
+        assert "<h2>Posture Findings</h2>" in html
+        # Two tables: the findings table and the separate posture table.
+        assert html.count("<table>") == 2
+        assert html.index("<h2>Posture Findings</h2>") > html.index("<table>")
+        assert "permission:camera" in html
+        # Slim posture table: Type/Location/Detail columns, no severity or risk.
+        assert "<th>Type</th><th>Location</th><th>Detail</th></tr></thead>" in html
+        assert html.count("<th>Severity</th>") == 1
+        assert html.count("<th>Risk</th>") == 1
+        # Sortable cells live in the regular table only: the severity rank and
+        # the third-party flag; the posture table stays static.
+        assert html.count("<td data-sort=") == 2
+        # The meta count covers the regular findings only.
+        assert "&mdash; 1 finding(s)" in html
+
+    def test_posture_only_renders_static_section(self) -> None:
+        posture = make_posture_finding()
+        html = render_html([posture], "https://example.com")
+        assert "<h2>Posture Findings</h2>" in html
+        assert html.count("<table>") == 1
+        assert "<th>Severity</th>" not in html
+        assert "<th>Risk</th>" not in html
+        assert "<td data-sort=" not in html
+        assert 'id="wess-search"' not in html
+        assert "<script>" not in html
 
 
 class TestRenderReport:

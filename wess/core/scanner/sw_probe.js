@@ -45,7 +45,7 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
-    const { matchRecord, entropy } = matcher;
+    const { matchRecord, entropy, analyzeJwt } = matcher;
 
     const findings = [];
     const stats = {};
@@ -172,6 +172,7 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
                 // tier, and the opaque entropy tier stays quiet on code
                 // prose — not token-shaped.
                 pushAt(matchRecord('', text, 'string', entropy(text)), 'sw:' + scriptURL);
+                pushAt(analyzeJwt(text), 'sw:' + scriptURL);
             }
         }
         if (scanPush) {

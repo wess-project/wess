@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Token Analysis Fixture</title></head>
+<body>
+  <p>Phase 7 fixture: JWT canaries across the storage, cookie and network surfaces.</p>
+  <script>
+    // Base64url tokens built at runtime — the same encoding the probes and
+    // the Python-side analyzer decode.
+    function b64url(obj) {
+      return btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    var jwtNone = b64url({ alg: 'none', typ: 'JWT' }) + '.' + b64url({ sub: '1234567890', name: 'Fixture' }) + '.';
+    var jwtExpired = b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url({ sub: '123', exp: 1600000000 }) + '.c2ln';
+    var jwtSensitive =
+      b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url({ sub: '123', api_key: 'x', password: 'y' }) + '.c2ln';
+    var jwtClean = b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url({ sub: '123', exp: 4102444800 }) + '.c2ln';
+
+    // Storage surface: every token rides a localStorage entry. The clean one
+    // (future exp, no sensitive claims, signed) must stay finding-free.
+    localStorage.setItem('jwt_none', jwtNone);
+    localStorage.setItem('jwt_expired', jwtExpired);
+    localStorage.setItem('jwt_sensitive', jwtSensitive);
+    localStorage.setItem('jwt_clean', jwtClean);
+
+    // Cookie surface: the alg=none token also rides a script-set cookie, so
+    // dedup folds localStorage:jwt_none + cookie:jwt_cookie into one finding.
+    document.cookie = 'jwt_cookie=' + jwtNone;
+
+    // Network surface: the expired token also rides a captured request
+    // header, so the correlation pass ties network:authorization back to
+    // storage. The fixture server 404s /api-auth; the request is captured
+    // either way.
+    fetch('/api-auth', { headers: { Authorization: 'Bearer ' + jwtExpired } }).catch(function () {});
+  </script>
+</body>
+</html>

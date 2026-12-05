@@ -1,0 +1,288 @@
+"""Unit tests for the cross-surface post-processing (Phase 7).
+
+Covers value-hash dedup across storage surfaces (``dedup_findings``),
+storage↔network header correlation (``correlate_findings``), and JWT
+analysis of captured request headers (``analyze_network_tokens``).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import Any
+
+from wess.config.models import RiskMapping, SecretPatterns
+from wess.core.network import NetworkRecord
+from wess.core.scanner.postprocess import (
+    analyze_network_tokens,
+    correlate_findings,
+    dedup_findings,
+    mark_third_party_findings,
+)
+from wess.core.scanner.secret import Finding, SecretScanner
+from wess.core.scanner.secret_match import SecretMatcher
+
+
+def make_secrets(**overrides: Any) -> SecretPatterns:
+    return SecretPatterns._from_default_config(overrides)
+
+
+def b64url(obj: Any) -> str:
+    """Base64url without padding — the JWT segment encoding."""
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+
+NONE_TOKEN = b64url({"alg": "none", "typ": "JWT"}) + "." + b64url({"sub": "1234567890"}) + "."
+EXPIRED_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "exp": 1600000000}) + ".c2ln"
+
+
+def make_finding(**overrides: Any) -> Finding:
+    fields: dict[str, Any] = {
+        "finding_type": "token_analysis",
+        "severity": "medium",
+        "confidence": 0.7,
+        "location": "localStorage:jwt",
+        "detail": "Decoded JWT: expired (exp=1600000000)",
+        "value_preview": "tok-preview",
+        "matched_pattern": "jwt_expired",
+        "source": "storage",
+        "risk": "risk text",
+    }
+    fields.update(overrides)
+    return Finding(**fields)
+
+
+def make_record(request_headers: dict[str, str]) -> NetworkRecord:
+    return NetworkRecord(
+        request_id="req-0001",
+        method="GET",
+        url="http://example.com/",
+        resource_type="document",
+        request_headers=request_headers,
+        response_status=200,
+        response_headers={},
+        response_header_list=[],
+        response_body_preview="",
+        timestamp_ms=0.0,
+        initiator_type="parser",
+    )
+
+
+class TestDedupFindings:
+    """Same value on several surfaces collapses to its most severe member."""
+
+    def test_same_preview_merges_most_severe_kept(self) -> None:
+        low = make_finding(finding_type="storage_secret", severity="low", location="localStorage:a")
+        high = make_finding(finding_type="storage_secret", severity="high", location="cookie:b")
+        out = dedup_findings([low, high])
+        assert len(out) == 1
+        assert out[0].severity == "high"
+        assert out[0].detail == "Decoded JWT: expired (exp=1600000000) (also reported at: localStorage:a)"
+
+    def test_group_emitted_at_first_appearance(self) -> None:
+        first = make_finding(severity="low", location="localStorage:a")
+        second = make_finding(severity="high", location="cookie:b")
+        out = dedup_findings([first, second])
+        assert len(out) == 1
+        assert out[0].location == "cookie:b"
+
+    def test_tie_keeps_first_seen(self) -> None:
+        a = make_finding(severity="medium", location="localStorage:a")
+        b = make_finding(severity="medium", location="cookie:b")
+        out = dedup_findings([a, b])
+        assert len(out) == 1
+        assert out[0].location == "localStorage:a"
+        assert out[0].detail.endswith("(also reported at: cookie:b)")
+
+    def test_three_way_group_lists_sorted_locations(self) -> None:
+        findings = [
+            make_finding(severity="medium", location="z:last"),
+            make_finding(severity="medium", location="a:first"),
+            make_finding(severity="medium", location="m:middle"),
+        ]
+        out = dedup_findings(findings)
+        assert len(out) == 1
+        assert out[0].detail.endswith("(also reported at: a:first, m:middle)")
+
+    def test_different_types_do_not_merge(self) -> None:
+        storage = make_finding(finding_type="storage_secret")
+        token = make_finding(finding_type="token_analysis")
+        assert len(dedup_findings([storage, token])) == 2
+
+    def test_empty_preview_is_not_a_value_key(self) -> None:
+        a = make_finding(value_preview="")
+        b = make_finding(value_preview="", location="cookie:b")
+        assert len(dedup_findings([a, b])) == 2
+
+    def test_valueless_types_pass_through(self) -> None:
+        flags = make_finding(finding_type="cookie_flags", value_preview="", location="cookie:sess")
+        out = dedup_findings([flags])
+        assert out == [flags]
+
+    def test_empty_input(self) -> None:
+        assert dedup_findings([]) == []
+
+    def test_folded_group_inherits_third_party_flag(self) -> None:
+        # The keeper is first-party, but the same value was also seen on a
+        # third-party surface: the merged finding involves a third-party domain.
+        keeper = make_finding(severity="high")
+        other = make_finding(severity="medium", location="localStorage:jwt@https://cdn.example", third_party=True)
+        out = dedup_findings([keeper, other])
+        assert len(out) == 1
+        assert out[0].third_party is True
+
+    def test_group_without_third_party_member_stays_false(self) -> None:
+        keeper = make_finding(severity="high")
+        other = make_finding(severity="medium", location="localStorage:other")
+        out = dedup_findings([keeper, other])
+        assert len(out) == 1
+        assert out[0].third_party is False
+
+
+class TestCorrelateFindings:
+    """A stored preview that rides a captured request header is annotated."""
+
+    def test_preview_in_request_header_annotates(self) -> None:
+        finding = make_finding()
+        records = [make_record({"authorization": "Bearer " + finding.value_preview})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail.endswith(" (value also observed in a captured authorization request header)")
+
+    def test_cookie_finding_skips_the_cookie_header(self) -> None:
+        finding = make_finding(location="cookie:jwt", value_preview="tok-preview")
+        records = [make_record({"cookie": "jwt=tok-preview"})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail == finding.detail
+
+    def test_cookie_finding_still_checks_authorization(self) -> None:
+        finding = make_finding(location="cookie:jwt", value_preview="tok-preview")
+        records = [make_record({"authorization": "Bearer tok-preview"})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail.endswith(" (value also observed in a captured authorization request header)")
+
+    def test_no_hit_leaves_detail_untouched(self) -> None:
+        finding = make_finding()
+        records = [make_record({"authorization": "Bearer something-else"})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail == finding.detail
+
+    def test_first_hit_in_capture_order_wins(self) -> None:
+        finding = make_finding()
+        records = [
+            make_record({"x-api-key": "tok-preview"}),
+            make_record({"authorization": "Bearer tok-preview"}),
+        ]
+        out = correlate_findings([finding], records)
+        assert out[0].detail.endswith(" (value also observed in a captured x-api-key request header)")
+
+    def test_valueless_types_pass_through(self) -> None:
+        flags = make_finding(finding_type="cookie_flags", value_preview="", location="cookie:sess")
+        records = [make_record({"cookie": ""})]
+        out = correlate_findings([flags], records)
+        assert out == [flags]
+
+    def test_empty_records(self) -> None:
+        finding = make_finding()
+        assert correlate_findings([finding], [])[0].detail == finding.detail
+
+
+class TestAnalyzeNetworkTokens:
+    """Captured request headers are decoded for JWT-shaped values."""
+
+    def test_bearer_token_finds_at_network_authorization(self) -> None:
+        records = [make_record({"authorization": "Bearer " + NONE_TOKEN})]
+        findings = analyze_network_tokens(records, SecretMatcher(make_secrets()), now=1700000000.0)
+        assert len(findings) == 1
+        f = findings[0]
+        assert f["finding_type"] == "token_analysis"
+        assert f["location"] == "network:authorization"
+        assert f["source"] == "network"
+        assert f["severity"] == "high"
+        assert f["matched_pattern"] == "jwt_alg_none"
+        assert "risk" not in f
+
+    def test_expired_token_with_injected_clock(self) -> None:
+        records = [make_record({"authorization": "Bearer " + EXPIRED_TOKEN})]
+        findings = analyze_network_tokens(records, SecretMatcher(make_secrets()), now=1700000000.0)
+        assert findings[0]["matched_pattern"] == "jwt_expired"
+        assert findings[0]["severity"] == "medium"
+
+    def test_same_token_same_header_across_records_reported_once(self) -> None:
+        records = [
+            make_record({"authorization": "Bearer " + NONE_TOKEN}),
+            make_record({"authorization": "Bearer " + NONE_TOKEN}),
+        ]
+        findings = analyze_network_tokens(records, SecretMatcher(make_secrets()), now=1700000000.0)
+        assert len(findings) == 1
+
+    def test_different_headers_keep_own_findings(self) -> None:
+        records = [make_record({"authorization": "Bearer " + NONE_TOKEN, "x-api-key": "Bearer " + NONE_TOKEN})]
+        findings = analyze_network_tokens(records, SecretMatcher(make_secrets()), now=1700000000.0)
+        assert {f["location"] for f in findings} == {"network:authorization", "network:x-api-key"}
+
+    def test_plain_header_value_finds_nothing(self) -> None:
+        records = [make_record({"authorization": "Bearer sk-not-a-jwt"})]
+        assert analyze_network_tokens(records, SecretMatcher(make_secrets()), now=1700000000.0) == []
+
+    def test_scanner_injects_the_risk_text(self, risk_mapping: RiskMapping) -> None:
+        records = [make_record({"authorization": "Bearer " + NONE_TOKEN})]
+        raw = analyze_network_tokens(records, SecretMatcher(make_secrets()), now=1700000000.0)
+        findings = SecretScanner(risk_mapping).scan(raw)
+        assert len(findings) == 1
+        assert findings[0].finding_type == "token_analysis"
+        assert findings[0].risk == risk_mapping.token_analysis
+        assert findings[0].location == "network:authorization"
+
+
+class TestMarkThirdPartyFindings:
+    """The third_party flag is set from the finding's location domain."""
+
+    TARGET = "https://example.com/scan"
+
+    def mark(self, locations: list[str], target: str | None = None) -> list[Finding]:
+        return mark_third_party_findings([make_finding(location=loc) for loc in locations], target or self.TARGET)
+
+    def test_same_host_url_is_first_party(self) -> None:
+        assert self.mark(["https://example.com/lib.js"])[0].third_party is False
+
+    def test_case_insensitive_host_match(self) -> None:
+        assert self.mark(["https://EXAMPLE.com/lib.js"])[0].third_party is False
+
+    def test_other_host_url_is_third_party(self) -> None:
+        assert self.mark(["https://cdn.example.org/lib.js"])[0].third_party is True
+
+    def test_subdomain_counts_as_third_party(self) -> None:
+        assert self.mark(["https://cdn.example.com/lib.js"])[0].third_party is True
+
+    def test_target_port_does_not_change_host_comparison(self) -> None:
+        assert self.mark(["https://example.com/x"], "https://example.com:8443/")[0].third_party is False
+
+    def test_cross_origin_frame_suffix_is_third_party(self) -> None:
+        assert self.mark(["localStorage:token@https://cdn.example"])[0].third_party is True
+
+    def test_same_origin_frame_suffix_is_first_party(self) -> None:
+        assert self.mark(["localStorage:token@https://example.com"])[0].third_party is False
+
+    def test_non_url_locations_stay_first_party(self) -> None:
+        locations = [
+            "window.config.apiKey",
+            "cookie:session",
+            "localStorage:token",
+            "indexeddb:appdb/users/1",
+            "sw:https://example.com/app/sw.js",
+            "sw:controller",
+            "push:endpoint",
+            "network:authorization",
+        ]
+        assert all(not f.third_party for f in self.mark(locations))
+
+    def test_unparseable_suffix_stays_first_party(self) -> None:
+        assert self.mark(["localStorage:token@about:blank"])[0].third_party is False
+
+    def test_input_findings_are_not_mutated(self) -> None:
+        original = make_finding(location="https://cdn.example.org/lib.js")
+        mark_third_party_findings([original], self.TARGET)
+        assert original.third_party is False
+
+    def test_unparseable_target_leaves_flags_false(self) -> None:
+        assert self.mark(["https://cdn.example.org/lib.js"], "not-a-url")[0].third_party is False

@@ -21,6 +21,7 @@ from dataclasses import asdict
 from rich.console import Console
 
 from wess.core.cve import CveDetail
+from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding, severity_rank
 
 
@@ -74,32 +75,73 @@ def _cve_summary_line(cve: CveDetail) -> str:
     return "  ·  ".join(parts)
 
 
+def _split_posture(findings: list[Finding | PostureFinding]) -> tuple[list[Finding], list[PostureFinding]]:
+    """Partition findings into ``(regular, posture)``.
+
+    Posture observations (:class:`PostureFinding`) are deterministic API
+    state rather than vulnerabilities or exposed secrets, so every report
+    renderer presents them as a separate "Posture Findings" set instead of
+    mixing them into the regular findings.
+    """
+    posture = [f for f in findings if isinstance(f, PostureFinding)]
+    rest = [f for f in findings if not isinstance(f, PostureFinding)]
+    return rest, posture
+
+
 # ---------------------------------------------------------------------------
 # Console (default)
 # ---------------------------------------------------------------------------
 
 
-def render_console(findings: list[Finding], console: Console) -> None:
-    """Print findings to a Rich console (current default behaviour)."""
-    if findings:
-        console.print(f"\n[bold yellow]{len(findings)} finding(s)[/bold yellow]")
-        for f in findings:
-            sev_color = _severity_color(f.severity)
-            console.print(
-                f"  [{sev_color}]{f.severity.upper():<8}[/{sev_color}] "
-                f"[{sev_color}]{f.finding_type}[/{sev_color}] "
-                f"at [cyan]{f.location}[/cyan] "
-                f"(confidence {f.confidence:.1f})"
-            )
-            console.print(f"      {f.detail}")
-            if f.value_preview:
-                console.print(f"      value: [dim]{f.value_preview}[/dim]")
-            console.print(f"      risk: [dim]{f.risk}[/dim]")
-            if f.cve:
-                console.print(f"      cve: [dim]{_cve_summary_line(f.cve)}[/dim]")
-            if f.references:
-                console.print(f"      refs: {'  '.join(f.references)}")
-    else:
+def _print_finding(f: Finding, console: Console) -> None:
+    """Print one finding's lines to the Rich console."""
+    sev_color = _severity_color(f.severity)
+    line = (
+        f"  [{sev_color}]{f.severity.upper():<8}[/{sev_color}] "
+        f"[{sev_color}]{f.finding_type}[/{sev_color}] "
+        f"at [cyan]{f.location}[/cyan] "
+        f"(confidence {f.confidence:.1f})"
+    )
+    if f.third_party:
+        line += " [magenta](third-party domain)[/magenta]"
+    console.print(line)
+    console.print(f"      {f.detail}")
+    if f.value_preview:
+        console.print(f"      value: [dim]{f.value_preview}[/dim]")
+    console.print(f"      risk: [dim]{f.risk}[/dim]")
+    if f.cve:
+        console.print(f"      cve: [dim]{_cve_summary_line(f.cve)}[/dim]")
+    if f.references:
+        console.print(f"      refs: {'  '.join(f.references)}")
+
+
+def _print_posture_finding(f: PostureFinding, console: Console) -> None:
+    """Print one posture observation's lines to the Rich console.
+
+    Posture findings carry no severity, confidence, or risk text: the
+    line is the finding type at its location, then the detail.
+    """
+    console.print(f"  {f.finding_type} at [cyan]{f.location}[/cyan]")
+    console.print(f"      {f.detail}")
+
+
+def render_console(findings: list[Finding | PostureFinding], console: Console) -> None:
+    """Print findings to a Rich console (current default behaviour).
+
+    Posture findings are reported as a separate ``Posture Findings`` set
+    below the regular findings, so security-posture observations never
+    mix with vulnerabilities and exposed secrets.
+    """
+    rest, posture = _split_posture(findings)
+    if rest:
+        console.print(f"\n[bold yellow]{len(rest)} finding(s)[/bold yellow]")
+        for f in rest:
+            _print_finding(f, console)
+    if posture:
+        console.print(f"\n[bold]Posture Findings[/bold] [dim]({len(posture)})[/dim]")
+        for pf in posture:
+            _print_posture_finding(pf, console)
+    if not rest and not posture:
         console.print("\n  [green]✓[/green] No secrets detected in JS object graph")
 
 
@@ -107,17 +149,9 @@ def render_console(findings: list[Finding], console: Console) -> None:
 # CSV
 # ---------------------------------------------------------------------------
 
-_CSV_FIELDS = (
-    "finding_type",
-    "severity",
-    "confidence",
-    "location",
-    "detail",
-    "value_preview",
-    "risk",
-    "references",
-    # CVE cache columns (empty for findings without CVE provenance); mirrors
-    # the nested ``cve`` object the JSON format emits.
+#: CVE cache columns (empty for findings without CVE provenance); mirrors
+#: the nested ``cve`` object the JSON format emits.
+_CVE_CSV_FIELDS = (
     "cve_id",
     "ghsa_id",
     "cve_source",
@@ -140,11 +174,28 @@ _CSV_FIELDS = (
     "cve_description",
 )
 
+_CSV_FIELDS = (
+    "finding_type",
+    "severity",
+    "confidence",
+    "location",
+    "detail",
+    "value_preview",
+    "risk",
+    "third_party",
+    "references",
+    *_CVE_CSV_FIELDS,
+)
+
+
+#: Slim CSV columns for posture findings: the PostureFinding model in full.
+_POSTURE_CSV_FIELDS = ("finding_type", "location", "detail")
+
 
 def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
     """Flatten a :class:`CveDetail` into the CVE CSV columns (all empty when absent)."""
     if cve is None:
-        return {k: "" for k in _CSV_FIELDS[8:]}
+        return {k: "" for k in _CVE_CSV_FIELDS}
     return {
         "cve_id": cve.cve_id,
         "ghsa_id": cve.ghsa_id or "",
@@ -169,22 +220,35 @@ def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
     }
 
 
-def render_csv(findings: list[Finding]) -> str:
+def render_csv(findings: list[Finding | PostureFinding]) -> str:
     """Render findings as a CSV string (header + one row per finding, excludes matched_pattern).
 
     ``references`` is a ``; ``-joined list of source URLs (empty when the
-    finding has none).  ``cve_match`` findings additionally carry one
-    column per CVE cache field; those columns are empty for every other
-    finding type.
+    finding has none).  ``third_party`` is ``true``/``false``.  ``cve_match``
+    findings additionally carry one column per CVE cache field; those columns
+    are empty for every other finding type.
+
+    Posture findings are reported as a separate section with their own
+    slim header (``finding_type,location,detail``): after a blank
+    line and a ``Posture Findings`` label row.  The label row is omitted
+    when there are no posture findings.
     """
+    rest, posture = _split_posture(findings)
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=_CSV_FIELDS, lineterminator="\n")
     writer.writeheader()
-    for f in findings:
+    for f in rest:
         row = {k: v for k, v in asdict(f).items() if k in _CSV_FIELDS}
         row["references"] = "; ".join(f.references)
+        row["third_party"] = "true" if f.third_party else "false"
         row.update(_cve_csv_row(f.cve))
         writer.writerow(row)
+    if posture:
+        buf.write("\nPosture Findings\n")
+        posture_writer = csv.DictWriter(buf, fieldnames=_POSTURE_CSV_FIELDS, lineterminator="\n")
+        posture_writer.writeheader()
+        for pf in posture:
+            posture_writer.writerow(asdict(pf))
     return buf.getvalue()
 
 
@@ -193,16 +257,28 @@ def render_csv(findings: list[Finding]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def render_json(findings: list[Finding]) -> str:
+def render_json(findings: list[Finding | PostureFinding]) -> str:
     """Render findings as pretty-printed JSON (excludes matched_pattern, source).
 
-    ``cve_match`` findings carry a nested ``cve`` object with the full
-    CVE cache detail (version bounds, CVSS score + vector, CWE, EPSS,
-    fixed version, published date, feed provenance, package identifiers);
-    other findings have ``"cve": null``.
+    The top level is an object with two arrays: ``findings`` (the regular
+    findings) and ``postureFindings`` (the posture observations, reported
+    as a separate set so they never mix with vulnerabilities and exposed
+    secrets).  Regular finding objects exclude ``matched_pattern`` and
+    ``source``; every finding carries ``third_party`` (``true`` when its
+    location points at a domain other than the scan target's); ``cve_match``
+    findings carry a nested ``cve`` object with the full CVE cache detail
+    (version bounds, CVSS score + vector, CWE, EPSS, fixed version, published
+    date, feed provenance, package identifiers); other findings have
+    ``"cve": null``.  Posture finding
+    objects carry only ``finding_type``, ``location``, and ``detail``.
     """
     _EXCLUDED = {"matched_pattern", "source"}
-    data = [{k: v for k, v in asdict(f).items() if k not in _EXCLUDED} for f in findings]
+    rest, posture = _split_posture(findings)
+
+    def serialize(items: list[Finding] | list[PostureFinding]) -> list[dict[str, object]]:
+        return [{k: v for k, v in asdict(f).items() if k not in _EXCLUDED} for f in items]
+
+    data = {"findings": serialize(rest), "postureFindings": serialize(posture)}
     return json.dumps(data, indent=2)
 
 
@@ -216,6 +292,7 @@ def render_json(findings: list[Finding]) -> str:
 _HTML_STYLE = """
 body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; color: #1f2937; }
 h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; margin: 1.75rem 0 0.75rem; }
 .meta { color: #6b7280; font-size: 0.9rem; margin-bottom: 1.25rem; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.75rem; }
 .toolbar label { font-size: 0.85rem; font-weight: 600; }
@@ -413,57 +490,100 @@ def _cve_cells_html(cve: CveDetail | None) -> str:
     )
 
 
-def render_html(findings: list[Finding], url: str) -> str:
+def _table_html(findings: list[Finding]) -> str:
+    """Render the regular findings table (header + rows, including the sortable Third-party column)."""
+    esc = _html.escape
+    rows = []
+    for f in findings:
+        rows.append(
+            "<tr>"
+            f'<td data-sort="{severity_rank(f.severity)}" '
+            f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
+            f"<td>{esc(f.finding_type)}</td>"
+            f'<td data-sort="{1 if f.third_party else 0}">{"yes" if f.third_party else "no"}</td>'
+            f"<td>{f.confidence:.1f}</td>"
+            f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
+            f"<td>{esc(f.detail)}</td>"
+            f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
+            f"<td>{esc(f.risk)}</td>"
+            f"<td>{_references_html(f.references)}</td>" + _cve_cells_html(f.cve) + "</tr>"
+        )
+    return (
+        "<table>\n<thead><tr>"
+        "<th>Severity</th><th>Type</th><th>Third-party</th><th>Confidence</th><th>Location</th>"
+        "<th>Detail</th><th>Value</th><th>Risk</th><th>References</th>"
+        "<th>CVE</th><th>Product</th><th>Affected</th><th>CVSS</th>"
+        "<th>EPSS</th><th>CWE</th><th>Fixed In</th><th>Published</th>"
+        "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
+    )
+
+
+def _posture_table_html(findings: list[PostureFinding]) -> str:
+    """Render the posture findings table: the slim three-column variant.
+
+    Not sortable or searchable — posture observations carry no severity or
+    confidence to rank by, so the table is static markup.
+    """
+    esc = _html.escape
+    rows = []
+    for f in findings:
+        rows.append(
+            "<tr>"
+            f"<td>{esc(f.finding_type)}</td>"
+            f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
+            f"<td>{esc(f.detail)}</td>"
+            "</tr>"
+        )
+    return (
+        "<table>\n<thead><tr><th>Type</th><th>Location</th><th>Detail</th></tr></thead>\n<tbody>\n"
+        + "\n".join(rows)
+        + "\n</tbody>\n</table>"
+    )
+
+
+def render_html(findings: list[Finding | PostureFinding], url: str) -> str:
     """Render findings as a self-contained HTML document.
 
-    The findings table is sortable (click or keyboard-activate a column
-    header) and searchable (the filter box narrows rows by any visible text).
-    Both run on the rendered DOM from inline JavaScript, so the page stays a
-    single file with no external resources and no finding data is duplicated
-    into the script.
+    The regular findings table is sortable (click or keyboard-activate a
+    column header) and searchable (the filter box narrows rows by any
+    visible text).  Posture findings are reported as a separate
+    ``Posture Findings`` section below it — a slim Type/Location/Detail
+    table, not sortable or searchable — so security-posture observations
+    never mix with vulnerabilities and exposed secrets.
+    Both run on the rendered DOM from inline JavaScript, so the page
+    stays a single file with no external resources and no finding data
+    is duplicated into the script.
     """
-    if findings:
-        esc = _html.escape
-        rows = []
-        for f in findings:
-            rows.append(
-                "<tr>"
-                f'<td data-sort="{severity_rank(f.severity)}" '
-                f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
-                f"<td>{esc(f.finding_type)}</td>"
-                f"<td>{f.confidence:.1f}</td>"
-                f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
-                f"<td>{esc(f.detail)}</td>"
-                f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
-                f"<td>{esc(f.risk)}</td>"
-                f"<td>{_references_html(f.references)}</td>" + _cve_cells_html(f.cve) + "</tr>"
-            )
-        count = len(findings)
-        body = (
+    rest, posture = _split_posture(findings)
+    sections: list[str] = []
+    if rest:
+        sections.append(
             '<div class="toolbar">\n'
             '<label for="wess-search">Search findings</label>\n'
             '<input id="wess-search" type="search" autocomplete="off" '
             'placeholder="Filter by severity, type, location, value, risk…">\n'
             "</div>\n"
-            f'<p id="wess-status" role="status">Showing {count} of {count} finding(s).</p>\n'
-            '<p class="hint">Click a column header to sort.</p>\n'
-            "<table>\n<thead><tr>"
-            "<th>Severity</th><th>Type</th><th>Confidence</th><th>Location</th>"
-            "<th>Detail</th><th>Value</th><th>Risk</th><th>References</th>"
-            "<th>CVE</th><th>Product</th><th>Affected</th><th>CVSS</th>"
-            "<th>EPSS</th><th>CWE</th><th>Fixed In</th><th>Published</th>"
-            "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>\n"
+            f'<p id="wess-status" role="status">Showing {len(rest)} of {len(rest)} finding(s).</p>\n'
+            '<p class="hint">Click a column header to sort.</p>\n' + _table_html(rest) + "\n"
             '<p id="wess-nomatch" hidden>No findings match the filter.</p>'
         )
+    if posture:
+        sections.append("<h2>Posture Findings</h2>\n" + _posture_table_html(posture))
+    if sections:
+        body = "\n".join(sections)
+        count = len(rest)
+        script = f"<script>{_HTML_SCRIPT}</script>" if rest else ""
     else:
         body = '<p class="empty">No secrets detected in JS object graph.</p>'
+        count = 0
+        script = ""
 
     return _HTML_TEMPLATE.format(
         url=_html.escape(url),
-        count=len(findings),
+        count=count,
         style=_HTML_STYLE,
         body=body,
-        script=f"<script>{_HTML_SCRIPT}</script>" if findings else "",
+        script=script,
     )
 
 
@@ -473,7 +593,7 @@ def render_html(findings: list[Finding], url: str) -> str:
 
 
 def render_report(
-    findings: list[Finding],
+    findings: list[Finding | PostureFinding],
     *,
     format: str,
     console: Console,

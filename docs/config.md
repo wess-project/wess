@@ -30,7 +30,7 @@ precedence rules and the validation constraints table.
 | `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
 | `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
-| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push). |
+| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push, Posture). |
 | `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
 | `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
@@ -93,9 +93,10 @@ performance knobs: the walk runs in the page context and its cost scales with
 ## `storage` (`StorageConfig`)
 
 Client-side storage audit: what the site leaves in the scan's own browser
-context. Seven surfaces ship: **cookies**, **Web Storage**
+context. Eight surfaces ship: **cookies**, **Web Storage**
 (`localStorage`/`sessionStorage`), **IndexedDB**, the **Cache API**, the
-**Origin Private File System (OPFS)**, **Service Workers**, and **Push subscriptions**.
+**Origin Private File System (OPFS)**, **Service Workers**, **Push
+subscriptions**, and **Posture**.
 
 Cookies are read after the page has settled through Playwright
 (`context.cookies([url])`, scoped to the scanned URL so script-readability
@@ -190,13 +191,45 @@ asset with scan flags, so deselecting one surface never leaks the other's
 data. Service Workers are a secure-context API: on plain HTTP targets
 (other than localhost) the probe contributes nothing.
 
+Posture is probed in-browser as well: a read-only probe asset (no matcher
+splice — posture findings match no secrets) queries
+`navigator.permissions.query()` for the security-relevant permission names
+the audit lists (geolocation, clipboard-read, notifications, camera,
+microphone, persistent-storage) and reads the document's feature policy
+(`document.featurePolicy`, falling back to `document.permissionsPolicy`)
+for the features it enumerates (camera, microphone, geolocation,
+fullscreen, payment, usb). Only deterministic state is reported: a
+**granted** permission (at `permission:<name>`), a **blocked** feature (at
+`feature-policy:<feature>`), or a non-secure context (at `security-context`
+— the reason the Cache API, OPFS, Service Worker, and Push probes
+contribute nothing on plain HTTP targets). Each is reported as a slim
+`permission_posture` observation — finding type, location, and detail only,
+no severity, confidence, or risk text — with the same `@<origin>` suffix rule
+for foreign frames. The probe never requests, revokes, or changes a permission.
+
+Every value-bearing surface also runs JWT token analysis: stored values,
+cookie values, and captured request headers are decoded for JWT-shaped
+tokens in place — `alg=none` yields a high-severity `token_analysis`
+finding; an expired `exp` or sensitive claims (payload names matching the
+[`secrets`](#secrets-secretpatterns) key patterns) yield medium ones. The
+probes' in-browser `analyzeJwt` and the Python mirror share one engine and
+wording, so a token is analyzed identically wherever it is found. The
+same pass folds same-value findings across surfaces into one finding
+(dedup by value preview, most severe kept, other locations named as
+cross-references) and correlates stored values with captured request
+headers (a stored token that also rides an `Authorization` header is
+annotated as such). These passes run under the master `enabled` switch
+alone: an empty `surfaces` list still analyzes network tokens and folds
+what the other surfaces reported.
+
 Quota/persistence lands in a later phase and joins `surfaces`; naming a
 surface the shipped audit cannot run aborts the config load.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings. |
-| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, and `push`); empty list disables the storage audit without touching the master switch. |
+| `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings and no Phase 7 token analysis or cross-surface post-processing. With `true`, those passes run even when `surfaces` is empty. |
+| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push", "posture"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, and `posture`); empty list disables the storage audit without touching the master switch (the Phase 7 passes still run under it). |
+| `posture_enabled` | bool | `true` | `false` skips the Posture probe entirely, even with `posture` in `surfaces`: no `permission_posture` findings. The probe never requests, revokes, or changes a permission. |
 | `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 
@@ -218,7 +251,7 @@ option you left out.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. |
+| `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. Posture findings (`permission_posture`) are reported as a separate "Posture Findings" set in every format (JSON: a `postureFindings` key beside `findings`; CSV: a second labelled section). |
 
 ### `cli.sync_cache` (`CliSyncCacheSettings`)
 
@@ -398,4 +431,5 @@ for any finding type the section does not name.
 | `cookie_flags` | str | see `wess/config/default.yaml` | Risk text for `cookie_flags` findings. |
 | `service_worker` | str | see `wess/config/default.yaml` | Risk text for `service_worker` findings. |
 | `push_subscription` | str | see `wess/config/default.yaml` | Risk text for `push_subscription` findings. |
+| `token_analysis` | str | see `wess/config/default.yaml` | Risk text for `token_analysis` findings. |
 | `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |

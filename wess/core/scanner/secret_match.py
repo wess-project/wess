@@ -9,7 +9,7 @@ wording, normalization views, and the ≤ 80-char preview policy — so a
 secret matches alike wherever it sits.  (Pattern syntax is validated as
 JS-compatible at config load; a pattern Python's ``re`` still cannot
 compile is skipped with a debug log rather than failing the audit,
-mirroring the matcher's in-browser skip.)
+mirroring the matcher's in-browser skip.  ``analyze_jwt`` mirrors ``analyzeJwt`` the same way.)
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import base64
 import json
 import math
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, NoReturn
 from urllib.parse import unquote
@@ -41,6 +42,15 @@ JSON_LEAF_DEPTH = 3
 #: alphabet and ``_+=-``.  Prose, URLs, and user agents carry spaces or
 #: punctuation, so they stay out of the tier.
 _TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_+/=-]+")
+
+#: JWT shape for token analysis: three dot-separated base64url segments,
+#: the signature segment allowed empty (an alg=none token ends with a bare
+#: dot).  Mirrors ``secret_matcher.js``.
+_JWT_SHAPE = re.compile(r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
+
+#: Cap on JWT candidates scanned per analyzed value — mirrors
+#: ``MAX_JWT_CANDIDATES`` in ``secret_matcher.js``.
+MAX_JWT_CANDIDATES = 32
 
 # A percent escape that is not ``%XX`` — mirrors the JS decodeURIComponent
 # throw, which invalidates the whole string.
@@ -235,7 +245,7 @@ def _compile(patterns: list[str]) -> list[_Compiled]:
 class SecretMatch:
     """One tier hit for a key/value pair; mirrors a ``matchRecord`` finding."""
 
-    finding_type: str  # "secret_key" | "secret_value"
+    finding_type: str  # "secret_key" | "secret_value" | "token_analysis"
     severity: str
     confidence: float
     detail: str
@@ -343,6 +353,80 @@ class SecretMatcher:
                 break
             # Not token-shaped and the key is not credential-like: keep
             # looking — a decoded view may be token-shaped.
+        return matches
+
+    def analyze_jwt(self, value: str, now: float | None = None) -> list[SecretMatch]:
+        """Decode JWT-shaped values; mirrors ``analyzeJwt`` in ``secret_matcher.js``.
+
+        A regex scan finds JWT-shaped substrings in *value* — whole tokens
+        and ``Bearer <token>``-style embeds alike — each gated on the first
+        segment base64url-decoding to a JSON object carrying ``alg`` and the
+        second to a JSON object.  Signals: ``alg=none`` (high, 0.9 — a
+        signature-verification bypass), an expired ``exp`` (a number in the
+        past; medium, 0.7), and sensitive claims (top-level payload names
+        matching the key patterns; medium, 0.7).  A well-formed token with
+        none of the signals is not a match.  Exclusions win first, on the
+        raw value.  *now* overrides the clock for expiry math (tests);
+        ``None`` means ``time.time()``.
+        """
+        if any(compiled.regex.search(value) for compiled in self._exclusion_re):
+            return []
+        clock = time.time() if now is None else now
+        matches: list[SecretMatch] = []
+        seen: set[str] = set()
+        scanned = 0
+        for match in _JWT_SHAPE.finditer(value):
+            if scanned >= MAX_JWT_CANDIDATES:
+                break
+            scanned += 1
+            token = match.group(0)
+            if token in seen:
+                continue
+            seen.add(token)
+            parts = token.split(".")
+            header_text = _base64_decode(parts[0])
+            payload_text = None if header_text is None else _base64_decode(parts[1])
+            if header_text is None or payload_text is None:
+                continue
+            try:
+                header = json.loads(header_text)
+                payload = json.loads(payload_text)
+            except ValueError:
+                continue
+            if not isinstance(header, dict) or not isinstance(payload, dict):
+                continue
+            if "alg" not in header:
+                continue
+            exp = payload.get("exp")
+            alg_none = str(header["alg"]).strip().lower() == "none"
+            expired = isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < clock
+            sensitive = [name for name in payload if any(compiled.regex.search(name) for compiled in self._key_re)]
+            if not alg_none and not expired and not sensitive:
+                continue
+            signals = []
+            if alg_none:
+                signals.append("alg=none")
+            if expired:
+                signals.append(f"expired (exp={exp})")
+            if sensitive:
+                claims = ", ".join(sensitive)
+                signals.append(f"sensitive claims ({claims})")
+            if alg_none:
+                matched = "jwt_alg_none"
+            elif expired:
+                matched = "jwt_expired"
+            else:
+                matched = "jwt_sensitive_claims"
+            matches.append(
+                SecretMatch(
+                    finding_type="token_analysis",
+                    severity="high" if alg_none else "medium",
+                    confidence=0.9 if alg_none else 0.7,
+                    detail="Decoded JWT: " + "; ".join(signals),
+                    value_preview=token[:PREVIEW_LIMIT],
+                    matched_pattern=matched,
+                )
+            )
         return matches
 
 

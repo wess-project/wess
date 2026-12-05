@@ -259,10 +259,11 @@ class TestReportFileOutput:
         import json
 
         data = json.loads(files[0].read_text())
-        assert isinstance(data, list)
-        assert len(data) > 0
-        assert "finding_type" in data[0]
-        assert "risk" in data[0]
+        assert isinstance(data, dict)
+        assert set(data.keys()) == {"findings", "postureFindings"}
+        assert len(data["findings"]) > 0
+        assert "finding_type" in data["findings"][0]
+        assert "risk" in data["findings"][0]
 
     async def test_html_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
         cfg = make_cfg(
@@ -597,3 +598,78 @@ class TestSwProbe:
         assert "sw:" not in text
         assert "service_worker" not in text
         assert "storage_secret" not in text
+
+
+class TestTokenAnalysis:
+    """Phase 7 client-side storage audit: JWT token analysis across surfaces."""
+
+    async def test_jwt_tokens_decoded_across_surfaces(self, fixture_server: Any, make_cfg: Any) -> None:
+        """localStorage + cookie + network canaries; dedup folds same-value findings."""
+        cfg = make_cfg(f"{fixture_server.base_url}/tokens.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # The alg=none canary: the localStorage and cookie copies of the
+        # same token fold into one finding carrying a cross-reference.
+        assert "token_analysis" in text
+        assert "alg=none" in text
+        assert "also reported at" in text
+        # The expired token: the localStorage keeper carries the
+        # network:authorization cross-reference and the correlation
+        # annotation tying the stored value back to the captured header.
+        assert "expired" in text
+        assert "network:authorization" in text
+        assert "also observed in a captured" in text
+        # The sensitive-claims canary.
+        assert "sensitive claims" in text
+        # The clean token (signed, future exp) stays silent.
+        assert "jwt_clean" not in text
+
+    async def test_storage_disabled_suppresses_token_analysis(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/tokens.html", storage={"enabled": False})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "token_analysis" not in text
+        assert "alg=none" not in text
+
+
+class TestPosture:
+    """Phase 7 client-side storage audit: the Posture surface."""
+
+    async def test_child_frame_blocked_features_reported(self, fixture_server: Any, make_cfg: Any) -> None:
+        """The iframe's camera/microphone restrictions surface as posture findings."""
+        cfg = make_cfg(f"{fixture_server.base_url}/posture_frame.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # The child frame's findings carry its origin as a location suffix
+        # (the finding line wraps after the location token, so the token
+        # stays intact for the substring check).
+        assert "feature-policy:camera@http://localhost" in text
+        assert "feature-policy:microphone@http://localhost" in text
+        # A fresh context grants nothing: no permission findings.
+        assert "permission:" not in text
+        # The fixture server is a secure context (127.0.0.1 / localhost), so
+        # the insecure-context finding does not fire.
+        assert "Page is not a secure context" not in text
+        # Posture observations are reported as their own set, under their own
+        # heading, not mixed into the findings list. The exact count depends on
+        # the browser's default iframe policy, so only the heading is checked.
+        assert "Posture Findings (" in text
+
+    async def test_posture_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/posture_frame.html", storage={"surfaces": ["cookies"]})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "feature-policy:" not in text
+        assert "permission_posture" not in text
+
+    async def test_posture_flag_disabled_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/posture_frame.html", storage={"posture_enabled": False})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "feature-policy:" not in text
+        assert "permission_posture" not in text
