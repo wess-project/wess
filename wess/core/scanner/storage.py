@@ -1,4 +1,4 @@
-"""Client-side storage audit (shipped surfaces: cookies, Web Storage).
+"""Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS).
 
 The audit inspects what the site leaves in the scan's own browser context,
 with the same matching engine that covers the JS object graph.  Cookies are
@@ -14,15 +14,36 @@ evaluated in every frame's own context, so each frame is matched against
 its own origin's storage. Only matched findings cross the IPC boundary;
 same-origin frames share their origin's storage and are probed once.
 
-Two finding types leave this module (as raw finding dicts, the same wire
+The IndexedDB and Cache API surfaces are probed in-browser the same way
+(``indexeddb_probe.js``, ``cache_probe.js``): IndexedDB is a bounded read-only
+cursor walk over every database and object store, and the Cache API is a
+keys-first enumeration — ``caches.keys()`` before any cache is opened,
+``cache.keys()`` before any response is matched, never a blind
+``matchAll()`` — over request URL paths (against
+``network.suspicious_paths``), query parameters, response headers, and a
+Content-Type-gated body excerpt under a byte cap.
+
+The OPFS surface (``opfs_probe.js``) joins them: a recursive walk of the
+origin-private file system from ``navigator.storage.getDirectory()``,
+bounded by an entry budget and a depth cap, reading text-ish files
+(extension gate plus NUL-byte sniff) as slices under a byte cap and
+matching their content.
+
+Three finding types leave this module (as raw finding dicts, the same wire
 shape the JS matcher emits — :class:`StorageScanner` turns them into
 :class:`~wess.core.scanner.secret.Finding` dataclasses):
 
-* ``storage_secret`` — a cookie name (or a Web Storage key) matches
+* ``storage_secret`` — a cookie name (or a probed storage key, a cached
+  URL's query parameter, a cached response header, a body excerpt, or an
+  OPFS file's content) matches
   ``secrets.key_patterns`` and/or its value matches a value pattern (over
   the raw value and its decoded forms), is high-entropy under such a name,
   or is an opaque token-shaped high-entropy value under any name; severity
   and confidence are inherited from the match tier.
+* ``vuln_path`` — a cached request URL whose path matches the configured
+  ``network.suspicious_paths`` list (the Cache API probe; the network layer
+  emits the same type for live requests).  Probe-native: the runner passes
+  it through instead of remapping it to ``storage_secret``.
 * ``cookie_flags`` — flag hygiene on a per-check basis (medium, confidence
   0.8): a credential-like cookie readable by page scripts (missing
   ``HttpOnly``), a missing ``Secure`` flag on an ``https`` target,
@@ -58,7 +79,7 @@ from urllib.parse import urlparse
 from playwright.async_api import Page
 
 from wess.config.defaults import read_text
-from wess.config.models import RiskMapping, SecretPatterns, StorageConfig
+from wess.config.models import NetworkConfig, RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import Finding, SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher, patterns_payload
@@ -98,7 +119,7 @@ async () => {
 class StorageScanner:
     """Adapter: converts raw storage finding dicts into Finding dataclasses.
 
-    Storage findings (the Python cookie audit here, later the in-browser
+    Storage findings (the Python cookie audit here and the in-browser
     probes for Web Storage / IndexedDB / Cache API / OPFS) use exactly the
     secret findings' wire shape, so conversion — malformed-entry skipping,
     ``risk`` lookup by finding type through the injected
@@ -483,9 +504,32 @@ _MAX_RECORDS_PER_STORE = 256
 _MAX_BLOB_BYTES = 8192
 _MAX_RECORD_DEPTH = 2
 
+#: Cache API walk bounds. ``_MAX_CACHE_ENTRIES``: the per-cache entry cap
+#: (an over-cap cache is reported truncated, never silently dropped).
+#: ``_MAX_BODY_BYTES``: response bodies are read through their stream and
+#: cancelled past the cap, so an oversized body is never fully buffered.
+#: Engine constants, not config knobs (same discipline as
+#: ``_MAX_KEYS_PER_STORE``).
+_MAX_CACHE_ENTRIES = 256
+_MAX_BODY_BYTES = 8192
+
+#: OPFS walk bounds. ``_MAX_OPFS_ENTRIES``: the per-root entry budget —
+#: file entries inspected plus directories visited alike, so the walk is
+#: bounded even inside a directory holding a huge number of entries (an
+#: over-budget tree is reported truncated, never silently dropped).
+#: ``_MAX_OPFS_DEPTH``: how deep the recursive walk enters subdirectories.
+#: ``_MAX_OPFS_FILE_BYTES``: file contents are read as a slice under the
+#: cap, so a huge file is never fully buffered. Engine constants, not
+#: config knobs (same discipline as ``_MAX_KEYS_PER_STORE``).
+_MAX_OPFS_ENTRIES = 256
+_MAX_OPFS_DEPTH = 4
+_MAX_OPFS_FILE_BYTES = 8192
+
 _MATCHER_JS_PATH = Path(__file__).parent / "secret_matcher.js"
 _STORAGE_PROBE_JS_PATH = Path(__file__).parent / "storage_probe.js"
 _INDEXEDDB_PROBE_JS_PATH = Path(__file__).parent / "indexeddb_probe.js"
+_CACHE_PROBE_JS_PATH = Path(__file__).parent / "cache_probe.js"
+_OPFS_PROBE_JS_PATH = Path(__file__).parent / "opfs_probe.js"
 
 
 def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
@@ -516,6 +560,16 @@ def build_storage_probe_script() -> str:
 def build_indexeddb_probe_script() -> str:
     """Return the IndexedDB probe script with the matcher body spliced in."""
     return _splice_matcher(_INDEXEDDB_PROBE_JS_PATH, "IndexedDB probe script")
+
+
+def build_cache_probe_script() -> str:
+    """Return the Cache API probe script with the matcher body spliced in."""
+    return _splice_matcher(_CACHE_PROBE_JS_PATH, "Cache API probe script")
+
+
+def build_opfs_probe_script() -> str:
+    """Return the OPFS probe script with the matcher body spliced in."""
+    return _splice_matcher(_OPFS_PROBE_JS_PATH, "OPFS probe script")
 
 
 def _origin_of(url: str) -> str:
@@ -568,7 +622,11 @@ async def _run_frame_probe(page: Page, script: str, args: str, surface_label: st
             # The matcher emits walker-shaped types (secret_key/secret_value);
             # the storage audit reports them as storage_secret, the same as
             # the cookie path (the risk mapping keys off the type).
-            f["finding_type"] = "storage_secret"
+            # Probe-native types (the Cache API probe's vuln_path, the
+            # IndexedDB probe's storage_secret presence findings) pass
+            # through untouched.
+            if f.get("finding_type") in ("secret_key", "secret_value"):
+                f["finding_type"] = "storage_secret"
             if origin != main_origin and isinstance(f.get("location"), str):
                 f["location"] = f"{f['location']}@{origin}"
             findings.append(f)
@@ -623,14 +681,72 @@ async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns) -> list[dict[s
     return await _run_frame_probe(page, script, args, "IndexedDB")
 
 
+async def probe_cache_api(page: Page, secret_cfg: SecretPatterns, network_cfg: NetworkConfig) -> list[dict[str, Any]]:
+    """Run the Cache API probe in every frame; return raw finding dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin, findings from foreign frames
+    carrying the ``@<origin>`` suffix. The probe is read-only and
+    keys-first: ``caches.keys()`` lists the caches before any is opened and
+    ``cache.keys()`` lists the entries before any response is matched, so a
+    large cache is never blind-scanned. Cached request URL paths run against
+    ``network.suspicious_paths`` (``vuln_path`` findings), query parameters
+    and response headers through the matcher (signed/presigned URLs,
+    ``?api_key=…``, ``Authorization``/``X-Api-Key`` replay surfaces), and a
+    Content-Type-gated body excerpt under a byte cap is matched too. Query
+    values never enter a finding location.
+    """
+    script = build_cache_probe_script()
+    args = json.dumps(
+        {
+            "maxEntriesPerCache": _MAX_CACHE_ENTRIES,
+            "maxBodyBytes": _MAX_BODY_BYTES,
+            "suspiciousPaths": list(network_cfg.suspicious_paths),
+            "patterns": patterns_payload(secret_cfg),
+        }
+    )
+    return await _run_frame_probe(page, script, args, "Cache API")
+
+
+async def probe_opfs(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+    """Run the OPFS probe in every frame; return raw finding dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin, findings from foreign frames
+    carrying the ``@<origin>`` suffix. The probe is read-only: a
+    recursive walk of the origin-private file system from
+    ``navigator.storage.getDirectory()``, bounded by an entry budget
+    (files and directories alike) and a depth cap, reading text-ish files
+    — extension gate plus NUL-byte sniff — as slices under a byte cap and
+    matching their content with the spliced matcher. File names are never
+    matched: the surface is scoped to file content. Locations are
+    ``opfs:<relative-path>``. OPFS is a secure-context API: on plain
+    http:// targets (other than localhost) the probe contributes nothing.
+    """
+    script = build_opfs_probe_script()
+    args = json.dumps(
+        {
+            "maxEntries": _MAX_OPFS_ENTRIES,
+            "maxDepth": _MAX_OPFS_DEPTH,
+            "maxFileBytes": _MAX_OPFS_FILE_BYTES,
+            "patterns": patterns_payload(secret_cfg),
+        }
+    )
+    return await _run_frame_probe(page, script, args, "OPFS")
+
+
 __all__ = [
     "SetCookieObservations",
     "StorageScanner",
     "audit_cookies",
+    "build_cache_probe_script",
     "build_indexeddb_probe_script",
+    "build_opfs_probe_script",
     "build_storage_probe_script",
     "inspect_set_cookie_headers",
+    "probe_cache_api",
     "probe_indexeddb",
+    "probe_opfs",
     "probe_web_storage",
     "script_cookie_names",
 ]

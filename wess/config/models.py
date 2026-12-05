@@ -43,11 +43,12 @@ CVE_SOURCES = ("nvd", "github-advisory", "all")
 
 #: Storage surfaces the client-side storage audit ships.  ``cookies`` was the
 #: first slice, ``web_storage`` (localStorage/sessionStorage, probed
-#: in-browser per frame) the second, and ``indexeddb`` (bounded per-store
-#: cursor walk) the third; later phases (Cache API, OPFS,
-#: quota/persistence) extend this tuple, and a ``--config`` file may only
-#: name surfaces that exist.
-STORAGE_SURFACES = ("cookies", "web_storage", "indexeddb")
+#: in-browser per frame) the second, ``indexeddb`` (bounded per-store
+#: cursor walk) the third, ``cache`` (keys-first Cache API enumeration) the
+#: fourth, and ``opfs`` (the origin-private file system) the fifth; later
+#: phases (quota/persistence) extend this tuple, and a ``--config`` file
+#: may only name surfaces that exist.
+STORAGE_SURFACES = ("cookies", "web_storage", "indexeddb", "cache", "opfs")
 
 # ---------------------------------------------------------------------------
 # JS pattern validation
@@ -166,17 +167,17 @@ class WalkerConfig(SectionModel):
 
 
 class StorageConfig(SectionModel):
-    """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB).
+    """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS).
 
     The audit reads the scan's own browser context after the page has
     settled: every cookie the browser would send to the scanned URL
     (``context.cookies([url])``, HttpOnly ones included) is matched with
     the same ``secrets`` patterns and then checked for flag hygiene; Web
-    Storage (``localStorage``/``sessionStorage``) and IndexedDB are
-    probed in-browser in every frame's own context with the spliced JS
-    matcher.
+    Storage (``localStorage``/``sessionStorage``), IndexedDB, the Cache API
+    and OPFS are probed in-browser in every frame's own context with the
+    spliced JS matcher.
     ``surfaces`` gates which surfaces are probed; the remaining storage
-    surfaces (Cache API, OPFS, quota) land in later phases and extend
+    surface (quota/persistence) lands in a later phase and extends
     :data:`STORAGE_SURFACES`.
     """
 

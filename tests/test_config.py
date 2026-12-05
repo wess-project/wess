@@ -208,7 +208,7 @@ class TestValidation:
     def test_storage_surfaces_ship_all_shipped(self) -> None:
         storage = StorageConfig._from_default_config()
         assert storage.enabled is True
-        assert storage.surfaces == ["cookies", "web_storage", "indexeddb"]
+        assert storage.surfaces == ["cookies", "web_storage", "indexeddb", "cache", "opfs"]
         assert storage.cookie_check_flags is True
         assert storage.cookie_max_lifetime_days == 365
 
@@ -220,7 +220,7 @@ class TestValidation:
         # Later phases widen STORAGE_SURFACES; a --config may not name a
         # surface the shipped audit cannot run.
         with pytest.raises(ConfigError, match="surfaces"):
-            StorageConfig._from_default_config({"surfaces": ["opfs"]})
+            StorageConfig._from_default_config({"surfaces": ["quota"]})
         with pytest.raises(ConfigError, match=r"storage\.surfaces"):
             load_config(None, {"target_url": "https://x", "storage": {"surfaces": ["cache_api"]}})
 

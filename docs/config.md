@@ -30,7 +30,7 @@ precedence rules and the validation constraints table.
 | `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
 | `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
-| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB). |
+| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS). |
 | `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
 | `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
@@ -93,8 +93,9 @@ performance knobs: the walk runs in the page context and its cost scales with
 ## `storage` (`StorageConfig`)
 
 Client-side storage audit: what the site leaves in the scan's own browser
-context. Three surfaces ship: **cookies**, **Web Storage**
-(`localStorage`/`sessionStorage`), and **IndexedDB**.
+context. Five surfaces ship: **cookies**, **Web Storage**
+(`localStorage`/`sessionStorage`), **IndexedDB**, the **Cache API**, and
+the **Origin Private File System (OPFS)**.
 
 Cookies are read after the page has settled through Playwright
 (`context.cookies([url])`, scoped to the scanned URL so script-readability
@@ -137,14 +138,47 @@ probe never creates or modifies a database. Findings are labelled
 `indexeddb:<db>/<store>/<key>` (plus `/<property>` for property-level
 matches), with the same `@<origin>` suffix rule for foreign frames.
 
-Cache API, OPFS and quota/persistence land in later phases and join
-`surfaces`; naming a surface the shipped audit cannot run aborts the
-config load.
+The Cache API is probed in-browser as well: a read-only, keys-first probe
+asset with the JS matcher spliced in lists every cache (`caches.keys()`)
+before opening any, and every entry (`cache.keys()`) before matching any
+response — never a blind `matchAll()`. Each cached request URL runs its
+path against the [`network`](#network-networkconfig) `suspicious_paths`
+list (yielding `vuln_path` findings, the same type the network layer uses
+for live requests) and every query parameter is matched as a key/value
+record — signed/presigned URLs, `?api_key=…` and friends. The cached
+response contributes its headers (Set-Cookie split into its leading
+`name=value` pair) and a Content-Type-gated body excerpt under a byte cap.
+Findings are labelled `cache:<cache>/<url-without-query>`, suffixed
+`?<param>` for query-parameter matches, `/response-headers/<Name>` for
+header matches, `/set-cookie/<name>` for cookie pairs, and `/body` for
+body excerpts — query values never enter a location — with the same
+`@<origin>` suffix rule for foreign frames. The Cache API is a
+secure-context API: on plain HTTP targets (other than localhost) the
+probe contributes nothing. Each cache is capped at 256 entries; an
+over-cap cache is reported truncated, never silently dropped.
+
+OPFS is probed in-browser as well: a read-only probe asset with the JS
+matcher spliced in walks the origin-private file system from
+`navigator.storage.getDirectory()` — a recursive walk bounded by an
+entry budget (256 entries per root, files and directories alike) and a
+depth cap (4 directory levels). Only text-ish files are read: the file
+name's extension must be on a text list, then a NUL-byte sniff and a
+fatal UTF-8 decode reject the binary that slipped past; content is read
+as a slice under an 8 KiB byte cap, so a huge file is never fully
+buffered. File names are never matched — the surface is scoped to file
+content. Findings are labelled `opfs:<relative-path>`, with the same
+`@<origin>` suffix rule for foreign frames. OPFS is a secure-context
+API: on plain HTTP targets (other than localhost) the probe contributes
+nothing. An over-budget or over-depth tree is reported truncated, never
+silently dropped.
+
+Quota/persistence lands in a later phase and joins `surfaces`; naming a
+surface the shipped audit cannot run aborts the config load.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings. |
-| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, and `indexeddb`); empty list disables the storage audit without touching the master switch. |
+| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, and `opfs`); empty list disables the storage audit without touching the master switch. |
 | `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 

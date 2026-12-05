@@ -489,3 +489,79 @@ class TestIndexedDbProbe:
         text = console.export_text()
         assert "indexeddb:" not in text
         assert "storage_secret" not in text
+
+
+class TestCacheProbe:
+    """Phase 5 client-side storage audit: the Cache API surface."""
+
+    async def test_cache_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+        """Query params, credential headers and body excerpts across every probe path."""
+        cfg = make_cfg(f"{fixture_server.base_url}/cache.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # Every finding location carries the cache-surface prefix. Long
+        # locations wrap after the location token (each fits under 80
+        # columns), so short suffixes stay intact for the substring checks.
+        assert "cache:wess-fixture" in text
+        # Query parameter: key tier on the name, value tier on the AKIA
+        # value; the query value never enters a location.
+        assert "api/data?api_key" in text
+        assert "AKIAIOSFODNN7EXAMPLE" in text
+        # High-entropy value under a credential-shaped parameter: the gated
+        # entropy tier fires on the name.
+        assert "download?token" in text
+        assert "High-entropy value" in text
+        # Credential header on the cached response.
+        assert "response-headers/x-api-key" in text
+        # Body excerpt: the secret lives inside a text-ish body under the cap.
+        assert "data.json/body" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        # Suspicious cached path: the probe-native vuln_path type.
+        assert "vuln_path" in text
+        assert "suspicious path pattern" in text
+        # Clean entry: a clean query parameter under a clean name stays silent.
+        assert "style.css" not in text
+
+    async def test_cache_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/cache.html", storage={"surfaces": ["cookies"]})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "cache:" not in text
+        assert "storage_secret" not in text
+
+
+class TestOpfsProbe:
+    """Phase 5 client-side storage audit: the OPFS surface."""
+
+    async def test_opfs_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+        """File contents across every probe path: value tier, nested dirs, over-cap excerpts."""
+        cfg = make_cfg(f"{fixture_server.base_url}/opfs.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # Every finding location carries the opfs prefix. Short location
+        # tokens stay intact for the substring checks.
+        assert "opfs:notes.txt" in text
+        assert "AKIAIOSFODNN7EXAMPLE" in text
+        # Nested directory: the walk joins the path into the location.
+        assert "opfs:config/settings.json" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        # Over-cap file: the excerpt under the byte cap is matched.
+        assert "opfs:big2.txt" in text
+        # Extension gate, NUL sniff, invalid UTF-8, past-cap content and
+        # clean prose stay finding-free.
+        assert "opfs:image.bin" not in text
+        assert "opfs:fake.txt" not in text
+        assert "opfs:broken.txt" not in text
+        assert "opfs:big.txt" not in text
+        assert "readme.md" not in text
+
+    async def test_opfs_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/opfs.html", storage={"surfaces": ["cookies"]})
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "opfs:" not in text
+        assert "storage_secret" not in text

@@ -1,10 +1,10 @@
-"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB).
+"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB + Cache API + OPFS).
 
 Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
 (``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
-``StorageScanner`` adapter, and the in-browser Web Storage / IndexedDB
-probe assets.
+``StorageScanner`` adapter, and the in-browser Web Storage / IndexedDB /
+Cache API / OPFS probe assets.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from wess.config.models import RiskMapping, SecretPatterns, StorageConfig
+from wess.config.models import NetworkConfig, RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import Finding
 from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
@@ -24,10 +24,15 @@ from wess.core.scanner.storage import (
     SetCookieObservations,
     StorageScanner,
     _origin_of,
+    _run_frame_probe,
     audit_cookies,
+    build_cache_probe_script,
     build_indexeddb_probe_script,
+    build_opfs_probe_script,
     build_storage_probe_script,
     inspect_set_cookie_headers,
+    probe_cache_api,
+    probe_opfs,
     script_cookie_names,
 )
 
@@ -601,3 +606,115 @@ class TestIndexedDbProbe:
         assert findings[0].location == "indexeddb:appdb/sessions/u1/token"
         assert findings[0].source == "storage"
         assert findings[0].risk == risk_mapping.describe("storage_secret")
+
+
+class TestCacheProbe:
+    """The in-browser Cache API probe asset: splice contract, conversion, runner wiring."""
+
+    def test_probe_script_splices_matcher(self) -> None:
+        script = build_cache_probe_script()
+        assert "function entropy" in script
+        assert "buildMatcher" in script
+        assert "module.exports" not in script
+        assert "__MATCHER_BODY__" not in script
+        assert "caches.keys" in script
+        # The keys-first contract (never a blind matchAll) is a behavior,
+        # verified in tests/node/cache_probe.test.js.
+
+    def test_vuln_path_finding_converts_with_network_risk(self, risk_mapping: RiskMapping) -> None:
+        # The suspicious-path check emits the network layer's vuln_path
+        # type directly; the runner passes probe-native types through, so
+        # the risk mapping keys off vuln_path, not storage_secret.
+        raw = {
+            "finding_type": "vuln_path",
+            "severity": "medium",
+            "confidence": 0.7,
+            "location": "cache:wess-fixture/https://app.example/wp-admin/config",
+            "detail": "Cached request URL matched suspicious path pattern /wp-admin",
+            "value_preview": "/wp-admin/config",
+            "matched_pattern": "/wp-admin",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "vuln_path"
+        assert findings[0].source == "storage"
+        assert findings[0].risk == risk_mapping.describe("vuln_path")
+
+    async def test_runner_remaps_only_walker_types(self) -> None:
+        # secret_value is remapped to storage_secret; the probe-native
+        # vuln_path passes through untouched.
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(
+            return_value={
+                "findings": [
+                    {"finding_type": "secret_value", "location": "cache:x/y?api_key", "detail": "d"},
+                    {"finding_type": "vuln_path", "location": "cache:x/z", "detail": "d"},
+                ],
+                "stats": {"x": 2},
+                "truncated": {},
+            }
+        )
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        findings = await _run_frame_probe(page, "script", "{}", "Cache API")
+        assert [f["finding_type"] for f in findings] == ["storage_secret", "vuln_path"]
+
+    async def test_probe_cache_api_wires_args(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [], "stats": {}, "truncated": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        network_cfg = NetworkConfig._from_default_config()
+        await probe_cache_api(page, make_secrets(), network_cfg)
+        # The runner hands the frame "({script})({args})": peel the exact
+        # script prefix off, then parse the JSON args object.
+        prefix = "(" + build_cache_probe_script() + ")("
+        handed = frame.evaluate.await_args.args[0]
+        assert handed.startswith(prefix)
+        args = json.loads(handed[len(prefix) : -1])
+        assert args["maxEntriesPerCache"] == 256
+        assert args["maxBodyBytes"] == 8192
+        assert args["suspiciousPaths"] == list(network_cfg.suspicious_paths)
+        assert "keyPatterns" in args["patterns"]
+
+
+class TestOpfsProbe:
+    """The in-browser OPFS probe asset: splice contract and runner wiring.
+
+    The probe's behavior — the capped recursive walk, the text-ish gate,
+    the byte-cap slice — is verified against a fake OPFS in
+    tests/node/opfs_probe.test.js; here the splice contract and the
+    Python-side argument wiring are pinned.
+    """
+
+    def test_probe_script_splices_matcher(self) -> None:
+        script = build_opfs_probe_script()
+        assert "function entropy" in script
+        assert "buildMatcher" in script
+        assert "module.exports" not in script
+        assert "__MATCHER_BODY__" not in script
+        assert "getDirectory" in script
+
+    async def test_probe_opfs_wires_args(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [], "stats": {}, "truncated": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        await probe_opfs(page, make_secrets())
+        # The runner hands the frame "({script})({args})": peel the exact
+        # script prefix off, then parse the JSON args object.
+        prefix = "(" + build_opfs_probe_script() + ")("
+        handed = frame.evaluate.await_args.args[0]
+        assert handed.startswith(prefix)
+        args = json.loads(handed[len(prefix) : -1])
+        assert args["maxEntries"] == 256
+        assert args["maxDepth"] == 4
+        assert args["maxFileBytes"] == 8192
+        assert "keyPatterns" in args["patterns"]

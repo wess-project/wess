@@ -27,7 +27,9 @@ from wess.core.scanner.storage import (
     StorageScanner,
     audit_cookies,
     inspect_set_cookie_headers,
+    probe_cache_api,
     probe_indexeddb,
+    probe_opfs,
     probe_web_storage,
     script_cookie_names,
 )
@@ -129,6 +131,23 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             if config.storage.enabled and "indexeddb" in config.storage.surfaces:
                 idb_raw = await probe_indexeddb(ctrl.page, config.secrets)
                 findings.extend(StorageScanner(config.risk_mapping).scan(idb_raw))
+
+            # Cache API probe (in-browser, per frame): keys-first
+            # enumeration of every cache — cached request URL paths and
+            # query parameters, response headers, and Content-Type-gated
+            # body excerpts under a byte cap — matched in-browser with the
+            # spliced JS matcher (see probe_cache_api).
+            if config.storage.enabled and "cache" in config.storage.surfaces:
+                cache_raw = await probe_cache_api(ctrl.page, config.secrets, config.network)
+                findings.extend(StorageScanner(config.risk_mapping).scan(cache_raw))
+
+            # OPFS probe (in-browser, per frame): a recursive, budget- and
+            # depth-capped walk of the origin-private file system —
+            # text-ish file contents under a byte cap — matched in-browser
+            # with the spliced JS matcher (see probe_opfs).
+            if config.storage.enabled and "opfs" in config.storage.surfaces:
+                opfs_raw = await probe_opfs(ctrl.page, config.secrets)
+                findings.extend(StorageScanner(config.risk_mapping).scan(opfs_raw))
 
             # Client-side storage audit (cookies), after the page has
             # populated its storage: cookies([url]) covers every cookie the

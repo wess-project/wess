@@ -159,14 +159,21 @@ walker:
 # every frame's own context, matched in-browser with the spliced JS
 # matcher — and indexeddb: a bounded read-only walk of every database and
 # object store (record keys, record values, Blob/File payloads under a
-# byte cap, CryptoKey presence). Cache API, OPFS and quota/persistence
-# land in later phases and join `surfaces`.
+# byte cap, CryptoKey presence) — and cache: a keys-first enumeration of
+# every Cache API cache (cached request URL paths against the network
+# layer's suspicious paths, query parameters, response headers, and
+# Content-Type-gated body excerpts) — and opfs: a recursive, budget- and
+# depth-capped walk of the origin-private file system (text-ish file
+# contents under a byte cap, extension gate plus NUL-byte sniff).
+# Quota/persistence lands in a later phase and joins `surfaces`.
 storage:
   enabled: true             # master switch for the storage audit
-  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb)
+  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb, cache, opfs)
     - cookies
     - web_storage
     - indexeddb
+    - cache
+    - opfs
   cookie_check_flags: true  # false: keep secret matching, skip flag-hygiene findings (HttpOnly/Secure/SameSite/Domain/expiry/CHIPS/prefixes)
   cookie_max_lifetime_days: 365  # flag a cookie whose remaining lifetime exceeds this many days
 
@@ -225,6 +232,6 @@ risk_mapping:
   vuln_header: "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation."
   cve_match: "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."
-  storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage (cookies, Web Storage and IndexedDB today; more surfaces in later phases), where any script running on the page — including an injected XSS payload — can read it directly. Treat it as exposed: rotate it and move it server-side."
+  storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage (cookies, Web Storage, IndexedDB, the Cache API and OPFS today; more surfaces in later phases), where any script running on the page — including an injected XSS payload — can read it directly. Treat it as exposed: rotate it and move it server-side."
   cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) or carries risky cookie state — an over-broad Domain scope, a very long lifetime, CHIPS partitioning, __Host-/__Secure- prefix misuse, or SameSite=None without Secure — so page scripts, plain-HTTP transport, or cross-site requests can expose it."
   default: "A security finding was detected; review the detail and location for the context needed to triage it."

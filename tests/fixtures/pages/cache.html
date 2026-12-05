@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Cache API Fixture</title></head>
+<body>
+  <p>Cache API fixture: canaries for the keys-first cache enumeration probe.</p>
+  <script>
+    // One cache, one entry per probe path. 127.0.0.1 is a secure context,
+    // so the Cache API is available; cache.put() needs no network round
+    // trip, and the seeding completes well within the scan's settle.
+    // Set-Cookie is deliberately NOT planted here: it is a forbidden
+    // response header name in page context (the cookie pair split is
+    // covered by the Node unit tests instead).
+    async function seed() {
+      const cache = await caches.open('wess-fixture');
+      // Query parameter: key tier on the name, value tier on the AKIA
+      // value; the body is clean JSON.
+      await cache.put(
+        '/api/data?api_key=AKIAIOSFODNN7EXAMPLE',
+        new Response('{"theme": "dark"}', { headers: { 'Content-Type': 'application/json' } })
+      );
+      // High-entropy value under a credential-shaped parameter: the gated
+      // entropy tier fires on the name.
+      await cache.put(
+        '/download?token=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0',
+        new Response('clean', { headers: { 'Content-Type': 'text/plain' } })
+      );
+      // Credential header on the cached response: key tier on the header
+      // name, value tier on the AKIA value.
+      await cache.put(
+        '/session',
+        new Response('session info', {
+          headers: { 'Content-Type': 'text/plain', 'X-Api-Key': 'AKIAIOSFODNN7EXAMPLE' },
+        })
+      );
+      // Body excerpt: the secret lives inside a text-ish body under the
+      // byte cap, matched with the empty-key value record.
+      await cache.put(
+        '/data.json',
+        new Response('{"token": "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"}', {
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+      // Suspicious path: the cached request URL runs against the network
+      // layer's suspicious_paths list (vuln_path).
+      await cache.put('/wp-admin/config', new Response('admin', { headers: { 'Content-Type': 'text/plain' } }));
+      // Clean entry: a clean query parameter under a clean name stays
+      // finding-free.
+      await cache.put('/style.css?min=1', new Response('body{}', { headers: { 'Content-Type': 'text/css' } }));
+    }
+    seed();
+  </script>
+</body>
+</html>
