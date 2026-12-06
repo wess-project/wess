@@ -73,6 +73,7 @@ wess/
     │       ├── opfs.html         # wess-fixture OPFS files (OPFS probe)
     │       ├── sw.html           # Registers the fixture worker (SW probe)
     │       ├── sw.js             # Fixture worker: claims control + AKIA canary (SW probe)
+    │       ├── lazy_storage.html # Lazy/SPA writes after the initial snapshot (second-probe pass)
     │       ├── tokens.html       # JWT canaries: storage + cookie + network (token analysis)
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
     │       └── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
@@ -145,6 +146,10 @@ vs. quota, persistent bucket) — every value-bearing surface also
 decodes JWT tokens in place (alg=none, expiry, sensitive claims), folds
 same-value findings across surfaces into one, and correlates stored
 values with captured request headers — and prints findings.
+
+A bounded second-probe pass re-checks the value-bearing surfaces after a
+settle delay, catching storage written after first paint (lazy SPA writes
+and mutations).
 
 ```bash
 uv run wess scan https://example.com \
@@ -550,6 +555,7 @@ Constraints enforced per field:
 | `walker.max_properties_per_level` | integer > 0 |
 | `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, and `quota`) |
 | `storage.quota_usage_threshold` | number >= 0 and <= 1 |
+| `storage.lazy_probe_settle_ms` | integer >= 0 |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -704,6 +710,15 @@ Constraints enforced per field:
    and the audit never modifies the jar. Gated by `storage.enabled` and,
    per surface, `storage.surfaces`; `storage.cookie_check_flags` narrows
    the cookie surface to secret matching.
+
+   **The lazy/SPA second-probe pass** catches storage written after the
+   initial snapshot: after `storage.lazy_probe_settle_ms`, the value-bearing
+   surfaces (Web Storage, IndexedDB, Cache API, OPFS) and the cookie audit
+   are re-probed and diffed against the snapshot — a finding at a location
+   the snapshot never saw is reported as a lazy write, one whose value (or
+   cookie flags) changed at a known location as a mutation, each annotated
+   in its detail and folded into the same post-processing.
+   `storage.lazy_probe_enabled: false` skips the pass entirely.
 
    **Posture** closes the round: a read-only probe (no matcher splice —
    posture findings match no secrets) queries `navigator.permissions.query()`

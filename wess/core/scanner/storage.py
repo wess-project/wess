@@ -113,10 +113,21 @@ engine pads usage, so findings stay informational) and
 ``storage_quota`` info findings, and hands the persisted map to the
 severity-elevation pass (a secret in persistent storage survives eviction
 and browser restarts).
+
+The lazy/SPA second-probe pass closes the single-snapshot gap (plan
+Goal #5): a page can write storage after the initial snapshot — an SPA
+route change, hydration, a timer — so :func:`probe_lazy_storage` waits
+``storage.lazy_probe_settle_ms`` and re-runs the value-bearing probes,
+and :func:`diff_lazy_findings` reports only what the snapshot missed: a
+finding at a location the snapshot never saw is a lazy write, one whose
+value (or cookie flags) changed at a known location is a mutation. Both
+are annotated in the finding's detail and join the same post-processing
+as every other surface.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import Callable, Collection, Mapping
@@ -978,6 +989,106 @@ async def probe_inventory(page: Page, usage_threshold: float) -> InventoryResult
     return InventoryResult(findings=raw, persisted=persisted, main_origin=_origin_of(page.url))
 
 
+#: Detail suffixes the lazy second-probe pass appends: a finding whose
+#: ``(finding_type, location)`` the initial snapshot never saw was
+#: *written* after it; one whose location the snapshot saw but whose
+#: value (or flags) changed was *mutated* after it.
+_LAZY_WRITE_NOTE = " (lazy second probe: written after the initial snapshot)"
+_LAZY_MUTATION_NOTE = " (lazy second probe: changed after the initial snapshot)"
+
+
+def _lazy_key(finding: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """The diff key of one raw finding: ``(type, location, value, pattern)``.
+
+    ``matched_pattern`` rides along because value-less findings
+    (``cookie_flags``) distinguish checks by it: two different checks at
+    one location are two observations, not one mutated value.
+    """
+    return (
+        str(finding.get("finding_type", "")),
+        str(finding.get("location", "")),
+        str(finding.get("value_preview", "")),
+        str(finding.get("matched_pattern", "")),
+    )
+
+
+def _lazy_location_key(finding: Mapping[str, Any]) -> tuple[str, str]:
+    """The ``(finding_type, location)`` pair of one raw finding."""
+    return (str(finding.get("finding_type", "")), str(finding.get("location", "")))
+
+
+def diff_lazy_findings(
+    first_pass: Collection[Mapping[str, Any]],
+    second_pass: Collection[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Diff the lazy second-probe pass against the initial snapshot.
+
+    The second pass (:func:`probe_lazy_storage`) re-runs the value-bearing
+    probes after the settle delay; a finding it reports is only worth
+    surfacing when the initial snapshot did not already report it. Each
+    second-pass finding is keyed by :func:`_lazy_key`:
+
+    - the key is in the first pass — the same observation twice: skipped;
+    - the key differs but the ``(finding_type, location)`` pair was seen —
+      the value (or the cookie flags) changed at a known location:
+      reported with :data:`_LAZY_MUTATION_NOTE`;
+    - neither — storage written after the initial snapshot: reported with
+      :data:`_LAZY_WRITE_NOTE`.
+
+    Reported findings are copies with the note appended to ``detail``; the
+    inputs are never mutated. Downstream passes treat them like any other
+    finding: dedup folds a lazy write carrying a value the snapshot
+    already reported into that finding's cross-references, and a mutation
+    (a different value) survives as its own finding.
+    """
+    first_keys = {_lazy_key(f) for f in first_pass}
+    first_locations = {_lazy_location_key(f) for f in first_pass}
+    result: list[dict[str, Any]] = []
+    for finding in second_pass:
+        if _lazy_key(finding) in first_keys:
+            continue
+        note = _LAZY_MUTATION_NOTE if _lazy_location_key(finding) in first_locations else _LAZY_WRITE_NOTE
+        annotated = dict(finding)
+        annotated["detail"] = str(finding.get("detail", "")) + note
+        result.append(annotated)
+    return result
+
+
+async def probe_lazy_storage(
+    page: Page,
+    secret_cfg: SecretPatterns,
+    network_cfg: NetworkConfig,
+    storage_cfg: StorageConfig,
+) -> list[dict[str, Any]]:
+    """Second-probe pass for lazy/SPA-mutated storage (plan Goal #5).
+
+    A single post-``networkidle`` snapshot misses storage the page writes
+    later — an SPA route change, hydration, a timer, an interaction. This
+    pass waits ``storage_cfg.lazy_probe_settle_ms`` for those writes to
+    land, then re-runs the value-bearing in-browser probes — Web Storage,
+    IndexedDB, Cache API, OPFS, each only when its surface is in
+    ``storage_cfg.surfaces`` — and returns their raw findings for
+    :func:`diff_lazy_findings` to diff against the initial snapshot. The
+    cookie surface is re-audited Python-side by the caller: the settle
+    window lets scripts set cookies too. Same probes, same caps, same
+    read-only discipline as the first pass — the pass adds a wait and a
+    re-probe, never new access.
+    """
+    if storage_cfg.lazy_probe_settle_ms > 0:
+        await asyncio.sleep(storage_cfg.lazy_probe_settle_ms / 1000.0)
+    surfaces = storage_cfg.surfaces
+    findings: list[dict[str, Any]] = []
+    if "web_storage" in surfaces:
+        findings.extend(await probe_web_storage(page, secret_cfg))
+    if "indexeddb" in surfaces:
+        findings.extend(await probe_indexeddb(page, secret_cfg))
+    if "cache" in surfaces:
+        findings.extend(await probe_cache_api(page, secret_cfg, network_cfg))
+    if "opfs" in surfaces:
+        findings.extend(await probe_opfs(page, secret_cfg))
+    return findings
+
+
 __all__ = [
     "InventoryResult",
     "SetCookieObservations",
@@ -990,10 +1101,12 @@ __all__ = [
     "build_quota_probe_script",
     "build_storage_probe_script",
     "build_sw_probe_script",
+    "diff_lazy_findings",
     "inspect_set_cookie_headers",
     "probe_cache_api",
     "probe_indexeddb",
     "probe_inventory",
+    "probe_lazy_storage",
     "probe_opfs",
     "probe_posture",
     "probe_push",

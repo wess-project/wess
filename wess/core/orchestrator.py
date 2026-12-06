@@ -9,6 +9,10 @@ The client-side storage audit (Phase 7) adds the posture probe and the
 post-processing passes — network-side JWT analysis, cross-surface dedup by
 value preview, and storage↔network correlation (wess.core.scanner.postprocess).
 
+The lazy/SPA second-probe pass (plan Goal #5) re-runs the value-bearing
+surfaces after a settle delay and diffs them against the initial
+snapshot, so storage written after first paint is reported too.
+
 Exit codes:
     0 = scan completed (no findings, or findings below --fail-on threshold)
     1 = findings above --fail-on threshold (v0.5)
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 
@@ -40,10 +45,12 @@ from wess.core.scanner.storage import (
     InventoryResult,
     StorageScanner,
     audit_cookies,
+    diff_lazy_findings,
     inspect_set_cookie_headers,
     probe_cache_api,
     probe_indexeddb,
     probe_inventory,
+    probe_lazy_storage,
     probe_opfs,
     probe_posture,
     probe_push,
@@ -126,6 +133,12 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             raw_findings = await walk_and_match(ctrl.page, config.walker, config.secrets)
             findings = SecretScanner(config.risk_mapping).scan(raw_findings)
             posture_findings: list[PostureFinding] = []
+            # Raw findings of the surfaces the lazy second-probe pass
+            # re-probes (Web Storage, IndexedDB, Cache API, OPFS, cookies):
+            # the initial snapshot the lazy pass diffs against. Service
+            # worker, push, posture and inventory findings are not
+            # re-probed, so they are not part of the baseline.
+            first_pass_raw: list[dict[str, Any]] = []
 
             # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
             vuln_findings = VulnMatcher(config.network, db=cve_db, risk_mapping=config.risk_mapping).match(
@@ -140,6 +153,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # so each origin is probed once (see probe_web_storage).
             if config.storage.enabled and "web_storage" in config.storage.surfaces:
                 ws_raw = await probe_web_storage(ctrl.page, config.secrets)
+                first_pass_raw.extend(ws_raw)
                 findings.extend(StorageScanner(config.risk_mapping).scan(ws_raw))
 
             # IndexedDB probe (in-browser, per frame): a read-only bounded
@@ -149,6 +163,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # (see probe_indexeddb).
             if config.storage.enabled and "indexeddb" in config.storage.surfaces:
                 idb_raw = await probe_indexeddb(ctrl.page, config.secrets)
+                first_pass_raw.extend(idb_raw)
                 findings.extend(StorageScanner(config.risk_mapping).scan(idb_raw))
 
             # Cache API probe (in-browser, per frame): keys-first
@@ -158,6 +173,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # spliced JS matcher (see probe_cache_api).
             if config.storage.enabled and "cache" in config.storage.surfaces:
                 cache_raw = await probe_cache_api(ctrl.page, config.secrets, config.network)
+                first_pass_raw.extend(cache_raw)
                 findings.extend(StorageScanner(config.risk_mapping).scan(cache_raw))
 
             # OPFS probe (in-browser, per frame): a recursive, budget- and
@@ -166,6 +182,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # with the spliced JS matcher (see probe_opfs).
             if config.storage.enabled and "opfs" in config.storage.surfaces:
                 opfs_raw = await probe_opfs(ctrl.page, config.secrets)
+                first_pass_raw.extend(opfs_raw)
                 findings.extend(StorageScanner(config.risk_mapping).scan(opfs_raw))
 
             # Service Worker probe (in-browser, per frame): the origin's
@@ -201,7 +218,38 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                     config.storage,
                     config.secrets,
                 )
+                first_pass_raw.extend(cookie_raw)
                 findings.extend(StorageScanner(config.risk_mapping).scan(cookie_raw))
+
+            # Lazy/SPA second-probe pass (plan Goal #5): the initial
+            # snapshot ran right after the page settled, but SPAs write
+            # storage later — route changes, hydration, timers.  Wait the
+            # configured settle delay, re-run the value-bearing probes
+            # (and the Python-side cookie audit — the settle window lets
+            # scripts set cookies too), and report only what the snapshot
+            # missed: new writes and value/flag mutations, each annotated
+            # in its detail.  The findings join the same post-processing
+            # (elevation, dedup, correlation) as every other surface.
+            if config.storage.enabled and config.storage.lazy_probe_enabled:
+                second_raw = await probe_lazy_storage(ctrl.page, config.secrets, config.network, config.storage)
+                if "cookies" in config.storage.surfaces:
+                    second_raw.extend(
+                        audit_cookies(
+                            await ctrl.cookies(url),
+                            await script_cookie_names(ctrl.page),
+                            inspect_set_cookie_headers(interceptor.records),
+                            url,
+                            config.storage,
+                            config.secrets,
+                        )
+                    )
+                lazy_raw = diff_lazy_findings(first_pass_raw, second_raw)
+                if lazy_raw:
+                    log.info(
+                        "lazy second probe: %d finding(s) written or changed after the initial snapshot",
+                        len(lazy_raw),
+                    )
+                findings.extend(StorageScanner(config.risk_mapping).scan(lazy_raw))
 
             # Quota/persistence inventory (in-browser, per origin): the
             # origin's storage usage-vs-quota and persistent-bucket state as

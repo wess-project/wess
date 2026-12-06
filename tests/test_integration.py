@@ -15,6 +15,13 @@ from rich.console import Console
 
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan
+from wess.core.scanner.storage import (
+    _LAZY_MUTATION_NOTE,
+    _LAZY_WRITE_NOTE,
+    diff_lazy_findings,
+    probe_lazy_storage,
+    probe_web_storage,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -714,3 +721,91 @@ class TestQuotaInventory:
         text = console.export_text()
         assert "quota:usage" not in text
         assert "storage_quota" not in text
+
+
+class TestLazyStorageProbe:
+    """Goal #5: the lazy/SPA second-probe pass — storage written after the
+    initial snapshot is caught by the settle-delay re-probe and diff."""
+
+    async def test_second_probe_catches_lazy_write_and_mutation(self, fixture_server: Any, make_cfg: Any) -> None:
+        """Deterministic: snapshot → script-written change → re-probe → diff."""
+        cfg = make_cfg(f"{fixture_server.base_url}/storage.html", storage={"lazy_probe_settle_ms": 0})
+        async with BrowserController() as ctrl:
+            await ctrl.start(cfg)
+            await ctrl.navigate(cfg.target_url)
+            first = await probe_web_storage(ctrl.page, cfg.secrets)
+            assert first, "the fixture's canaries must give the snapshot something to diff against"
+            # The SPA writes after the snapshot: a new key and a rotated value.
+            await ctrl.page.evaluate(
+                "() => {"
+                " sessionStorage.setItem('refresh_token', 'Q2w3e4r5t6y7u8i9o0p1a2s3d4f5g6h7j8k9l0');"
+                " localStorage.setItem('apiKey', 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B');"
+                " }"
+            )
+            second = await probe_lazy_storage(ctrl.page, cfg.secrets, cfg.network, cfg.storage)
+            lazy = diff_lazy_findings(first, second)
+            writes = [f for f in lazy if f["detail"].endswith(_LAZY_WRITE_NOTE)]
+            mutations = [f for f in lazy if f["detail"].endswith(_LAZY_MUTATION_NOTE)]
+            # The unseen key is a lazy write; the rotated value at a known
+            # location is a mutation.
+            assert {f["location"] for f in writes} == {"sessionStorage:refresh_token"}
+            assert {f["location"] for f in mutations} == {"localStorage:apiKey"}
+            assert any(f["value_preview"] == "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" for f in mutations)
+            # Unchanged canaries are the same observation twice: skipped.
+            locations = {f["location"] for f in lazy}
+            assert "localStorage:buildId" not in locations
+            assert "localStorage:auth_token" not in locations
+            assert "sessionStorage:ref" not in locations
+
+    async def test_scan_reports_lazy_write_and_mutation(
+        self, fixture_server: Any, tmp_path: Any, make_cfg: Any
+    ) -> None:
+        """End-to-end: the fixture's 2500 ms writes land inside the settle window."""
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/lazy_storage.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+            storage={"lazy_probe_settle_ms": 4000},
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        by_location: dict[str, list[dict[str, Any]]] = {}
+        for f in data["findings"]:
+            by_location.setdefault(f["location"], []).append(f)
+        # The initial snapshot's finding is reported (once, without a lazy note).
+        assert "localStorage:apiKey" in by_location
+        assert not any(_LAZY_WRITE_NOTE in f["detail"] for f in by_location["localStorage:apiKey"])
+        # The lazy write and the mutation are reported, annotated.
+        assert any(_LAZY_WRITE_NOTE in f["detail"] for f in by_location.get("sessionStorage:refresh_token", []))
+        mutated = by_location.get("localStorage:session_token", [])
+        assert any(_LAZY_MUTATION_NOTE in f["detail"] for f in mutated)
+        assert any(f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" for f in mutated)
+
+    async def test_lazy_probe_disabled_skips_the_second_pass(
+        self, fixture_server: Any, tmp_path: Any, make_cfg: Any
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/lazy_storage.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+            storage={"lazy_probe_enabled": False},
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        locations = {f["location"] for f in data["findings"]}
+        # The initial snapshot still runs...
+        assert "localStorage:apiKey" in locations
+        # ...but there is no second pass: no lazy notes, and the scan ends
+        # before the fixture's 2500 ms writes land.
+        assert not any("lazy second probe" in f["detail"] for f in data["findings"])
+        assert "sessionStorage:refresh_token" not in locations

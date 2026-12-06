@@ -224,10 +224,18 @@ class TestValidation:
         assert storage.quota_usage_threshold == 0.5
         assert storage.cookie_check_flags is True
         assert storage.cookie_max_lifetime_days == 365
+        assert storage.lazy_probe_enabled is True
+        assert storage.lazy_probe_settle_ms == 1000
 
     def test_cookie_max_lifetime_days_must_be_positive(self) -> None:
         with pytest.raises(ConfigError, match="cookie_max_lifetime_days"):
             StorageConfig._from_default_config({"cookie_max_lifetime_days": 0})
+
+    def test_lazy_probe_settle_ms_must_be_non_negative(self) -> None:
+        # 0 = re-probe immediately after the snapshot; a negative delay is rejected.
+        assert StorageConfig._from_default_config({"lazy_probe_settle_ms": 0}).lazy_probe_settle_ms == 0
+        with pytest.raises(ConfigError, match="lazy_probe_settle_ms"):
+            StorageConfig._from_default_config({"lazy_probe_settle_ms": -1})
 
     def test_quota_usage_threshold_bounds(self) -> None:
         # 0 = report the usage inventory on every scan; 1 = report only a

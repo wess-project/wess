@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -20,9 +21,12 @@ import pytest
 
 from wess.config.models import NetworkConfig, RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
+from wess.core.scanner import storage as storage_mod
 from wess.core.scanner.secret import Finding
 from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
 from wess.core.scanner.storage import (
+    _LAZY_MUTATION_NOTE,
+    _LAZY_WRITE_NOTE,
     SetCookieObservations,
     StorageScanner,
     _origin_of,
@@ -35,9 +39,11 @@ from wess.core.scanner.storage import (
     build_quota_probe_script,
     build_storage_probe_script,
     build_sw_probe_script,
+    diff_lazy_findings,
     inspect_set_cookie_headers,
     probe_cache_api,
     probe_inventory,
+    probe_lazy_storage,
     probe_opfs,
     probe_posture,
     probe_push,
@@ -1055,3 +1061,140 @@ class TestQuotaInventoryProbe:
         assert findings[0].finding_type == "storage_quota"
         assert findings[0].severity == "info"
         assert findings[0].risk == risk_mapping.describe("storage_quota")
+
+
+class TestLazyProbe:
+    """The lazy/SPA second-probe pass: settle, per-surface re-probe gating,
+    and the snapshot diff."""
+
+    def test_diff_skips_what_the_snapshot_already_reported(self) -> None:
+        raw = {
+            "finding_type": "storage_secret",
+            "severity": "high",
+            "confidence": 0.9,
+            "location": "localStorage:apiKey",
+            "detail": "Value matches known secret format",
+            "value_preview": AKIA,
+            "matched_pattern": "AKIA[A-Z0-9]{16}",
+            "source": "storage",
+        }
+        # The same observation twice is not a finding.
+        assert diff_lazy_findings([raw], [dict(raw)]) == []
+
+    def test_diff_reports_a_new_write_with_the_write_note(self) -> None:
+        second = {
+            "finding_type": "storage_secret",
+            "severity": "high",
+            "confidence": 0.7,
+            "location": "sessionStorage:refresh_token",
+            "detail": "Key 'refresh_token' matches secret pattern",
+            "value_preview": HIGH_ENTROPY,
+            "matched_pattern": "(password|passwd|pwd|api[_-]?key|secret|token|auth)",
+            "source": "storage",
+        }
+        out = diff_lazy_findings([], [second])
+        assert len(out) == 1
+        assert out[0]["detail"].endswith(_LAZY_WRITE_NOTE)
+        # Everything else is preserved, and the input is not mutated.
+        assert out[0]["location"] == "sessionStorage:refresh_token"
+        assert out[0]["value_preview"] == HIGH_ENTROPY
+        assert second["detail"] == "Key 'refresh_token' matches secret pattern"
+
+    def test_diff_reports_a_value_mutation_with_the_mutation_note(self) -> None:
+        first = {
+            "finding_type": "storage_secret",
+            "severity": "high",
+            "confidence": 0.7,
+            "location": "localStorage:session_token",
+            "detail": "High-entropy value under a credential-like key",
+            "value_preview": HIGH_ENTROPY,
+            "matched_pattern": "entropy",
+            "source": "storage",
+        }
+        second = dict(first, detail="Value matches known secret format", value_preview="sk-" + HIGH_ENTROPY[:31])
+        out = diff_lazy_findings([first], [second])
+        assert len(out) == 1
+        # Known location, new value: a mutation, not a fresh write.
+        assert out[0]["detail"].endswith(_LAZY_MUTATION_NOTE)
+        assert out[0]["value_preview"] == "sk-" + HIGH_ENTROPY[:31]
+
+    def test_diff_distinguishes_value_less_findings_by_pattern(self) -> None:
+        # Two cookie_flags checks at one cookie: the snapshot reported the
+        # HttpOnly one; the second pass's new Secure check is a separate
+        # observation (the flags changed), not a skip — value_preview is ""
+        # for both, so matched_pattern is what tells them apart.
+        httponly = {
+            "finding_type": "cookie_flags",
+            "severity": "medium",
+            "confidence": 0.8,
+            "location": "cookie:auth_token",
+            "detail": "Cookie 'auth_token' is readable by page scripts",
+            "value_preview": "",
+            "matched_pattern": "missing_httponly",
+            "source": "storage",
+        }
+        secure = dict(
+            httponly, detail="Cookie 'auth_token' is missing the Secure flag", matched_pattern="missing_secure"
+        )
+        out = diff_lazy_findings([httponly], [httponly, secure])
+        assert len(out) == 1
+        assert out[0]["matched_pattern"] == "missing_secure"
+        assert out[0]["detail"].endswith(_LAZY_MUTATION_NOTE)
+
+    def test_diff_output_converts_with_the_storage_risk(self, risk_mapping: RiskMapping) -> None:
+        raw = {
+            "finding_type": "storage_secret",
+            "severity": "high",
+            "confidence": 0.7,
+            "location": "sessionStorage:refresh_token",
+            "detail": "d",
+            "value_preview": HIGH_ENTROPY,
+            "matched_pattern": "entropy",
+            "source": "storage",
+        }
+        out = diff_lazy_findings([], [raw])
+        findings = StorageScanner(risk_mapping).scan(out)
+        assert len(findings) == 1
+        assert findings[0].finding_type == "storage_secret"
+        assert findings[0].risk == risk_mapping.describe("storage_secret")
+        assert findings[0].detail.endswith(_LAZY_WRITE_NOTE)
+
+    async def test_probe_lazy_storage_settles_then_reprobes_enabled_surfaces(self, monkeypatch: Any) -> None:
+        sleeps: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        monkeypatch.setattr(storage_mod, "asyncio", SimpleNamespace(sleep=fake_sleep))
+        ws = AsyncMock(return_value=[])
+        idb = AsyncMock(return_value=[])
+        cache = AsyncMock(return_value=[])
+        opfs = AsyncMock(return_value=[])
+        monkeypatch.setattr(storage_mod, "probe_web_storage", ws)
+        monkeypatch.setattr(storage_mod, "probe_indexeddb", idb)
+        monkeypatch.setattr(storage_mod, "probe_cache_api", cache)
+        monkeypatch.setattr(storage_mod, "probe_opfs", opfs)
+        cfg = make_storage(surfaces=["web_storage", "opfs"], lazy_probe_settle_ms=3000)
+        out = await probe_lazy_storage(AsyncMock(), make_secrets(), NetworkConfig._from_default_config(), cfg)
+        assert out == []
+        # The settle delay is waited, then only the enabled surfaces re-probe.
+        assert sleeps == [3.0]
+        assert ws.await_count == 1
+        assert opfs.await_count == 1
+        assert idb.await_count == 0
+        assert cache.await_count == 0
+
+    async def test_probe_lazy_storage_zero_settle_skips_the_wait(self, monkeypatch: Any) -> None:
+        sleeps: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        monkeypatch.setattr(storage_mod, "asyncio", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(storage_mod, "probe_web_storage", AsyncMock(return_value=[]))
+        monkeypatch.setattr(storage_mod, "probe_indexeddb", AsyncMock(return_value=[]))
+        monkeypatch.setattr(storage_mod, "probe_cache_api", AsyncMock(return_value=[]))
+        monkeypatch.setattr(storage_mod, "probe_opfs", AsyncMock(return_value=[]))
+        cfg = make_storage(lazy_probe_settle_ms=0)
+        await probe_lazy_storage(AsyncMock(), make_secrets(), NetworkConfig._from_default_config(), cfg)
+        assert sleeps == []

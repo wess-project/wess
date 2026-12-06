@@ -239,6 +239,19 @@ elevated. The probe never calls `persist()`, requests a permission, or
 clears anything. Naming a surface the shipped audit cannot run aborts the
 config load.
 
+The lazy/SPA second-probe pass closes the single-snapshot gap: a page can
+write storage after the initial snapshot — an SPA route change, hydration,
+a timer — so after `lazy_probe_settle_ms` the value-bearing surfaces
+(Web Storage, IndexedDB, Cache API, OPFS — each when its surface is
+enabled) and the cookie audit are re-probed and diffed against the
+snapshot. A finding at a location the snapshot never saw is reported as a
+lazy write; one whose value (or cookie flags) changed at a known location
+is reported as a mutation — each annotated in its detail (`"lazy second
+probe: ..."`) and folded into the same post-processing (dedup,
+correlation, persistence elevation) as every other surface.
+`lazy_probe_enabled: false` skips the pass entirely; the re-probe uses
+the same read-only probes and caps as the first pass.
+
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings and no Phase 7 token analysis or cross-surface post-processing. With `true`, those passes run even when `surfaces` is empty. |
@@ -246,6 +259,8 @@ config load.
 | `posture_enabled` | bool | `true` | `false` skips the Posture probe entirely, even with `posture` in `surfaces`: no `permission_posture` findings. The probe never requests, revokes, or changes a permission. |
 | `quota_enabled` | bool | `true` | `false` skips the quota/persistence inventory probe entirely, even with `quota` in `surfaces`: no `storage_quota` findings and no persistence severity elevation. The probe never calls `persist()`, requests a permission, or clears anything. |
 | `quota_usage_threshold` | float | `0.5` | Usage-to-quota ratio at or above which the inventory probe reports a `quota:usage` `storage_quota` finding (0 = report the usage inventory on every scan; must be 0-1). `estimate()` usage is padded by the engine, so the finding is informational. |
+| `lazy_probe_enabled` | bool | `true` | `false` skips the lazy/SPA second-probe pass entirely: no settle delay, no second snapshot, no lazy-write or mutation findings. |
+| `lazy_probe_settle_ms` | int | `1000` | Settle delay (ms) before the second probe re-runs the value-bearing surfaces and the cookie audit, so storage an SPA writes after first paint (route change, hydration, timer) lands inside the window. The re-probe is diffed against the initial snapshot: a finding at an unseen location is reported as a lazy write, a changed value or flags at a known location as a mutation. `0` = re-probe immediately; must be >= 0. |
 | `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 

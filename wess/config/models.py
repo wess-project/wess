@@ -195,7 +195,10 @@ class StorageConfig(SectionModel):
     ``surfaces`` gates which surfaces are probed; ``posture_enabled`` and
     ``quota_enabled`` additionally switch the Posture probe and the
     quota/persistence inventory probe (usage-vs-quota and persistent-bucket
-    state as ``storage_quota`` findings).
+    state as ``storage_quota`` findings); ``lazy_probe_enabled`` switches
+    the lazy/SPA second-probe pass — after ``lazy_probe_settle_ms`` the
+    value-bearing surfaces are re-probed and diffed against the initial
+    snapshot, so storage an SPA wrote after first paint is still caught.
     """
 
     SECTION: ClassVar[str] = "storage"
@@ -207,6 +210,8 @@ class StorageConfig(SectionModel):
     quota_usage_threshold: float = Field(ge=0, le=1)
     cookie_check_flags: bool
     cookie_max_lifetime_days: int = Field(gt=0)
+    lazy_probe_enabled: bool
+    lazy_probe_settle_ms: int = Field(ge=0)
 
     @field_validator("surfaces")
     @classmethod
