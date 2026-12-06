@@ -121,6 +121,23 @@ class TestCookies:
             await ctrl.cookies("https://example.com")
 
 
+class TestAddInitScript:
+    async def test_add_init_script_delegates_to_context(self) -> None:
+        # context.add_init_script — document-start evaluation in every
+        # frame of every page: the hook the escape instrumentation needs.
+        factory, _pw, _browser, context, _page = make_mock_stack()
+        with patch("wess.core.browser.async_playwright", return_value=factory):
+            ctrl = BrowserController()
+            await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
+            await ctrl.add_init_script("/* instrument */")
+        context.add_init_script.assert_awaited_once_with("/* instrument */")
+
+    async def test_add_init_script_before_start_raises(self) -> None:
+        ctrl = BrowserController()
+        with pytest.raises(RuntimeError, match="start"):
+            await ctrl.add_init_script("x")
+
+
 class TestStop:
     async def test_stop_closes_in_order(self) -> None:
         factory, playwright, browser, context, _ = make_mock_stack()

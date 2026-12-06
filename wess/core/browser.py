@@ -81,6 +81,22 @@ class BrowserController:
             raise RuntimeError("BrowserController.start() was not called")
         return await self._context.cookies([url])
 
+    async def add_init_script(self, script: str) -> None:
+        """Install *script* to run at document start in every frame.
+
+        Playwright evaluates context init scripts before any page script,
+        in every frame of every page in the context and on every
+        navigation — the hook the escape-surface instrumentation
+        (:func:`wess.core.scanner.storage.build_escapes_init_script`)
+        needs: it wraps ``navigator.sendBeacon``, ``BroadcastChannel``,
+        ``window.postMessage`` and the storage-event listener before the
+        page's own code runs, so the escapes it records are the page's
+        own, not the audit's.
+        """
+        if self._context is None:
+            raise RuntimeError("BrowserController.start() was not called")
+        await self._context.add_init_script(script)
+
     async def stop(self) -> None:
         """Tear down page -> context -> browser -> playwright, in order."""
         if self._context is not None:

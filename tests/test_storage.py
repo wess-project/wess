@@ -5,7 +5,7 @@ Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
 (``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
 ``StorageScanner`` adapter, the in-browser Web Storage / IndexedDB /
-Cache API / OPFS / Service Worker / Push / Posture / Quota inventory probe
+Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape probe
 assets, and the JWT token analysis (the ``analyze_jwt`` mirror and its cookie-audit wiring).
 """
 
@@ -27,12 +27,15 @@ from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
 from wess.core.scanner.storage import (
     _LAZY_MUTATION_NOTE,
     _LAZY_WRITE_NOTE,
+    ESCAPE_SURFACES,
     SetCookieObservations,
     StorageScanner,
     _origin_of,
     _run_frame_probe,
     audit_cookies,
     build_cache_probe_script,
+    build_escapes_init_script,
+    build_escapes_probe_script,
     build_indexeddb_probe_script,
     build_opfs_probe_script,
     build_posture_probe_script,
@@ -40,8 +43,10 @@ from wess.core.scanner.storage import (
     build_storage_probe_script,
     build_sw_probe_script,
     diff_lazy_findings,
+    escape_probe_enabled,
     inspect_set_cookie_headers,
     probe_cache_api,
+    probe_escapes,
     probe_inventory,
     probe_lazy_storage,
     probe_opfs,
@@ -1198,3 +1203,101 @@ class TestLazyProbe:
         cfg = make_storage(lazy_probe_settle_ms=0)
         await probe_lazy_storage(AsyncMock(), make_secrets(), NetworkConfig._from_default_config(), cfg)
         assert sleeps == []
+
+
+class TestEscapeSurfaces:
+    """The escape surfaces (beacon / cross_tab / postmessage): instrumentation
+    gating, probe wiring, and the runner's pass-through of the probe-native
+    escape types.
+
+    The probe's behavior — the recording shapes, the query/payload/entry
+    matching, the observations, the caps — is verified against a fake page
+    environment in tests/node/escapes_probe.test.js; here the gating, the
+    splice contract, and the Python-side wiring are pinned.
+    """
+
+    def test_escape_probe_enabled_gates_on_surfaces(self) -> None:
+        assert escape_probe_enabled(make_storage(surfaces=["beacon"])) is True
+        assert escape_probe_enabled(make_storage(surfaces=["cross_tab"])) is True
+        assert escape_probe_enabled(make_storage(surfaces=["postmessage"])) is True
+        assert escape_probe_enabled(make_storage(surfaces=["cookies", "quota"])) is False
+        assert escape_probe_enabled(make_storage(surfaces=[])) is False
+
+    def test_build_escapes_init_script_is_read_straight(self) -> None:
+        script = build_escapes_init_script()
+        # No matcher splice (it matches nothing) and no arrow-function
+        # wrapping (Playwright evaluates it as a program): the asset is the
+        # IIFE program as shipped, guard included.
+        assert "buildMatcher" not in script
+        assert "__wessEscapes" in script
+        assert "(() => {" in script
+        assert script.endswith("})();")
+
+    async def test_probe_escapes_wires_args(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": [], "stats": {}, "truncated": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        cfg = make_storage(surfaces=["beacon", "postmessage"])
+        await probe_escapes(page, make_secrets(), cfg)
+        # The runner hands the frame "({script})({args})": peel the exact
+        # script prefix off, then parse the JSON args object.
+        prefix = "(" + build_escapes_probe_script() + ")("
+        handed = frame.evaluate.await_args.args[0]
+        assert handed.startswith(prefix)
+        args = json.loads(handed[len(prefix) : -1])
+        assert args["maxBlobBytes"] == storage_mod._MAX_BLOB_BYTES
+        assert args["scanBeacon"] is True
+        assert args["scanCrossTab"] is False
+        assert args["scanPostMessage"] is True
+        assert "patterns" in args
+
+    async def test_runner_passes_escape_types_through(self) -> None:
+        # The escape types are probe-native: they pass through the runner
+        # untouched (only the walker types are remapped), and foreign
+        # frames carry the @<origin> suffix.
+        main_frame = AsyncMock()
+        main_frame.url = "http://127.0.0.1:8000/main"
+        main_frame.evaluate = AsyncMock(
+            return_value={
+                "findings": [
+                    {"finding_type": "beacon_exposure", "location": "beacon:https://app.example/x", "detail": "d"},
+                    {"finding_type": "token_analysis", "location": "postmessage:*", "detail": "d"},
+                ],
+                "stats": {},
+                "truncated": {},
+            }
+        )
+        child_frame = AsyncMock()
+        child_frame.url = "https://cdn.example/widget"
+        child_frame.evaluate = AsyncMock(
+            return_value={
+                "findings": [{"finding_type": "secret_value", "location": "broadcast:sync", "detail": "d"}],
+                "stats": {},
+                "truncated": {},
+            }
+        )
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [main_frame, child_frame]
+        findings = await probe_escapes(page, make_secrets(), make_storage(surfaces=list(ESCAPE_SURFACES)))
+        assert [f["finding_type"] for f in findings] == ["beacon_exposure", "token_analysis", "storage_secret"]
+        assert findings[2]["location"] == "broadcast:sync@https://cdn.example"
+
+    def test_scanner_converts_escape_findings(self, risk_mapping: RiskMapping) -> None:
+        raw = {
+            "finding_type": "beacon_exposure",
+            "severity": "high",
+            "confidence": 0.9,
+            "location": "beacon:https://app.example/collect?api_key",
+            "detail": "Value matches known secret format",
+            "value_preview": AKIA,
+            "matched_pattern": "AKIA[A-Z0-9]{16}",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "beacon_exposure"
+        assert findings[0].risk == risk_mapping.describe("beacon_exposure")

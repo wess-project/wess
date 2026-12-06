@@ -6,10 +6,9 @@ Phase 7 of the client-side storage audit.  The probes and the cookie audit
 each report findings with their own location; the same secret can surface on
 several surfaces at once (a token in localStorage, the same token in a
 cookie, the same token riding an Authorization header).  This module folds
-those into one report:
 
 - :func:`dedup_findings` — findings of the value-carrying types
-  (``storage_secret``, ``token_analysis``) whose value previews are equal are
+  (``storage_secret``, ``token_analysis``, and the escape types) whose value previews are equal are
   the same value on several surfaces: the group collapses to its most severe
   member, and the other members are named in the keeper's detail as
   cross-references.  The preview IS the fingerprint — the ≤ 80-char value
@@ -48,9 +47,14 @@ from wess.core.scanner.secret import Finding, severity_rank
 from wess.core.scanner.secret_match import SecretMatcher
 
 #: Finding types whose value preview identifies the value they carry: dedup
-#: and correlation only fold these.  Posture, flag, and registration findings
-#: carry no value and pass through untouched.
-VALUE_TYPES = frozenset({"storage_secret", "token_analysis"})
+#: and correlation only fold these.  Posture, flag, and registration
+#: findings carry no value and pass through untouched.  The escape surfaces
+#: (beacon, cross-tab, wildcard postMessage) join: a beacon payload or a
+#: broadcast message carrying the same value is the same secret leaving by
+#: a different route — folded, not re-reported.
+VALUE_TYPES = frozenset(
+    {"storage_secret", "token_analysis", "beacon_exposure", "cross_tab_leak", "wildcard_postmessage"}
+)
 
 
 def _value_key(finding: Finding) -> tuple[str, str] | None:
@@ -200,13 +204,19 @@ def _host_of(url: str) -> str | None:
 def _location_is_third_party(location: str, target_host: str) -> bool:
     """True when a finding's *location* points at a domain other than *target_host*.
 
-    Two location shapes carry a domain:
+    Three location shapes carry a domain:
 
     - an absolute http(s) URL — the network findings (``vuln_header``,
       ``vuln_path``, ``cve_match``) are located at the record URL, which may
       be a third-party server (a CDN, a font host, an analytics endpoint);
     - an ``@<origin>`` suffix — storage findings from cross-origin frames
       carry the frame's origin (e.g. ``localStorage:token@https://cdn.example``).
+    - a ``beacon:`` prefix — the escape probe locates beacon findings at
+      ``beacon:<url>``; the endpoint's host is compared like any network
+      URL (a beacon to a third-party analytics endpoint involves that
+      domain).  The ``beacon:`` check runs before the ``@`` suffix: the
+      endpoint host is the escape destination even when a foreign frame
+      fired the beacon.
 
     Every other location (JS paths, ``cookie:<name>``, ``sw:<scope>``,
     ``network:<header>``, ...) describes the scanned page's own context and
@@ -214,6 +224,9 @@ def _location_is_third_party(location: str, target_host: str) -> bool:
     """
     if location.startswith(("http://", "https://")):
         host = _host_of(location)
+        return host is not None and host != target_host
+    if location.startswith("beacon:"):
+        host = _host_of(location[len("beacon:") :])
         return host is not None and host != target_host
     if "@" in location:
         host = _host_of(location.rsplit("@", 1)[1])

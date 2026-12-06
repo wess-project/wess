@@ -17,6 +17,7 @@ test-js:
 	node tests/node/token_analysis.test.js
 	node tests/node/posture_probe.test.js
 	node tests/node/quota_probe.test.js
+	node tests/node/escapes_probe.test.js
 
 lint: lint-python lint-js
 

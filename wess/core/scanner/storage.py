@@ -1,5 +1,6 @@
 """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS,
-Service Workers, Push, Posture and Quota inventory).
+Service Workers, Push, Posture, Quota inventory and the escape surfaces — beacon, cross-tab and
+wildcard postMessage).
 
 The audit inspects what the site leaves in the scan's own browser context,
 with the same matching engine that covers the JS object graph.  Cookies are
@@ -52,7 +53,7 @@ builds them into :class:`~wess.core.scanner.posture.PostureFinding` models;
 the probe never requests, revokes, or changes any permission.  The asset needs
 no matcher splice: posture findings match no secrets.
 
-Seven finding types leave this module as raw finding dicts; six share the JS
+Ten finding types leave this module as raw finding dicts; nine share the JS
 matcher's wire shape (:class:`StorageScanner` turns them into
 :class:`~wess.core.scanner.secret.Finding` dataclasses), and the posture type
 leaves as a slim ``{location, detail}`` dict (:mod:`wess.core.scanner.posture`
@@ -95,6 +96,17 @@ builds the model):
   The ``SameSite`` absence is read from the captured ``Set-Cookie`` header
   text: Chromium normalizes attribute-less cookies to ``Lax`` in
   ``context.cookies()``, so the jar cannot show the difference.
+* ``beacon_exposure`` — data sent through ``navigator.sendBeacon`` matched a
+  secret pattern: the endpoint URL's query parameters or the beacon payload
+  (string-ish text, FormData form entries, Blob/File slices under a byte
+  cap); severity and confidence are inherited from the match tier, like
+  ``storage_secret``.
+* ``cross_tab_leak`` — stored data escaping to other tabs: a
+  BroadcastChannel message matched a secret pattern (channel name as key,
+  message as value), a BroadcastChannel used, or a storage-event listener
+  attached.
+* ``wildcard_postmessage`` — a ``postMessage`` sent with a wildcard ``*``
+  target origin, or its content matched a secret pattern.
 
 Privacy policy carries over from the walker: values cross (from the browser
 to Python, and into findings) only as ≤ 80-char previews.  The audit is
@@ -123,6 +135,18 @@ finding at a location the snapshot never saw is a lazy write, one whose
 value (or cookie flags) changed at a known location is a mutation. Both
 are annotated in the finding's detail and join the same post-processing
 as every other surface.
+
+The escape surfaces (the plan's "where stored data escapes" scope) complement
+the at-rest audit: ``escapes_init.js`` is installed as a context init
+script before navigation and wraps the page's own escape APIs —
+``navigator.sendBeacon``, ``BroadcastChannel.prototype.postMessage``,
+``window.postMessage`` (wildcard targets only) and the storage-event
+listener — recording what the page itself sends out, bounded and
+truncation-flagged.  ``escapes_probe.js`` matches the recordings with the
+spliced matcher and reports ``beacon_exposure``, ``cross_tab_leak`` and
+``wildcard_postmessage`` findings.  The probe is read-only in the
+strictest sense: it never sends, posts, listens, or changes anything —
+the recordings are the page's own past calls.
 """
 
 from __future__ import annotations
@@ -631,6 +655,12 @@ _POSTURE_PROBE_JS_PATH = Path(__file__).parent / "posture_probe.js"
 #: splice: inventory findings match no secrets).
 _QUOTA_PROBE_JS_PATH = Path(__file__).parent / "quota_probe.js"
 
+#: The escape instrumentation is read straight (no matcher splice: it
+#: matches nothing); the escape probe splices the matcher like the value
+#: surfaces.
+_ESCAPES_INIT_JS_PATH = Path(__file__).parent / "escapes_init.js"
+_ESCAPES_PROBE_JS_PATH = Path(__file__).parent / "escapes_probe.js"
+
 
 def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
     """Splice the matcher body into one of the in-browser probe assets.
@@ -696,6 +726,42 @@ def build_quota_probe_script() -> str:
     if script.endswith(";"):
         script = script[:-1]
     return script
+
+
+#: The escape surfaces (the plan's "where stored data escapes" scope):
+#: ``beacon`` (``navigator.sendBeacon`` endpoints), ``cross_tab``
+#: (BroadcastChannel messages and storage-event listeners) and
+#: ``postmessage`` (wildcard-``*`` postMessage calls).  One instrumentation
+#: init script and one probe asset serve all three; the per-surface scan
+#: flags gate each half, so deselecting one surface never leaks another's
+#: recordings across the IPC boundary.
+ESCAPE_SURFACES = ("beacon", "cross_tab", "postmessage")
+
+
+def escape_probe_enabled(storage_cfg: StorageConfig) -> bool:
+    """True when at least one escape surface is enabled.
+
+    Gates both halves of the escape pass: the orchestrator installs the
+    instrumentation init script (:func:`build_escapes_init_script`) only
+    when this is true — a scan that audits no escape surface never
+    patches the page's APIs — and :func:`probe_escapes` passes the
+    per-surface scan flags from the same list.
+    """
+    return any(name in storage_cfg.surfaces for name in ESCAPE_SURFACES)
+
+
+def build_escapes_init_script() -> str:
+    """Return the escape instrumentation program — read straight (no
+    matcher splice: it matches nothing), like the posture and quota
+    assets.  Unlike those it is a plain program (Playwright evaluates it
+    as script source at document start, in every frame), so its trailing
+    semicolon stays."""
+    return read_text(_ESCAPES_INIT_JS_PATH, label="Escape instrumentation script", cached=True).strip()
+
+
+def build_escapes_probe_script() -> str:
+    """Return the escape probe script with the matcher body spliced in."""
+    return _splice_matcher(_ESCAPES_PROBE_JS_PATH, "Escape probe script")
 
 
 def _origin_of(url: str) -> str:
@@ -950,6 +1016,42 @@ async def probe_posture(page: Page) -> list[dict[str, Any]]:
     return await _run_frame_probe(page, script, "{}", "Posture")
 
 
+async def probe_escapes(page: Page, secret_cfg: SecretPatterns, storage_cfg: StorageConfig) -> list[dict[str, Any]]:
+    """Run the escape probe in every frame; return raw finding dicts.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin, findings from foreign frames
+    carrying the ``@<origin>`` suffix.  The probe reads the per-frame
+    recordings the pre-navigation instrumentation
+    (:func:`build_escapes_init_script`) accumulated from document start
+    and matches them with the spliced matcher: ``navigator.sendBeacon``
+    endpoint URLs (query parameters as key/value records) and payloads
+    (string-ish text, FormData form entries, Blob/File slices read under
+    a byte cap), BroadcastChannel messages (channel name as key, message
+    as value — plus one observation per channel used), storage-event
+    listener presence, and wildcard-``*`` postMessage content (plus one
+    aggregate observation).  The three scan flags come from
+    ``storage_cfg.surfaces`` via :data:`ESCAPE_SURFACES`; the escape
+    types are probe-native and pass through the runner untouched.  The
+    probe is read-only in the strictest sense: it never sends, posts,
+    listens, or changes anything — the recordings are the page's own
+    past calls.  Escapes fired after this probe ran are not reported
+    (the lazy second-probe pass does not re-probe them).
+    """
+    surfaces = storage_cfg.surfaces
+    args = json.dumps(
+        {
+            "maxBlobBytes": _MAX_BLOB_BYTES,
+            "scanBeacon": "beacon" in surfaces,
+            "scanCrossTab": "cross_tab" in surfaces,
+            "scanPostMessage": "postmessage" in surfaces,
+            "patterns": patterns_payload(secret_cfg),
+        }
+    )
+    script = build_escapes_probe_script()
+    return await _run_frame_probe(page, script, args, "Escapes")
+
+
 @dataclass(frozen=True)
 class InventoryResult:
     """What the quota/persistence inventory probe collected."""
@@ -1090,11 +1192,14 @@ async def probe_lazy_storage(
 
 
 __all__ = [
+    "ESCAPE_SURFACES",
     "InventoryResult",
     "SetCookieObservations",
     "StorageScanner",
     "audit_cookies",
     "build_cache_probe_script",
+    "build_escapes_init_script",
+    "build_escapes_probe_script",
     "build_indexeddb_probe_script",
     "build_opfs_probe_script",
     "build_posture_probe_script",
@@ -1102,8 +1207,10 @@ __all__ = [
     "build_storage_probe_script",
     "build_sw_probe_script",
     "diff_lazy_findings",
+    "escape_probe_enabled",
     "inspect_set_cookie_headers",
     "probe_cache_api",
+    "probe_escapes",
     "probe_indexeddb",
     "probe_inventory",
     "probe_lazy_storage",

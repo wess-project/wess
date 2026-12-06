@@ -13,6 +13,12 @@ The lazy/SPA second-probe pass (plan Goal #5) re-runs the value-bearing
 surfaces after a settle delay and diffs them against the initial
 snapshot, so storage written after first paint is reported too.
 
+The escape surfaces (the plan's "where stored data escapes" scope) are
+instrumented before navigation — a context init script wraps the page's
+sendBeacon / BroadcastChannel / postMessage / storage-listener APIs — and
+probed after the walk, reporting what the page itself sent across the
+boundary.
+
 Exit codes:
     0 = scan completed (no findings, or findings below --fail-on threshold)
     1 = findings above --fail-on threshold (v0.5)
@@ -45,9 +51,12 @@ from wess.core.scanner.storage import (
     InventoryResult,
     StorageScanner,
     audit_cookies,
+    build_escapes_init_script,
     diff_lazy_findings,
+    escape_probe_enabled,
     inspect_set_cookie_headers,
     probe_cache_api,
+    probe_escapes,
     probe_indexeddb,
     probe_inventory,
     probe_lazy_storage,
@@ -123,6 +132,15 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # Attach network capture BEFORE navigation so no request is missed.
             interceptor = NetworkInterceptor(config.network)
             interceptor.attach(ctrl.page)
+
+            # Escape-surface instrumentation (the plan's "where stored data
+            # escapes" scope): wrap the page's sendBeacon / BroadcastChannel /
+            # postMessage / storage-listener APIs before any page script runs,
+            # so the escape probe can report what the page itself sent across
+            # the boundary.  Installed only when an escape surface is enabled:
+            # a scan that audits no escape never patches the page.
+            if config.storage.enabled and escape_probe_enabled(config.storage):
+                await ctrl.add_init_script(build_escapes_init_script())
 
             await ctrl.navigate(url)
             title = await ctrl.title()
@@ -201,6 +219,17 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             if config.storage.enabled and "push" in config.storage.surfaces:
                 push_raw = await probe_push(ctrl.page, config.secrets)
                 findings.extend(StorageScanner(config.risk_mapping).scan(push_raw))
+
+            # Escape probe (in-browser, per frame): reads the recordings the
+            # pre-navigation instrumentation accumulated from document start —
+            # sendBeacon endpoints (URL query parameters and payload),
+            # BroadcastChannel / storage-event cross-tab propagation, and
+            # wildcard postMessage content — and matches them with the spliced
+            # matcher (see probe_escapes).  Not part of the lazy-pass baseline:
+            # the recordings are read once, after the walk.
+            if config.storage.enabled and escape_probe_enabled(config.storage):
+                escapes_raw = await probe_escapes(ctrl.page, config.secrets, config.storage)
+                findings.extend(StorageScanner(config.risk_mapping).scan(escapes_raw))
 
             # Client-side storage audit (cookies), after the page has
             # populated its storage: cookies([url]) covers every cookie the

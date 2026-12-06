@@ -51,8 +51,12 @@ CVE_SOURCES = ("nvd", "github-advisory", "all")
 #: via ``navigator.permissions.query()``, feature-policy blocks, and the
 #: security-context state) the seventh, and ``quota`` (the quota/persistence
 #: inventory: ``navigator.storage.estimate()`` usage-vs-quota and
-#: ``navigator.storage.persisted()``) the eighth; a ``--config`` file may
-#: only name surfaces that exist.
+#: ``navigator.storage.persisted()``) the eighth; and ``beacon`` + ``cross_tab``
+#: + ``postmessage`` — the escape surfaces (the plan's "where stored data
+#: escapes" scope: ``navigator.sendBeacon`` endpoints, BroadcastChannel /
+#: storage-event cross-tab propagation, and wildcard-``*`` ``postMessage``)
+#: the ninth through eleventh; a ``--config`` file may only name surfaces
+#: that exist.
 STORAGE_SURFACES = (
     "cookies",
     "web_storage",
@@ -63,6 +67,9 @@ STORAGE_SURFACES = (
     "push",
     "posture",
     "quota",
+    "beacon",
+    "cross_tab",
+    "postmessage",
 )
 
 # ---------------------------------------------------------------------------
@@ -183,7 +190,7 @@ class WalkerConfig(SectionModel):
 
 class StorageConfig(SectionModel):
     """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS,
-    Service Workers and Push subscriptions).
+    Service Workers, Push subscriptions, Posture, Quota inventory and the escape surfaces).
 
     The audit reads the scan's own browser context after the page has
     settled: every cookie the browser would send to the scanned URL
@@ -199,6 +206,15 @@ class StorageConfig(SectionModel):
     the lazy/SPA second-probe pass — after ``lazy_probe_settle_ms`` the
     value-bearing surfaces are re-probed and diffed against the initial
     snapshot, so storage an SPA wrote after first paint is still caught.
+
+    The escape surfaces (``beacon``, ``cross_tab``, ``postmessage`` — the
+    plan's "where stored data escapes" scope) complement the at-rest
+    audit: an instrumentation init script installed before navigation
+    records what the page's own code sends out — ``navigator.sendBeacon``
+    endpoints (URL query parameters and payload), BroadcastChannel
+    messages and storage-event listeners, and wildcard-``*``
+    ``postMessage`` calls — and the escape probe matches the recordings
+    with the spliced JS matcher.
     """
 
     SECTION: ClassVar[str] = "storage"
@@ -447,6 +463,9 @@ class RiskMapping(SectionModel):
     push_subscription: str = Field(min_length=1)
     token_analysis: str = Field(min_length=1)
     storage_quota: str = Field(min_length=1)
+    beacon_exposure: str = Field(min_length=1)
+    cross_tab_leak: str = Field(min_length=1)
+    wildcard_postmessage: str = Field(min_length=1)
     default: str = Field(min_length=1)
 
     def describe(self, finding_type: str) -> str:

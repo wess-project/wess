@@ -116,6 +116,24 @@ class TestDedupFindings:
         b = make_finding(value_preview="", location="cookie:b")
         assert len(dedup_findings([a, b])) == 2
 
+    def test_escape_findings_fold_within_type(self) -> None:
+        # A beacon payload and a wildcard postMessage carrying the same
+        # value: different escape types keep their own findings; the same
+        # type at two escape locations folds like any value group.
+        beacon = make_finding(finding_type="beacon_exposure", value_preview="tok", location="beacon:https://a/x")
+        wild = make_finding(finding_type="wildcard_postmessage", value_preview="tok", location="postmessage:*")
+        assert len(dedup_findings([beacon, wild])) == 2
+        beacon2 = make_finding(finding_type="beacon_exposure", value_preview="tok", location="beacon:https://a/y")
+        out = dedup_findings([beacon, beacon2])
+        assert len(out) == 1
+        assert out[0].detail.endswith("(also reported at: beacon:https://a/y)")
+
+    def test_escape_observations_pass_through(self) -> None:
+        # The deterministic observations (a channel used, a listener
+        # attached) carry no value preview: they pass through untouched.
+        obs = make_finding(finding_type="cross_tab_leak", value_preview="", location="broadcast:sync")
+        assert dedup_findings([obs]) == [obs]
+
     def test_valueless_types_pass_through(self) -> None:
         flags = make_finding(finding_type="cookie_flags", value_preview="", location="cookie:sess")
         out = dedup_findings([flags])
@@ -147,6 +165,14 @@ class TestCorrelateFindings:
     def test_preview_in_request_header_annotates(self) -> None:
         finding = make_finding()
         records = [make_record({"authorization": "Bearer " + finding.value_preview})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail.endswith(" (value also observed in a captured authorization request header)")
+
+    def test_beacon_preview_in_request_header_annotates(self) -> None:
+        # An escape finding's preview rides a captured request header like
+        # any value-carrying type: the annotation names the header.
+        finding = make_finding(finding_type="beacon_exposure", value_preview="tok-preview")
+        records = [make_record({"authorization": "Bearer tok-preview"})]
         out = correlate_findings([finding], records)
         assert out[0].detail.endswith(" (value also observed in a captured authorization request header)")
 
@@ -264,6 +290,21 @@ class TestMarkThirdPartyFindings:
 
     def test_same_origin_frame_suffix_is_first_party(self) -> None:
         assert self.mark(["localStorage:token@https://example.com"])[0].third_party is False
+
+    def test_beacon_to_other_host_is_third_party(self) -> None:
+        assert self.mark(["beacon:https://cdn.example.org/x"])[0].third_party is True
+
+    def test_beacon_to_target_host_is_first_party(self) -> None:
+        assert self.mark(["beacon:https://example.com/x"])[0].third_party is False
+
+    def test_beacon_check_runs_before_frame_suffix(self) -> None:
+        # The endpoint host is the escape destination even when a foreign
+        # frame fired the beacon: the @<origin> suffix must not win.
+        assert self.mark(["beacon:https://example.com/x@https://cdn.example"])[0].third_party is False
+
+    def test_escape_locations_stay_first_party(self) -> None:
+        for loc in ("broadcast:sync", "storage-event:listener", "postmessage:*"):
+            assert self.mark([loc])[0].third_party is False
 
     def test_non_url_locations_stay_first_party(self) -> None:
         locations = [

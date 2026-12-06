@@ -218,6 +218,9 @@ class TestValidation:
             "push",
             "posture",
             "quota",
+            "beacon",
+            "cross_tab",
+            "postmessage",
         ]
         assert storage.posture_enabled is True
         assert storage.quota_enabled is True

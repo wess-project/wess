@@ -178,6 +178,14 @@ walker:
 # The quota surface adds an origin-level inventory: navigator.storage.estimate()
 # (usage-vs-quota) and navigator.storage.persisted() (persistent bucket) as
 # storage_quota info findings; quota_enabled gates it independently of surfaces.
+# The escape surfaces (the plan's "where stored data escapes" scope) complement
+# the at-rest audit: an instrumentation init script installed before
+# navigation records what the page's own code sends out —
+# navigator.sendBeacon endpoints (URL query parameters and payload),
+# BroadcastChannel messages and storage-event listeners (cross-tab
+# propagation), and wildcard-* postMessage calls — and the escape probe
+# matches the recordings with the spliced matcher; beacon / cross_tab /
+# postmessage gate the three halves.
 # The lazy pass closes the single-snapshot gap (plan Goal #5): after
 # lazy_probe_settle_ms the value-bearing surfaces (and the Python-side
 # cookie audit) are re-probed and diffed against the initial snapshot —
@@ -185,7 +193,7 @@ walker:
 # is reported as a lazy write or a mutation; lazy_probe_enabled gates it.
 storage:
   enabled: true             # master switch for the storage audit
-  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb, cache, opfs, service_worker, push, posture, quota)
+  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb, cache, opfs, service_worker, push, posture, quota, beacon, cross_tab, postmessage)
     - cookies
     - web_storage
     - indexeddb
@@ -195,6 +203,9 @@ storage:
     - push
     - posture
     - quota
+    - beacon
+    - cross_tab
+    - postmessage
   posture_enabled: true  # false: skip the Posture probe entirely, even with posture in surfaces
   quota_enabled: true  # false: skip the quota/persistence inventory probe entirely, even with quota in surfaces
   quota_usage_threshold: 0.5  # storage_quota info finding when usage/quota >= this ratio (0 = report usage on every scan; 0-1)
@@ -264,4 +275,7 @@ risk_mapping:
   push_subscription: "A push subscription endpoint — a bearer-like URL carrying the subscription token — is exposed to page scripts, so anyone who obtains it can push messages to this subscription; the VAPID applicationServerKey (public key) presence is noted in the detail. Treat the endpoint as exposed and review who can read it."
   token_analysis: "A JSON Web Token found in client-side storage, a cookie, or captured request headers was decoded in place: it may be unsigned (alg=none — a signature-verification bypass), expired, or carry sensitive claims. An expired or unsigned token still reveals session structure and is replayable wherever validation is lax; review how it is verified and whether it should be rotated."
   storage_quota: "The origin's client-side storage inventory crossed a configured threshold: it keeps a large share of its storage quota or holds the persistent (non-evictable) bucket, so the data it stores — including any secret found on the storage surfaces — survives browser restarts and eviction. Review how much state the origin accumulates and whether that durability is intended."
+  beacon_exposure: "Data sent through navigator.sendBeacon matched a secret pattern — in the endpoint URL's query parameters or in the beacon payload. Beacons leave the page (often during unload, when nothing else observes them) to the endpoint's server — including third-party analytics — so anything they carry is transmitted to whoever runs it. Treat the value as exposed: rotate it and stop sending it in beacons."
+  cross_tab_leak: "Stored data escapes to other tabs of the origin: the page broadcasts over a BroadcastChannel or listens for cross-tab storage events, so every value it sends or stores — including any secret this audit finds — is delivered to every same-origin tab on every write. Review what crosses the channel and whether the tabs need it."
+  wildcard_postmessage: "The page sent postMessage(s) with a wildcard '*' target origin: any origin that ends up holding a reference to this window — an embedded iframe, a popup, an opener — receives the message, so its content (secret matches are reported alongside) crosses origin boundaries. Name the target origin explicitly and keep sensitive data out of wildcard messages."
   default: "A security finding was detected; review the detail and location for the context needed to triage it."

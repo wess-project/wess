@@ -43,7 +43,7 @@ wess/
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory probes + JWT token analysis
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -74,6 +74,7 @@ wess/
     │       ├── sw.html           # Registers the fixture worker (SW probe)
     │       ├── sw.js             # Fixture worker: claims control + AKIA canary (SW probe)
     │       ├── lazy_storage.html # Lazy/SPA writes after the initial snapshot (second-probe pass)
+    │       ├── escapes.html      # sendBeacon / BroadcastChannel / wildcard postMessage canaries (escape surfaces)
     │       ├── tokens.html       # JWT canaries: storage + cookie + network (token analysis)
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
     │       └── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
@@ -86,7 +87,8 @@ wess/
     │   ├── sw_probe.test.js     # Node tests for the Service Worker + Push probe asset
     │   ├── token_analysis.test.js # Node tests for the JWT analyzer
     │   ├── posture_probe.test.js  # Node tests for the Posture probe asset
-    │   └── quota_probe.test.js    # Node tests for the Quota inventory probe asset
+    │   ├── quota_probe.test.js    # Node tests for the Quota inventory probe asset
+    │   └── escapes_probe.test.js  # Node tests for the escape instrumentation + probe assets
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
@@ -96,7 +98,7 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory probes + Python matcher mirror + JWT tests
+    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + Python matcher mirror + JWT tests
     ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, persistence elevation tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
@@ -141,8 +143,11 @@ API (cached URLs, query parameters, response headers, and body
 excerpts), OPFS (text-ish file contents under a byte cap), Service
 Workers (registrations, controlled pages, worker-script secrets), Push
 subscriptions (endpoint exposure), Posture (granted permissions, blocked
-features, insecure context) and the quota/persistence inventory (usage
-vs. quota, persistent bucket) — every value-bearing surface also
+features, insecure context), the quota/persistence inventory (usage
+vs. quota, persistent bucket), and the escape surfaces (sendBeacon
+endpoints, BroadcastChannel / storage-event cross-tab propagation,
+wildcard postMessage — an init script records what the page itself
+sends out, and a probe matches it). Every value-bearing surface also
 decodes JWT tokens in place (alg=none, expiry, sensitive claims), folds
 same-value findings across surfaces into one, and correlates stored
 values with captured request headers — and prints findings.
@@ -553,7 +558,7 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, and `quota`) |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, `quota`, `beacon`, `cross_tab`, and `postmessage`) |
 | `storage.quota_usage_threshold` | number >= 0 and <= 1 |
 | `storage.lazy_probe_settle_ms` | integer >= 0 |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
@@ -741,6 +746,20 @@ Constraints enforced per field:
    step — the persistent bucket survives eviction and browser restarts, so
    a secret stored there is long-lived; cookies and service workers live
    outside the buckets and are never elevated.
+
+   **The escape surfaces** complement the at-rest audit with where stored
+   data *escapes*: an instrumentation init script installed before
+   navigation wraps the page's own `navigator.sendBeacon`,
+   `BroadcastChannel`, `window.postMessage` (wildcard targets only) and
+   storage-event listener, recording what the page itself sends out
+   (bounded and truncation-flagged); a per-frame probe matches the
+   recordings with the spliced matcher — beacon endpoint query
+   parameters and payloads, broadcast messages, and wildcard postMessage
+   content — reporting `beacon_exposure`, `cross_tab_leak` and
+   `wildcard_postmessage` findings, plus one observation per channel
+   used, per storage-event listener, and per wildcard usage. The probe
+   is read-only in the strictest sense: it never sends, posts, listens,
+   or changes anything — the recordings are the page's own past calls.
 
    **Token analysis** runs over every value-bearing surface: stored
    values, cookie values, and captured request headers are decoded in

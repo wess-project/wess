@@ -809,3 +809,75 @@ class TestLazyStorageProbe:
         # before the fixture's 2500 ms writes land.
         assert not any("lazy second probe" in f["detail"] for f in data["findings"])
         assert "sessionStorage:refresh_token" not in locations
+
+
+class TestEscapeSurfaces:
+    """The escape surfaces (beacon / cross_tab / postmessage): what the page
+    itself sends across the boundary is reported, and deselecting the
+    surfaces silences the whole pass."""
+
+    async def test_scan_reports_escape_findings(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/escapes.html", output_format="json", output_dir=tmp_path / "reports")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        by_location: dict[str, list[dict[str, Any]]] = {}
+        for f in data["findings"]:
+            by_location.setdefault(f["location"], []).append(f)
+        base = fixture_server.base_url
+        # Beacon endpoint query parameter: the api_key name + the AKIA value
+        # (key tier + value tier, same preview — dedup folded them).
+        query = by_location["beacon:" + base + "/collect?api_key"]
+        assert any(
+            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIAIOSFODNN7EXAMPLE" for f in query
+        )
+        # Beacon payload.
+        payload = by_location["beacon:" + base + "/telemetry/payload"]
+        assert any(
+            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+            for f in payload
+        )
+        # Cross-tab: the channel observation, the message match, the storage listener.
+        channel = by_location["broadcast:session-sync"]
+        # The JSON report excludes matched_pattern: pin the observations on
+        # their detail text.
+        assert any("delivered to every same-origin tab" in f["detail"] for f in channel)
+        assert any(
+            f["severity"] == "high" and "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" in f["value_preview"]
+            for f in channel
+        )
+        assert any("cross-tab storage events" in f["detail"] for f in by_location["storage-event:listener"])
+        # Wildcard postMessage: the aggregate observation counts 2 messages.
+        wild = by_location["postmessage:*"]
+        assert any("2 message(s)" in f["detail"] for f in wild)
+        assert any(
+            f["finding_type"] == "wildcard_postmessage" and f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+            for f in wild
+        )
+
+    async def test_escape_surfaces_disabled(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/escapes.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+            storage={"surfaces": ["cookies"]},
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        # No escape surface enabled: no instrumentation, no escape findings.
+        assert not any(
+            f["location"].startswith(("beacon:", "broadcast:", "postmessage:", "storage-event:"))
+            for f in data["findings"]
+        )
+        assert not any(
+            f["finding_type"] in {"beacon_exposure", "cross_tab_leak", "wildcard_postmessage"} for f in data["findings"]
+        )

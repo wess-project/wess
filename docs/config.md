@@ -30,7 +30,7 @@ precedence rules and the validation constraints table.
 | `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
 | `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
-| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push, Posture). |
+| `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push, Posture, Quota inventory, and the escape surfaces). |
 | `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
 | `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
@@ -93,10 +93,11 @@ performance knobs: the walk runs in the page context and its cost scales with
 ## `storage` (`StorageConfig`)
 
 Client-side storage audit: what the site leaves in the scan's own browser
-context. Nine surfaces ship: **cookies**, **Web Storage**
+context. Twelve surfaces ship: **cookies**, **Web Storage**
 (`localStorage`/`sessionStorage`), **IndexedDB**, the **Cache API**, the
 **Origin Private File System (OPFS)**, **Service Workers**, **Push
-subscriptions**, **Posture**, and the **Quota/persistence inventory**.
+subscriptions**, **Posture**, the **Quota/persistence inventory**, and
+the **escape surfaces** (`beacon`, `cross_tab`, `postmessage`).
 
 Cookies are read after the page has settled through Playwright
 (`context.cookies([url])`, scoped to the scanned URL so script-readability
@@ -252,10 +253,29 @@ correlation, persistence elevation) as every other surface.
 `lazy_probe_enabled: false` skips the pass entirely; the re-probe uses
 the same read-only probes and caps as the first pass.
 
+The escape surfaces complement the at-rest audit with where stored data
+*escapes*: `beacon` (`navigator.sendBeacon` endpoints), `cross_tab`
+(BroadcastChannel messages and storage-event listeners), and `postmessage`
+(wildcard-`*` `postMessage` calls). An instrumentation init script
+installed before navigation wraps the page's own escape APIs and records
+what the page itself sends out — bounded (per-kind record caps, a
+payload-text cap, a FormData form-entry cap) and truncation-flagged; the
+recording is non-enumerable, so the object-graph walker never sees it. A
+per-frame probe matches the recordings with the spliced matcher: beacon
+endpoint query parameters and payloads (string-ish text, FormData form
+entries, Blob/File slices under a byte cap), broadcast messages (channel
+name as key), and wildcard postMessage content — reporting
+`beacon_exposure`, `cross_tab_leak`, and `wildcard_postmessage` findings,
+plus one observation per channel used, per storage-event listener, and
+per wildcard usage. The probe is read-only in the strictest sense: it
+never sends, posts, listens, or changes anything — the recordings are
+the page's own past calls. Escapes fired after the probe ran are not
+reported (the lazy pass does not re-probe them).
+
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings and no Phase 7 token analysis or cross-surface post-processing. With `true`, those passes run even when `surfaces` is empty. |
-| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push", "posture", "quota"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, and `quota`); empty list disables the storage audit without touching the master switch (the Phase 7 passes still run under it). |
+| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push", "posture", "quota", "beacon", "cross_tab", "postmessage"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, `quota`, `beacon`, `cross_tab`, and `postmessage`); empty list disables the storage audit without touching the master switch (the Phase 7 passes still run under it). |
 | `posture_enabled` | bool | `true` | `false` skips the Posture probe entirely, even with `posture` in `surfaces`: no `permission_posture` findings. The probe never requests, revokes, or changes a permission. |
 | `quota_enabled` | bool | `true` | `false` skips the quota/persistence inventory probe entirely, even with `quota` in `surfaces`: no `storage_quota` findings and no persistence severity elevation. The probe never calls `persist()`, requests a permission, or clears anything. |
 | `quota_usage_threshold` | float | `0.5` | Usage-to-quota ratio at or above which the inventory probe reports a `quota:usage` `storage_quota` finding (0 = report the usage inventory on every scan; must be 0-1). `estimate()` usage is padded by the engine, so the finding is informational. |
@@ -464,4 +484,7 @@ for any finding type the section does not name.
 | `push_subscription` | str | see `wess/config/default.yaml` | Risk text for `push_subscription` findings. |
 | `token_analysis` | str | see `wess/config/default.yaml` | Risk text for `token_analysis` findings. |
 | `storage_quota` | str | see `wess/config/default.yaml` | Risk text for `storage_quota` findings. |
+| `beacon_exposure` | str | see `wess/config/default.yaml` | Risk text for `beacon_exposure` findings. |
+| `cross_tab_leak` | str | see `wess/config/default.yaml` | Risk text for `cross_tab_leak` findings. |
+| `wildcard_postmessage` | str | see `wess/config/default.yaml` | Risk text for `wildcard_postmessage` findings. |
 | `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |
