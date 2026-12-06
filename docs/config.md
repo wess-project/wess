@@ -487,4 +487,5 @@ for any finding type the section does not name.
 | `beacon_exposure` | str | see `wess/config/default.yaml` | Risk text for `beacon_exposure` findings. |
 | `cross_tab_leak` | str | see `wess/config/default.yaml` | Risk text for `cross_tab_leak` findings. |
 | `wildcard_postmessage` | str | see `wess/config/default.yaml` | Risk text for `wildcard_postmessage` findings. |
+| `url_secret` | str | see `wess/config/default.yaml` | Risk text for `url_secret` findings. |
 | `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |

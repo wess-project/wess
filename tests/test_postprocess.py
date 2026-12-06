@@ -2,8 +2,9 @@
 
 Covers value-hash dedup across storage surfaces (``dedup_findings``),
 storage↔network header correlation (``correlate_findings``), JWT analysis of
-captured request headers (``analyze_network_tokens``), and the persistence
-severity elevation (``elevate_persistent_storage_secrets``).
+captured request headers (``analyze_network_tokens``), request-URL query
+parameter matching (``scan_url_query_params``), and the persistence severity
+elevation (``elevate_persistent_storage_secrets``).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from wess.core.scanner.postprocess import (
     dedup_findings,
     elevate_persistent_storage_secrets,
     mark_third_party_findings,
+    scan_url_query_params,
 )
 from wess.core.scanner.secret import Finding, SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher
@@ -54,11 +56,11 @@ def make_finding(**overrides: Any) -> Finding:
     return Finding(**fields)
 
 
-def make_record(request_headers: dict[str, str]) -> NetworkRecord:
+def make_record(request_headers: dict[str, str], url: str = "http://example.com/") -> NetworkRecord:
     return NetworkRecord(
         request_id="req-0001",
         method="GET",
-        url="http://example.com/",
+        url=url,
         resource_type="document",
         request_headers=request_headers,
         response_status=200,
@@ -260,6 +262,87 @@ class TestAnalyzeNetworkTokens:
         assert findings[0].finding_type == "token_analysis"
         assert findings[0].risk == risk_mapping.token_analysis
         assert findings[0].location == "network:authorization"
+
+
+class TestScanUrlQueryParams:
+    """Captured request-URL query parameters run through the secret matcher."""
+
+    AKIA = "AKIAIOSFODNN7EXAMPLE"
+    SK = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+    OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
+
+    def scan(self, urls: list[str], **overrides: Any) -> list[dict[str, Any]]:
+        records = [make_record({}, url=u) for u in urls]
+        return scan_url_query_params(records, SecretMatcher(make_secrets(**overrides)), now=1700000000.0)
+
+    def test_key_and_value_tiers_fire_on_one_parameter(self) -> None:
+        out = self.scan(["http://example.com/track?api_key=" + self.AKIA])
+        # Key tier (api_key) + value tier (AKIA shape), both the URL type.
+        assert len(out) == 2
+        assert all(f["finding_type"] == "url_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
+        assert all(f["location"] == "http://example.com/track?api_key" for f in out)
+        assert all(f["source"] == "network" for f in out)
+
+    def test_jwt_parameter_keeps_token_analysis(self) -> None:
+        out = self.scan(["http://example.com/api/session?jwt=" + EXPIRED_TOKEN])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "token_analysis"
+        assert out[0]["matched_pattern"] == "jwt_expired"
+        assert out[0]["location"] == "http://example.com/api/session?jwt"
+
+    def test_opaque_tier_fires_under_a_plain_key(self) -> None:
+        out = self.scan(["http://example.com/x?id=" + self.OPAQUE])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "url_secret"
+        assert out[0]["matched_pattern"] == "entropy_opaque"
+        assert out[0]["value_preview"] == self.OPAQUE
+
+    def test_blank_value_still_fires_the_key_tier(self) -> None:
+        out = self.scan(["http://example.com/x?api_key="])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "url_secret"
+        assert out[0]["severity"] == "medium"
+        assert out[0]["value_preview"] == ""
+
+    def test_duplicate_parameters_match_individually(self) -> None:
+        out = self.scan(["http://example.com/x?api_key=" + self.AKIA + "&api_key=" + self.SK])
+        values = {f["value_preview"] for f in out if f["severity"] == "high"}
+        assert values == {self.AKIA, self.SK}
+
+    def test_location_carries_the_parameter_name_not_values(self) -> None:
+        out = self.scan(["http://example.com/p?a=1&token=" + self.AKIA])
+        assert {f["location"] for f in out} == {"http://example.com/p?token"}
+        assert all(self.AKIA not in f["location"] for f in out)
+
+    def test_non_http_records_are_skipped(self) -> None:
+        assert self.scan(["data:text/plain,x?api_key=" + self.AKIA]) == []
+        assert self.scan(["blob:http://example.com/x?api_key=" + self.AKIA]) == []
+
+    def test_records_without_a_query_are_skipped(self) -> None:
+        assert self.scan(["http://example.com/p", "http://example.com/p#frag"]) == []
+
+    def test_dedup_folds_the_same_parameter_across_urls(self, risk_mapping: RiskMapping) -> None:
+        raw = self.scan(
+            ["http://a.example/track?api_key=" + self.AKIA, "http://b.example/collect?api_key=" + self.AKIA]
+        )
+        out = dedup_findings(SecretScanner(risk_mapping).scan(raw))
+        assert len(out) == 1
+        assert out[0].finding_type == "url_secret"
+        assert out[0].severity == "high"
+        assert "http://a.example/track?api_key" in out[0].detail
+        assert "http://b.example/collect?api_key" in out[0].detail
+
+    def test_correlate_annotates_a_url_secret_riding_a_header(self) -> None:
+        finding = make_finding(
+            finding_type="url_secret",
+            value_preview=self.AKIA,
+            location="http://example.com/track?api_key",
+            detail="Value matches known secret format",
+        )
+        records = [make_record({"authorization": "Bearer " + self.AKIA})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail.endswith(" (value also observed in a captured authorization request header)")
 
 
 class TestMarkThirdPartyFindings:

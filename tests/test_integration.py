@@ -881,3 +881,37 @@ class TestEscapeSurfaces:
         assert not any(
             f["finding_type"] in {"beacon_exposure", "cross_tab_leak", "wildcard_postmessage"} for f in data["findings"]
         )
+
+
+class TestUrlQueryScan:
+    """Phase 7 request-URL query scanning: secrets riding record URLs."""
+
+    async def test_url_query_findings(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/url_secrets.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        by_location: dict[str, list[dict[str, Any]]] = {}
+        for f in data["findings"]:
+            by_location.setdefault(f["location"], []).append(f)
+        base = fixture_server.base_url
+        # The img request: key tier + value tier, same preview — folded by dedup.
+        track = by_location[base + "/track?api_key"]
+        assert any(
+            f["finding_type"] == "url_secret"
+            and f["value_preview"] == "AKIAIOSFODNN7EXAMPLE"
+            and f["severity"] == "high"
+            for f in track
+        )
+        # The fetch: a JWT in a query parameter keeps token_analysis.
+        session = by_location[base + "/api/session?jwt"]
+        assert any(f["finding_type"] == "token_analysis" and f["severity"] == "high" for f in session)

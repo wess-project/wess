@@ -466,6 +466,7 @@ class RiskMapping(SectionModel):
     beacon_exposure: str = Field(min_length=1)
     cross_tab_leak: str = Field(min_length=1)
     wildcard_postmessage: str = Field(min_length=1)
+    url_secret: str = Field(min_length=1)
     default: str = Field(min_length=1)
 
     def describe(self, finding_type: str) -> str:

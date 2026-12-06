@@ -1,6 +1,6 @@
 """Cross-surface post-processing for the storage audit: value-hash dedup,
-storage↔network correlation, network-side JWT analysis, and third-party
-domain marking.
+storage↔network correlation, network-side JWT analysis, request-URL query
+scanning, and third-party domain marking.
 
 Phase 7 of the client-side storage audit.  The probes and the cookie audit
 each report findings with their own location; the same secret can surface on
@@ -24,6 +24,10 @@ cookie, the same token riding an Authorization header).  This module folds
   JWT-shaped values with the same engine as the storage probes' in-browser
   ``analyzeJwt``: a token in a request header is a ``token_analysis`` finding
   at ``network:<header>``.
+- :func:`scan_url_query_params` — every captured http(s) record URL's query
+  parameters run through the same matcher tiers as the in-browser probes'
+  query matching: the key/value/opaque tiers are rewritten to ``url_secret``
+  (a secret riding a URL is not storage), a JWT keeps ``token_analysis``.
 - :func:`mark_third_party_findings` — sets each finding's ``third_party``
   flag from its location: a finding located at another domain's URL (the
   network findings) or carrying a cross-origin frame's ``@<origin>`` suffix
@@ -40,20 +44,21 @@ import time
 from collections.abc import Collection, Iterable
 from dataclasses import replace
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import Finding, severity_rank
-from wess.core.scanner.secret_match import SecretMatcher
+from wess.core.scanner.secret_match import SecretMatch, SecretMatcher
 
 #: Finding types whose value preview identifies the value they carry: dedup
 #: and correlation only fold these.  Posture, flag, and registration
 #: findings carry no value and pass through untouched.  The escape surfaces
-#: (beacon, cross-tab, wildcard postMessage) join: a beacon payload or a
-#: broadcast message carrying the same value is the same secret leaving by
-#: a different route — folded, not re-reported.
+#: (beacon, cross-tab, wildcard postMessage) and the request-URL query scan
+#: (``url_secret``) join: a beacon payload, a broadcast message, or a URL
+#: parameter carrying the same value is the same secret leaving by a
+#: different route — folded, not re-reported.
 VALUE_TYPES = frozenset(
-    {"storage_secret", "token_analysis", "beacon_exposure", "cross_tab_leak", "wildcard_postmessage"}
+    {"storage_secret", "token_analysis", "beacon_exposure", "cross_tab_leak", "wildcard_postmessage", "url_secret"}
 )
 
 
@@ -187,6 +192,57 @@ def analyze_network_tokens(
                         "source": "network",
                     }
                 )
+    return findings
+
+
+def scan_url_query_params(
+    records: Iterable[NetworkRecord], matcher: SecretMatcher, now: float | None = None
+) -> list[dict[str, Any]]:
+    """Secret-match every captured http(s) record URL's query parameters.
+
+    Each parameter runs through the same tiers as the in-browser probes'
+    query matching (the Cache API and escape probes): the matcher's
+    key/value/opaque tiers are rewritten to the ``url_secret`` type — a
+    secret riding a URL query string is not storage — while a JWT keeps
+    ``token_analysis`` (the semantics outrank the channel it rode).
+    Locations are the record URL with its query string replaced by the
+    matched parameter's name (``<scheme>://<host><path>?<name>``): query
+    values never enter a location, parameter names do.  Non-http(s)
+    records (blob:, data:, about:) carry no meaningful query and are
+    skipped, as are records without a query string.  *now* overrides the
+    JWT expiry clock (tests).
+    """
+    findings: list[dict[str, Any]] = []
+
+    def emit(match: SecretMatch, location: str, finding_type: str | None = None) -> None:
+        findings.append(
+            {
+                "finding_type": finding_type or match.finding_type,
+                "severity": match.severity,
+                "confidence": match.confidence,
+                "location": location,
+                "detail": match.detail,
+                "value_preview": match.value_preview,
+                "matched_pattern": match.matched_pattern,
+                "source": "network",
+            }
+        )
+
+    for record in records:
+        parsed = urlparse(record.url)
+        if parsed.scheme not in ("http", "https") or not parsed.query:
+            continue
+        # Query values never enter a location — parameter names do (the
+        # cache and escape probes' rule).  Userinfo is dropped: a URL's
+        # credentials must not ride into a report location either.
+        netloc = parsed.netloc.rsplit("@", 1)[-1]
+        base = f"{parsed.scheme}://{netloc}{parsed.path}"
+        for name, value in parse_qsl(parsed.query, keep_blank_values=True):
+            location = base + "?" + name
+            for match in matcher.match(name, value):
+                emit(match, location, "url_secret")
+            for match in matcher.analyze_jwt(value, now):
+                emit(match, location)
     return findings
 
 

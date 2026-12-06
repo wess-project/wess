@@ -6,8 +6,9 @@ navigation, and after the walk the captured records are matched for
 server fingerprints, suspicious paths, and offline CVE lookups.
 
 The client-side storage audit (Phase 7) adds the posture probe and the
-post-processing passes — network-side JWT analysis, cross-surface dedup by
-value preview, and storage↔network correlation (wess.core.scanner.postprocess).
+post-processing passes — network-side JWT analysis, request-URL query-parameter
+secret matching, cross-surface dedup by value preview, and storage↔network
+correlation (wess.core.scanner.postprocess).
 
 The lazy/SPA second-probe pass (plan Goal #5) re-runs the value-bearing
 surfaces after a settle delay and diffs them against the initial
@@ -43,6 +44,7 @@ from wess.core.scanner.postprocess import (
     dedup_findings,
     elevate_persistent_storage_secrets,
     mark_third_party_findings,
+    scan_url_query_params,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
 from wess.core.scanner.secret import Finding, SecretScanner, severity_rank, sort_findings
@@ -307,8 +309,9 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                 posture_raw = await probe_posture(ctrl.page)
                 posture_findings.extend(build_posture_findings(posture_raw))
 
-            # Phase 7: network-side JWT analysis, cross-surface dedup by value
-            # preview, and storage↔network correlation.  These run under the
+            # Phase 7: network-side JWT analysis, request-URL query-parameter
+            # secret matching, cross-surface dedup by value preview, and
+            # storage↔network correlation.  These run under the
             # storage master switch alone (not the surfaces list): a stored
             # token that also rides a captured request header is a stronger
             # signal than either surface alone, and the passes fold whatever
@@ -323,8 +326,11 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                         {origin for origin, granted in inventory.persisted.items() if granted},
                         inventory.main_origin,
                     )
-                net_raw = analyze_network_tokens(interceptor.records, SecretMatcher(config.secrets))
+                matcher = SecretMatcher(config.secrets)
+                net_raw = analyze_network_tokens(interceptor.records, matcher)
+                url_raw = scan_url_query_params(interceptor.records, matcher)
                 findings.extend(StorageScanner(config.risk_mapping).scan(net_raw))
+                findings.extend(StorageScanner(config.risk_mapping).scan(url_raw))
                 findings = dedup_findings(findings)
                 findings = correlate_findings(findings, interceptor.records)
 

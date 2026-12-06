@@ -775,10 +775,19 @@ Constraints enforced per field:
    report; the marking pass runs unconditionally (it is not gated by
    `storage.enabled`), and a folded finding inherits the flag from any of
    its members.
+
+   **Request-URL query scanning** runs the same matcher over every captured
+   http(s) record URL's query parameters: a credential-bearing parameter
+   name or a secret-shaped value becomes a `url_secret` finding, located at
+   the URL with its query string replaced by the matched parameter's name
+   (query values never enter a location); a JWT riding a parameter keeps
+   `token_analysis`.  Query strings are logged by server access logs,
+   proxies, and CDNs and leak through `Referer` headers, so a URL-borne
+   secret is reported as exposed.
    Posture and the inventory probe are gated by `storage.enabled` and,
    respectively, `storage.posture_enabled` and `storage.quota_enabled`
    (each also needing its surface in `storage.surfaces`); the elevation and
-   token passes run under the master switch alone.
+   token and URL-query passes run under the master switch alone.
 7. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.
