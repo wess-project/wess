@@ -93,10 +93,10 @@ performance knobs: the walk runs in the page context and its cost scales with
 ## `storage` (`StorageConfig`)
 
 Client-side storage audit: what the site leaves in the scan's own browser
-context. Eight surfaces ship: **cookies**, **Web Storage**
+context. Nine surfaces ship: **cookies**, **Web Storage**
 (`localStorage`/`sessionStorage`), **IndexedDB**, the **Cache API**, the
 **Origin Private File System (OPFS)**, **Service Workers**, **Push
-subscriptions**, and **Posture**.
+subscriptions**, **Posture**, and the **Quota/persistence inventory**.
 
 Cookies are read after the page has settled through Playwright
 (`context.cookies([url])`, scoped to the scanned URL so script-readability
@@ -222,14 +222,30 @@ annotated as such). These passes run under the master `enabled` switch
 alone: an empty `surfaces` list still analyzes network tokens and folds
 what the other surfaces reported.
 
-Quota/persistence lands in a later phase and joins `surfaces`; naming a
-surface the shipped audit cannot run aborts the config load.
+The Quota/persistence inventory rounds the audit out: a read-only probe
+asset (no matcher splice — inventory findings match no secrets) reads
+`navigator.storage.estimate()` (usage-vs-quota; the engine pads usage, so
+findings stay informational) and `navigator.storage.persisted()` (the
+persistent-bucket state) once per origin. A usage ratio at or above
+`quota_usage_threshold` and a granted persistence each become a
+`storage_quota` info finding (at `quota:usage` / `quota:persistence`, with
+the same `@<origin>` suffix rule for foreign frames). A granted
+persistence also **elevates the severity** of `storage_secret` findings in
+that origin's quota-managed storage (Web Storage, IndexedDB, Cache API,
+OPFS) by one canonical step: the persistent bucket survives eviction and
+browser restarts, so a secret stored there is long-lived and replayable.
+Cookies and service workers live outside the quota buckets and are never
+elevated. The probe never calls `persist()`, requests a permission, or
+clears anything. Naming a surface the shipped audit cannot run aborts the
+config load.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `enabled` | bool | `true` | Master switch for the storage audit. `false` skips it entirely; no `storage_secret`/`cookie_flags` findings and no Phase 7 token analysis or cross-surface post-processing. With `true`, those passes run even when `surfaces` is empty. |
-| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push", "posture"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, and `posture`); empty list disables the storage audit without touching the master switch (the Phase 7 passes still run under it). |
+| `surfaces` | list[str] | `["cookies", "web_storage", "indexeddb", "cache", "opfs", "service_worker", "push", "posture", "quota"]` | Which storage surfaces the scan probes. Must be a subset of the shipped surfaces (currently `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, and `quota`); empty list disables the storage audit without touching the master switch (the Phase 7 passes still run under it). |
 | `posture_enabled` | bool | `true` | `false` skips the Posture probe entirely, even with `posture` in `surfaces`: no `permission_posture` findings. The probe never requests, revokes, or changes a permission. |
+| `quota_enabled` | bool | `true` | `false` skips the quota/persistence inventory probe entirely, even with `quota` in `surfaces`: no `storage_quota` findings and no persistence severity elevation. The probe never calls `persist()`, requests a permission, or clears anything. |
+| `quota_usage_threshold` | float | `0.5` | Usage-to-quota ratio at or above which the inventory probe reports a `quota:usage` `storage_quota` finding (0 = report the usage inventory on every scan; must be 0-1). `estimate()` usage is padded by the engine, so the finding is informational. |
 | `cookie_check_flags` | bool | `true` | `false` keeps cookie secret matching (`storage_secret`) and skips the flag-hygiene findings (`cookie_flags`): HttpOnly/Secure/SameSite, Domain breadth, expiry, CHIPS partition state, cookie prefixes. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Session cookies (no expiry) are never flagged. Chromium caps cookie lifetime at 400 days, so live Chromium scans flag cookies whose remaining lifetime lands in (365, 400] days; seeded state or other engines can exceed the cap. |
 
@@ -432,4 +448,5 @@ for any finding type the section does not name.
 | `service_worker` | str | see `wess/config/default.yaml` | Risk text for `service_worker` findings. |
 | `push_subscription` | str | see `wess/config/default.yaml` | Risk text for `push_subscription` findings. |
 | `token_analysis` | str | see `wess/config/default.yaml` | Risk text for `token_analysis` findings. |
+| `storage_quota` | str | see `wess/config/default.yaml` | Risk text for `storage_quota` findings. |
 | `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |

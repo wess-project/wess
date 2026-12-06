@@ -217,8 +217,11 @@ class TestValidation:
             "service_worker",
             "push",
             "posture",
+            "quota",
         ]
         assert storage.posture_enabled is True
+        assert storage.quota_enabled is True
+        assert storage.quota_usage_threshold == 0.5
         assert storage.cookie_check_flags is True
         assert storage.cookie_max_lifetime_days == 365
 
@@ -226,11 +229,21 @@ class TestValidation:
         with pytest.raises(ConfigError, match="cookie_max_lifetime_days"):
             StorageConfig._from_default_config({"cookie_max_lifetime_days": 0})
 
+    def test_quota_usage_threshold_bounds(self) -> None:
+        # 0 = report the usage inventory on every scan; 1 = report only a
+        # fully used quota.
+        assert StorageConfig._from_default_config({"quota_usage_threshold": 0}).quota_usage_threshold == 0
+        assert StorageConfig._from_default_config({"quota_usage_threshold": 1}).quota_usage_threshold == 1
+        with pytest.raises(ConfigError, match="quota_usage_threshold"):
+            StorageConfig._from_default_config({"quota_usage_threshold": 1.5})
+        with pytest.raises(ConfigError, match="quota_usage_threshold"):
+            StorageConfig._from_default_config({"quota_usage_threshold": -0.1})
+
     def test_storage_unknown_surface_rejected(self) -> None:
         # Later phases widen STORAGE_SURFACES; a --config may not name a
         # surface the shipped audit cannot run.
         with pytest.raises(ConfigError, match="surfaces"):
-            StorageConfig._from_default_config({"surfaces": ["quota"]})
+            StorageConfig._from_default_config({"surfaces": ["quota_probe"]})
         with pytest.raises(ConfigError, match=r"storage\.surfaces"):
             load_config(None, {"target_url": "https://x", "storage": {"surfaces": ["cache_api"]}})
 

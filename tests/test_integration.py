@@ -673,3 +673,44 @@ class TestPosture:
         text = console.export_text()
         assert "feature-policy:" not in text
         assert "permission_posture" not in text
+
+
+class TestQuotaInventory:
+    """Phase 8 client-side storage audit: the quota/persistence inventory."""
+
+    async def test_usage_finding_at_zero_threshold(self, fixture_server: Any, make_cfg: Any) -> None:
+        """Threshold 0 reports the usage inventory on every scan."""
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/storage.html",
+            storage={"surfaces": ["web_storage", "quota"], "quota_usage_threshold": 0},
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "storage_quota" in text
+        assert "quota:usage" in text
+        # A fresh context holds the best-effort bucket: no persistence
+        # finding, and no secret elevated by persistence.
+        assert "quota:persistence" not in text
+        assert "persistent storage: survives" not in text
+
+    async def test_threshold_above_usage_suppresses_the_finding(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/storage.html",
+            storage={"surfaces": ["quota"], "quota_usage_threshold": 1},
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "quota:usage" not in text
+
+    async def test_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/storage.html",
+            storage={"surfaces": ["cookies"], "quota_usage_threshold": 0},
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        assert "quota:usage" not in text
+        assert "storage_quota" not in text

@@ -1,11 +1,12 @@
-"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB + Cache API + OPFS + Posture).
+"""Unit tests for the client-side storage audit (cookies + Web Storage + IndexedDB +
+Cache API + OPFS + Posture + Quota inventory).
 
 Covers the Python secret matcher mirror (``secret_match.py``), the pure
 cookie audit (``audit_cookies`` on plain dicts), the script-cookie
 (``document.cookie`` / ``cookieStore``) and ``Set-Cookie`` collectors, the
 ``StorageScanner`` adapter, the in-browser Web Storage / IndexedDB /
-Cache API / OPFS / Service Worker / Push / Posture probe assets, and the
-JWT token analysis (the ``analyze_jwt`` mirror and its cookie-audit wiring).
+Cache API / OPFS / Service Worker / Push / Posture / Quota inventory probe
+assets, and the JWT token analysis (the ``analyze_jwt`` mirror and its cookie-audit wiring).
 """
 
 from __future__ import annotations
@@ -31,10 +32,12 @@ from wess.core.scanner.storage import (
     build_indexeddb_probe_script,
     build_opfs_probe_script,
     build_posture_probe_script,
+    build_quota_probe_script,
     build_storage_probe_script,
     build_sw_probe_script,
     inspect_set_cookie_headers,
     probe_cache_api,
+    probe_inventory,
     probe_opfs,
     probe_posture,
     probe_push,
@@ -551,7 +554,7 @@ class TestStorageScanner:
         assert len(findings) == 1
 
     def test_shipped_risk_texts_cover_storage_types(self, risk_mapping: RiskMapping) -> None:
-        assert risk_mapping.storage_secret and risk_mapping.cookie_flags
+        assert risk_mapping.storage_secret and risk_mapping.cookie_flags and risk_mapping.storage_quota
 
 
 class TestWebStorageProbe:
@@ -968,3 +971,87 @@ class TestPostureProbe:
         out = await probe_posture(page)
         assert out[0]["location"] == "permission:camera"
         assert out[0]["detail"] == "Permission 'camera' is granted to this origin"
+
+
+class TestQuotaInventoryProbe:
+    """The quota/persistence inventory probe: no matcher splice, full-shape
+    findings, wired args, and the per-origin persisted map."""
+
+    def _frame(self, url: str, result: dict[str, Any]) -> AsyncMock:
+        frame = AsyncMock()
+        frame.url = url
+        frame.evaluate = AsyncMock(return_value=result)
+        return frame
+
+    def test_probe_script_has_no_matcher_splice(self) -> None:
+        script = build_quota_probe_script()
+        assert "__MATCHER_BODY__" not in script
+        assert not script.endswith(";")
+        assert "storage.estimate" in script
+        assert "storage.persisted" in script
+
+    async def test_probe_inventory_wires_args(self) -> None:
+        frame = self._frame("http://127.0.0.1:8000/main", {"findings": [], "stats": {}, "persisted": False})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        await probe_inventory(page, 0.5)
+        handed = frame.evaluate.await_args.args[0]
+        assert handed == "(" + build_quota_probe_script() + ")(" + json.dumps({"usage_threshold": 0.5}) + ")"
+
+    async def test_persisted_map_tracks_every_origin(self) -> None:
+        main = self._frame("http://127.0.0.1:8000/main", {"findings": [], "stats": {}, "persisted": True})
+        child = self._frame("http://other.example/widget", {"findings": [], "stats": {}, "persisted": False})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [main, child]
+        out = await probe_inventory(page, 0.5)
+        assert out.persisted == {"http://127.0.0.1:8000": True, "http://other.example": False}
+        assert out.main_origin == "http://127.0.0.1:8000"
+
+    async def test_same_origin_frames_are_probed_once(self) -> None:
+        first = self._frame("http://127.0.0.1:8000/a", {"findings": [], "stats": {}, "persisted": True})
+        twin = self._frame("http://127.0.0.1:8000/b", {"findings": [], "stats": {}, "persisted": True})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [first, twin]
+        out = await probe_inventory(page, 0.5)
+        assert first.evaluate.await_count == 1
+        assert twin.evaluate.await_count == 0
+        assert out.persisted == {"http://127.0.0.1:8000": True}
+
+    async def test_findings_pass_through_with_origin_suffix(self) -> None:
+        raw = {
+            "finding_type": "storage_quota",
+            "severity": "info",
+            "confidence": 0.9,
+            "location": "quota:usage",
+            "detail": "Storage usage 60 of 100 bytes (60.0%) is at or above the configured threshold of 50.0%",
+            "value_preview": "usage=60 quota=100",
+            "matched_pattern": "usage_threshold",
+            "source": "storage",
+        }
+        frame = self._frame("http://other.example/widget", {"findings": [raw], "stats": {}, "persisted": False})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        out = await probe_inventory(page, 0.5)
+        assert out.findings[0]["location"] == "quota:usage@http://other.example"
+        assert out.findings[0]["finding_type"] == "storage_quota"
+
+    async def test_scanner_injects_the_quota_risk_text(self, risk_mapping: RiskMapping) -> None:
+        raw = {
+            "finding_type": "storage_quota",
+            "severity": "info",
+            "confidence": 0.9,
+            "location": "quota:usage",
+            "detail": "Storage usage 60 of 100 bytes (60.0%) is at or above the configured threshold of 50.0%",
+            "value_preview": "usage=60 quota=100",
+            "matched_pattern": "usage_threshold",
+            "source": "storage",
+        }
+        findings = StorageScanner(risk_mapping).scan([raw])
+        assert len(findings) == 1
+        assert findings[0].finding_type == "storage_quota"
+        assert findings[0].severity == "info"
+        assert findings[0].risk == risk_mapping.describe("storage_quota")

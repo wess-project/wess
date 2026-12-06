@@ -175,10 +175,12 @@ walker:
 # notifications, camera, microphone, persistent-storage), feature-policy
 # blocks, and the security-context state, each a finding; the probe never
 # requests, revokes, or changes any permission.
-# Quota/persistence lands in a later phase and joins `surfaces`.
+# The quota surface adds an origin-level inventory: navigator.storage.estimate()
+# (usage-vs-quota) and navigator.storage.persisted() (persistent bucket) as
+# storage_quota info findings; quota_enabled gates it independently of surfaces.
 storage:
   enabled: true             # master switch for the storage audit
-  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb, cache, opfs, service_worker, push, posture)
+  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb, cache, opfs, service_worker, push, posture, quota)
     - cookies
     - web_storage
     - indexeddb
@@ -187,7 +189,10 @@ storage:
     - service_worker
     - push
     - posture
+    - quota
   posture_enabled: true  # false: skip the Posture probe entirely, even with posture in surfaces
+  quota_enabled: true  # false: skip the quota/persistence inventory probe entirely, even with quota in surfaces
+  quota_usage_threshold: 0.5  # storage_quota info finding when usage/quota >= this ratio (0 = report usage on every scan; 0-1)
   cookie_check_flags: true  # false: keep secret matching, skip flag-hygiene findings (HttpOnly/Secure/SameSite/Domain/expiry/CHIPS/prefixes)
   cookie_max_lifetime_days: 365  # flag a cookie whose remaining lifetime exceeds this many days
 
@@ -246,9 +251,10 @@ risk_mapping:
   vuln_header: "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation."
   cve_match: "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."
-  storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage (cookies, Web Storage, IndexedDB, the Cache API, OPFS and service worker scripts today; more surfaces in later phases), where any script running on the page — including an injected XSS payload — can read it directly. Treat it as exposed: rotate it and move it server-side."
+  storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage (cookies, Web Storage, IndexedDB, the Cache API, OPFS and service worker scripts), where any script running on the page — including an injected XSS payload — can read it directly. Treat it as exposed: rotate it and move it server-side."
   cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) or carries risky cookie state — an over-broad Domain scope, a very long lifetime, CHIPS partitioning, __Host-/__Secure- prefix misuse, or SameSite=None without Secure — so page scripts, plain-HTTP transport, or cross-site requests can expose it."
   service_worker: "A service worker is registered for this origin or controls the scanned page: it runs client-side code that can intercept, read and rewrite every request the page makes and serve its own cached responses, so anything embedded in its script is readable by every script on the page. Its script was scanned for embedded secrets; review what it controls and how it got registered."
   push_subscription: "A push subscription endpoint — a bearer-like URL carrying the subscription token — is exposed to page scripts, so anyone who obtains it can push messages to this subscription; the VAPID applicationServerKey (public key) presence is noted in the detail. Treat the endpoint as exposed and review who can read it."
   token_analysis: "A JSON Web Token found in client-side storage, a cookie, or captured request headers was decoded in place: it may be unsigned (alg=none — a signature-verification bypass), expired, or carry sensitive claims. An expired or unsigned token still reveals session structure and is replayable wherever validation is lax; review how it is verified and whether it should be rotated."
+  storage_quota: "The origin's client-side storage inventory crossed a configured threshold: it keeps a large share of its storage quota or holds the persistent (non-evictable) bucket, so the data it stores — including any secret found on the storage surfaces — survives browser restarts and eviction. Review how much state the origin accumulates and whether that durability is intended."
   default: "A security finding was detected; review the detail and location for the context needed to triage it."

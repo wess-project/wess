@@ -244,4 +244,67 @@ def mark_third_party_findings(findings: Iterable[Finding], target_url: str) -> l
     return result
 
 
-__all__ = ["VALUE_TYPES", "analyze_network_tokens", "correlate_findings", "dedup_findings", "mark_third_party_findings"]
+#: Location prefixes of the quota-managed storage buckets: when the owning
+#: origin holds the persistent bucket, secrets found under these prefixes
+#: survive eviction and browser restarts.  Cookie, service-worker, push,
+#: and network findings live outside the buckets and are never elevated.
+_DURABLE_STORAGE_PREFIXES = ("localStorage:", "sessionStorage:", "indexeddb:", "cache:", "opfs:")
+
+#: One step up the canonical severity scale for a persistence elevation;
+#: ``critical`` is absent (it stays critical), and an unrecognized severity
+#: is left unchanged.
+_SEVERITY_ELEVATION = {"info": "low", "low": "medium", "medium": "high", "high": "critical"}
+
+#: Detail suffix naming the elevation on an elevated finding.
+_ELEVATION_NOTE = " (persistent storage: survives eviction and browser restarts)"
+
+
+def _finding_origin(location: str, main_origin: str) -> str:
+    """The origin a finding belongs to: its ``@<origin>`` suffix when present
+    and http(s)-shaped, else *main_origin* (un-suffixed findings belong to
+    the main frame's origin)."""
+    if "@" in location:
+        suffix = location.rsplit("@", 1)[1]
+        if suffix.startswith(("http://", "https://")):
+            return suffix
+    return main_origin
+
+
+def elevate_persistent_storage_secrets(
+    findings: Iterable[Finding],
+    persisted_origins: Collection[str],
+    main_origin: str,
+) -> list[Finding]:
+    """Raise ``storage_secret`` severity one step when its origin is persistent.
+
+    A persistent bucket survives eviction and browser restarts, so a secret
+    stored there is long-lived and replayable — one canonical severity step
+    above the same secret in best-effort storage (``critical`` stays
+    ``critical``; the detail names the elevation).  Only the quota-managed
+    buckets count (Web Storage, IndexedDB, Cache API, OPFS).  Runs before
+    dedup: the elevated severity can change which folded member a same-value
+    group keeps.
+    """
+    result: list[Finding] = []
+    for finding in findings:
+        if (
+            finding.finding_type == "storage_secret"
+            and finding.location.startswith(_DURABLE_STORAGE_PREFIXES)
+            and _finding_origin(finding.location, main_origin) in persisted_origins
+        ):
+            elevated = _SEVERITY_ELEVATION.get(finding.severity)
+            if elevated is not None:
+                result.append(replace(finding, severity=elevated, detail=finding.detail + _ELEVATION_NOTE))
+                continue
+        result.append(finding)
+    return result
+
+
+__all__ = [
+    "VALUE_TYPES",
+    "analyze_network_tokens",
+    "correlate_findings",
+    "dedup_findings",
+    "elevate_persistent_storage_secrets",
+    "mark_third_party_findings",
+]

@@ -39,11 +39,11 @@ wess/
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
-│   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis
+│   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, persistence severity elevation
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture probes + JWT token analysis
+│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory probes + JWT token analysis
 │   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
@@ -84,7 +84,8 @@ wess/
     │   ├── opfs_probe.test.js  # Node tests for the OPFS probe asset
     │   ├── sw_probe.test.js     # Node tests for the Service Worker + Push probe asset
     │   ├── token_analysis.test.js # Node tests for the JWT analyzer
-    │   └── posture_probe.test.js  # Node tests for the Posture probe asset
+    │   ├── posture_probe.test.js  # Node tests for the Posture probe asset
+    │   └── quota_probe.test.js    # Node tests for the Quota inventory probe asset
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheConfig + default.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
@@ -94,8 +95,8 @@ wess/
     ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture probes + Python matcher mirror + JWT tests
-    ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests
+    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory probes + Python matcher mirror + JWT tests
+    ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, persistence elevation tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -138,8 +139,9 @@ entropy over raw and decoded forms), audits client-side storage — cookies
 API (cached URLs, query parameters, response headers, and body
 excerpts), OPFS (text-ish file contents under a byte cap), Service
 Workers (registrations, controlled pages, worker-script secrets), Push
-subscriptions (endpoint exposure) and Posture (granted permissions,
-blocked features, insecure context) — every value-bearing surface also
+subscriptions (endpoint exposure), Posture (granted permissions, blocked
+features, insecure context) and the quota/persistence inventory (usage
+vs. quota, persistent bucket) — every value-bearing surface also
 decodes JWT tokens in place (alg=none, expiry, sensitive claims), folds
 same-value findings across surfaces into one, and correlates stored
 values with captured request headers — and prints findings.
@@ -178,13 +180,16 @@ Scan complete — 1 high, 1 medium
 | `--timeout SECS` | Page load timeout (default: 30) |
 | `--request-delay MS` | Delay between requests (default: 500) |
 | `--max-depth N` | Max JS object graph depth (default: 8) |
+| `--storage` / `--no-storage` | Run the client-side storage audit (default: on) |
+| `--storage-surface SURFACE` | Storage surface to probe; repeatable, replaces the configured `storage.surfaces` list |
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--confirm-authorization TEXT_OR_FILE` | **Required.** Inline text or path to a signed authorization file |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
-for `--output-format`, `walker.max_depth` for `--max-depth`, and the top-level
-keys for the rest — so `--config` can change any of them and
+for `--output-format`, `walker.max_depth` for `--max-depth`,
+`storage.enabled` / `storage.surfaces` for the storage flags, and the
+top-level keys for the rest — so `--config` can change any of them and
 `wess show-config` prints all of them (see [docs/config.md](docs/config.md)).
 Only `-v` and `--confirm-authorization` are per-run: they appear in no config
 file. A flag that is not given lets the config file win, so
@@ -304,6 +309,7 @@ risk_mapping:
   cve_match: "A known vulnerable component version was detected ..."
   storage_secret: "A live secret, an opaque high-entropy token, or a credential-bearing key carrying a high-entropy value was found in client-side storage ..."
   cookie_flags: "A cookie lacks a protective flag (HttpOnly, Secure, or SameSite) ..."
+  storage_quota: "The origin's client-side storage inventory crossed a configured threshold ..."
   default: "A security finding was detected; review the detail and location ..."
 ```
 
@@ -489,6 +495,7 @@ storage:
     - service_worker
     - push
     - posture
+    - quota
   cookie_check_flags: false
 cli:
   scan:
@@ -541,7 +548,8 @@ Constraints enforced per field:
 | `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
-| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`) |
+| `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, and `quota`) |
+| `storage.quota_usage_threshold` | number >= 0 and <= 1 |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
 | `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
 
@@ -704,6 +712,21 @@ Constraints enforced per field:
    non-secure context (the reason the secure-context surfaces contribute
    nothing on plain HTTP targets) as slim `permission_posture`
    observations — the probe never requests, revokes, or changes a permission.
+
+   **The quota/persistence inventory** rounds the round: a read-only probe
+   (no matcher splice — inventory findings match no secrets) reads
+   `navigator.storage.estimate()` (usage-vs-quota; padded by the engine, so
+   findings stay informational) and `navigator.storage.persisted()` (the
+   persistent bucket) once per origin — a usage ratio at or above
+   `storage.quota_usage_threshold` and a granted persistence each become a
+   `storage_quota` info finding (at `quota:usage` / `quota:persistence`,
+   with the same `@<origin>` suffix rule). A granted persistence
+   **elevates the severity** of `storage_secret` findings in that origin's
+   quota-managed storage (Web Storage, IndexedDB, Cache API, OPFS) by one
+   step — the persistent bucket survives eviction and browser restarts, so
+   a secret stored there is long-lived; cookies and service workers live
+   outside the buckets and are never elevated.
+
    **Token analysis** runs over every value-bearing surface: stored
    values, cookie values, and captured request headers are decoded in
    place for JWT-shaped tokens — `alg=none` (high severity) or an
@@ -718,9 +741,10 @@ Constraints enforced per field:
    report; the marking pass runs unconditionally (it is not gated by
    `storage.enabled`), and a folded finding inherits the flag from any of
    its members.
-   Both are gated by `storage.enabled` and, for the probe,
-   `storage.posture_enabled` and `storage.surfaces`; the token passes run under the master switch
-   alone.
+   Posture and the inventory probe are gated by `storage.enabled` and,
+   respectively, `storage.posture_enabled` and `storage.quota_enabled`
+   (each also needing its surface in `storage.surfaces`); the elevation and
+   token passes run under the master switch alone.
 7. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.

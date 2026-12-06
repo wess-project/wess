@@ -249,6 +249,30 @@ class TestScanFlagWiring:
         assert "bogus" in result.output
         mock_scan.assert_not_awaited()
 
+    def test_no_storage_flag(self) -> None:
+        _result, mock_scan = self._scan("--no-storage")
+        assert mock_scan.call_args.args[0].storage.enabled is False
+
+    def test_storage_flag_untouched_keeps_config(self) -> None:
+        _result, mock_scan = self._scan()
+        assert mock_scan.call_args.args[0].storage.enabled is True
+
+    def test_storage_surface_flag_replaces_surfaces(self) -> None:
+        _result, mock_scan = self._scan("--storage-surface", "cookies", "--storage-surface", "quota")
+        assert mock_scan.call_args.args[0].storage.surfaces == ["cookies", "quota"]
+
+    def test_storage_surface_flag_overrides_config_file(self, tmp_path: Path) -> None:
+        p = tmp_path / "c.yaml"
+        p.write_text("storage:\n  surfaces: [cookies]\n", encoding="utf-8")
+        _result, mock_scan = self._scan("--config", str(p), "--storage-surface", "posture")
+        assert mock_scan.call_args.args[0].storage.surfaces == ["posture"]
+
+    def test_unknown_storage_surface_exits_2(self) -> None:
+        result, mock_scan = self._scan("--storage-surface", "quota_probe")
+        assert result.exit_code == 2
+        assert "storage.surfaces" in result.output
+        mock_scan.assert_not_awaited()
+
 
 class TestSyncCache:
     def test_invalid_source_exits_2(self) -> None:

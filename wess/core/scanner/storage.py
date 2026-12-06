@@ -1,5 +1,5 @@
 """Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS,
-Service Workers, Push and Posture).
+Service Workers, Push, Posture and Quota inventory).
 
 The audit inspects what the site leaves in the scan's own browser context,
 with the same matching engine that covers the JS object graph.  Cookies are
@@ -104,13 +104,22 @@ The detail line names the cookie's provenance — *server-set* when the name
 was seen in a captured ``Set-Cookie`` response header, *script-set*
 otherwise — and the ``document.cookie`` / ``cookieStore`` cross-check
 classifies what page scripts can actually read.
+
+The quota/persistence inventory (``quota_probe.js``, read straight — no
+matcher splice: inventory findings match no secrets) rounds the audit out:
+per origin it reads ``navigator.storage.estimate()`` (usage-vs-quota; the
+engine pads usage, so findings stay informational) and
+``navigator.storage.persisted()`` (the persistent-bucket state), reports
+``storage_quota`` info findings, and hands the persisted map to the
+severity-elevation pass (a secret in persistent storage survives eviction
+and browser restarts).
 """
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -607,6 +616,10 @@ _SW_PROBE_JS_PATH = Path(__file__).parent / "sw_probe.js"
 #: findings match no secrets).
 _POSTURE_PROBE_JS_PATH = Path(__file__).parent / "posture_probe.js"
 
+#: The quota/persistence inventory asset is read straight too (no matcher
+#: splice: inventory findings match no secrets).
+_QUOTA_PROBE_JS_PATH = Path(__file__).parent / "quota_probe.js"
+
 
 def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
     """Splice the matcher body into one of the in-browser probe assets.
@@ -663,6 +676,17 @@ def build_posture_probe_script() -> str:
     return script
 
 
+def build_quota_probe_script() -> str:
+    """Return the quota/persistence inventory probe script — no matcher
+    splice: inventory findings match no secrets, so the asset is read
+    straight and its trailing ``;`` stripped, like every other probe
+    asset."""
+    script = read_text(_QUOTA_PROBE_JS_PATH, label="Quota probe script", cached=True).strip()
+    if script.endswith(";"):
+        script = script[:-1]
+    return script
+
+
 def _origin_of(url: str) -> str:
     """Origin label for a frame URL: ``scheme://netloc`` for http(s); the URL
     itself otherwise (about:blank, data:, file: — opaque origins that carry
@@ -673,7 +697,13 @@ def _origin_of(url: str) -> str:
     return url
 
 
-async def _run_frame_probe(page: Page, script: str, args: str, surface_label: str) -> list[dict[str, Any]]:
+async def _run_frame_probe(
+    page: Page,
+    script: str,
+    args: str,
+    surface_label: str,
+    on_frame: Callable[[str, str, dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
     """Run one in-browser probe script in every distinct-origin frame.
 
     One ``frame.evaluate`` per frame: each probe runs in that frame's own
@@ -687,6 +717,11 @@ async def _run_frame_probe(page: Page, script: str, args: str, surface_label: st
 
     A frame whose probe access throws (blocked cookies, opaque origin) or
     that detaches mid-probe is skipped with a debug log, never a failure.
+
+    The optional *on_frame* hook observes each evaluated frame's raw result
+    (``(origin, main_origin, result)``) before its findings are processed —
+    :func:`probe_inventory` uses it to collect the per-origin persisted
+    state.  Probes that return only findings leave it ``None``.
     """
     findings: list[dict[str, Any]] = []
     seen_origins: set[str] = set()
@@ -704,6 +739,8 @@ async def _run_frame_probe(page: Page, script: str, args: str, surface_label: st
             continue
         if not isinstance(result, dict):
             continue
+        if on_frame is not None:
+            on_frame(origin, main_origin, result)
         frame_findings = result.get("findings")
         if not isinstance(frame_findings, list):
             continue
@@ -902,7 +939,47 @@ async def probe_posture(page: Page) -> list[dict[str, Any]]:
     return await _run_frame_probe(page, script, "{}", "Posture")
 
 
+@dataclass(frozen=True)
+class InventoryResult:
+    """What the quota/persistence inventory probe collected."""
+
+    #: Raw ``storage_quota`` finding dicts (full Finding shape).
+    findings: list[dict[str, Any]]
+    #: Per-origin persistent-bucket state (``navigator.storage.persisted()``).
+    persisted: dict[str, bool]
+    #: Origin of the main frame — the origin un-suffixed findings belong to.
+    main_origin: str
+
+
+async def probe_inventory(page: Page, usage_threshold: float) -> InventoryResult:
+    """Run the quota/persistence inventory probe in every distinct-origin frame.
+
+    Same per-frame discipline as :func:`probe_web_storage`: one
+    ``frame.evaluate`` per distinct origin.  The probe is read-only and
+    needs no matcher — inventory findings match no secrets: it reads
+    ``navigator.storage.estimate()`` (usage-vs-quota; the engine pads
+    usage, so the finding is informational) and
+    ``navigator.storage.persisted()`` (the persistent-bucket state).  A
+    usage ratio at or above *usage_threshold* and a granted persistence
+    each become a ``storage_quota`` info finding; the persisted map
+    (origin -> granted) and the main frame's origin come back for the
+    severity-elevation pass in
+    :mod:`wess.core.scanner.postprocess`.  The probe never calls
+    ``persist()``, requests a permission, or clears anything.
+    """
+    script = build_quota_probe_script()
+    args = json.dumps({"usage_threshold": usage_threshold})
+    persisted: dict[str, bool] = {}
+
+    def _collect(origin: str, _main_origin: str, result: dict[str, Any]) -> None:
+        persisted[origin] = result.get("persisted") is True
+
+    raw = await _run_frame_probe(page, script, args, "Inventory", on_frame=_collect)
+    return InventoryResult(findings=raw, persisted=persisted, main_origin=_origin_of(page.url))
+
+
 __all__ = [
+    "InventoryResult",
     "SetCookieObservations",
     "StorageScanner",
     "audit_cookies",
@@ -910,11 +987,13 @@ __all__ = [
     "build_indexeddb_probe_script",
     "build_opfs_probe_script",
     "build_posture_probe_script",
+    "build_quota_probe_script",
     "build_storage_probe_script",
     "build_sw_probe_script",
     "inspect_set_cookie_headers",
     "probe_cache_api",
     "probe_indexeddb",
+    "probe_inventory",
     "probe_opfs",
     "probe_posture",
     "probe_push",

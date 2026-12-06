@@ -1,8 +1,9 @@
-"""Unit tests for the cross-surface post-processing (Phase 7).
+"""Unit tests for the cross-surface post-processing (Phase 7 + Phase 8).
 
 Covers value-hash dedup across storage surfaces (``dedup_findings``),
-storage↔network header correlation (``correlate_findings``), and JWT
-analysis of captured request headers (``analyze_network_tokens``).
+storage↔network header correlation (``correlate_findings``), JWT analysis of
+captured request headers (``analyze_network_tokens``), and the persistence
+severity elevation (``elevate_persistent_storage_secrets``).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from wess.core.scanner.postprocess import (
     analyze_network_tokens,
     correlate_findings,
     dedup_findings,
+    elevate_persistent_storage_secrets,
     mark_third_party_findings,
 )
 from wess.core.scanner.secret import Finding, SecretScanner
@@ -286,3 +288,74 @@ class TestMarkThirdPartyFindings:
 
     def test_unparseable_target_leaves_flags_false(self) -> None:
         assert self.mark(["https://cdn.example.org/lib.js"], "not-a-url")[0].third_party is False
+
+
+class TestElevatePersistentStorageSecrets:
+    """Persistence elevates storage_secret severity one step in the origin's
+    quota-managed buckets; everything else passes through untouched."""
+
+    MAIN = "http://127.0.0.1:8000"
+    CDN = "http://cdn.example"
+
+    def elevate(self, findings: list[Finding], persisted: set[str]) -> list[Finding]:
+        return elevate_persistent_storage_secrets(findings, persisted, self.MAIN)
+
+    def secret(self, **overrides: Any) -> Finding:
+        return make_finding(finding_type="storage_secret", **overrides)
+
+    def test_high_becomes_critical_with_a_note(self) -> None:
+        out = self.elevate([self.secret(severity="high", location="localStorage:tok")], {self.MAIN})
+        assert out[0].severity == "critical"
+        assert out[0].detail.endswith("(persistent storage: survives eviction and browser restarts)")
+
+    def test_medium_becomes_high_and_low_becomes_medium(self) -> None:
+        out = self.elevate(
+            [
+                self.secret(severity="medium", location="indexeddb:db/store/key"),
+                self.secret(severity="low", location="cache:cache/https://x/y"),
+            ],
+            {self.MAIN},
+        )
+        assert [f.severity for f in out] == ["high", "medium"]
+
+    def test_info_becomes_low(self) -> None:
+        out = self.elevate([self.secret(severity="info", location="opfs:file.txt")], {self.MAIN})
+        assert out[0].severity == "low"
+
+    def test_critical_stays_critical(self) -> None:
+        out = self.elevate([self.secret(severity="critical", location="localStorage:tok")], {self.MAIN})
+        assert out[0].severity == "critical"
+        # No note appended: the severity could not rise further.
+        assert out[0].detail == "Decoded JWT: expired (exp=1600000000)"
+
+    def test_non_persisted_origin_is_unchanged(self) -> None:
+        original = self.secret(severity="high", location="localStorage:tok")
+        assert self.elevate([original], {"http://other.example"}) == [original]
+
+    def test_empty_persisted_set_changes_nothing(self) -> None:
+        original = self.secret(severity="high", location="localStorage:tok")
+        assert self.elevate([original], set()) == [original]
+
+    def test_cross_origin_suffix_uses_its_own_origin(self) -> None:
+        finding = self.secret(severity="high", location="localStorage:tok@http://cdn.example")
+        assert self.elevate([finding], {self.CDN})[0].severity == "critical"
+        assert self.elevate([finding], {self.MAIN})[0].severity == "high"
+
+    def test_unsuffixed_finding_belongs_to_the_main_origin(self) -> None:
+        finding = self.secret(severity="high", location="localStorage:tok")
+        assert self.elevate([finding], {self.MAIN})[0].severity == "critical"
+
+    def test_outside_the_buckets_never_elevates(self) -> None:
+        locations = ["cookie:session", "sw:https://x/sw.js", "push:endpoint", "network:authorization"]
+        for loc in locations:
+            finding = self.secret(severity="high", location=loc)
+            assert self.elevate([finding], {self.MAIN}) == [finding], loc
+
+    def test_non_storage_secret_types_never_elevate(self) -> None:
+        finding = make_finding(finding_type="token_analysis", severity="high", location="localStorage:jwt")
+        assert self.elevate([finding], {self.MAIN}) == [finding]
+
+    def test_input_findings_are_not_mutated(self) -> None:
+        original = self.secret(severity="high", location="localStorage:tok")
+        self.elevate([original], {self.MAIN})
+        assert original.severity == "high"

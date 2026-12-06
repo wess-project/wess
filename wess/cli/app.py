@@ -174,6 +174,20 @@ def scan(
         typer.Option("--max-depth", help="Max JS object graph depth."),
         ConfigKey("walker.max_depth"),
     ] = None,
+    storage_enabled: Annotated[
+        bool | None,
+        typer.Option("--storage/--no-storage", help="Run the client-side storage audit."),
+        ConfigKey("storage.enabled"),
+    ] = None,
+    storage_surface: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--storage-surface",
+            help="Storage surface to probe; repeatable, replaces the configured surfaces list.",
+            show_default=False,
+        ),
+        ConfigKey("storage.surfaces"),
+    ] = None,
     output_format: Annotated[
         str | None,
         typer.Option(

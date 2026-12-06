@@ -30,17 +30,20 @@ from wess.core.scanner.postprocess import (
     analyze_network_tokens,
     correlate_findings,
     dedup_findings,
+    elevate_persistent_storage_secrets,
     mark_third_party_findings,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
 from wess.core.scanner.secret import Finding, SecretScanner, severity_rank, sort_findings
 from wess.core.scanner.secret_match import SecretMatcher
 from wess.core.scanner.storage import (
+    InventoryResult,
     StorageScanner,
     audit_cookies,
     inspect_set_cookie_headers,
     probe_cache_api,
     probe_indexeddb,
+    probe_inventory,
     probe_opfs,
     probe_posture,
     probe_push,
@@ -200,6 +203,16 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                 )
                 findings.extend(StorageScanner(config.risk_mapping).scan(cookie_raw))
 
+            # Quota/persistence inventory (in-browser, per origin): the
+            # origin's storage usage-vs-quota and persistent-bucket state as
+            # storage_quota info findings; the persisted map feeds the
+            # severity elevation below (a secret in persistent storage
+            # survives eviction and restarts).
+            inventory = InventoryResult([], {}, "")
+            if config.storage.enabled and config.storage.quota_enabled and "quota" in config.storage.surfaces:
+                inventory = await probe_inventory(ctrl.page, config.storage.quota_usage_threshold)
+                findings.extend(StorageScanner(config.risk_mapping).scan(inventory.findings))
+
             # Mark findings whose location points at a domain other than the
             # scan target's: network findings are located at the record URL
             # (a third-party CDN, font host, or analytics endpoint), and
@@ -224,6 +237,15 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # signal than either surface alone, and the passes fold whatever
             # the enabled surfaces reported.
             if config.storage.enabled:
+                # Persistence elevates storage_secret severity before dedup:
+                # the elevated rank can change which folded member a
+                # same-value group keeps.
+                if any(inventory.persisted.values()):
+                    findings = elevate_persistent_storage_secrets(
+                        findings,
+                        {origin for origin, granted in inventory.persisted.items() if granted},
+                        inventory.main_origin,
+                    )
                 net_raw = analyze_network_tokens(interceptor.records, SecretMatcher(config.secrets))
                 findings.extend(StorageScanner(config.risk_mapping).scan(net_raw))
                 findings = dedup_findings(findings)
