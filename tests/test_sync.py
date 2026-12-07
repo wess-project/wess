@@ -5,6 +5,9 @@ All network access is mocked via ``httpx.MockTransport`` — no real HTTP calls.
 
 from __future__ import annotations
 
+import io
+import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,9 @@ from wess.config.models import CacheConfig, SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
 from wess.db.sync import (
     CveSync,
+    _first_osv_cwe,
+    _osv_range_bounds,
+    _osv_reference_urls,
     _parse_github_range,
     _parse_link_next,
     _severity_to_score,
@@ -164,6 +170,40 @@ def _gh_advisory(
     if score is not None:
         adv["cvss_severities"] = {"cvss_v3": {"vector_string": None, "score": score}}
     return adv
+
+
+def _osv_record(
+    rec_id: str = "PYSEC-2024-0001",
+    *,
+    aliases: list[str] | None = None,
+    ecosystem: str = "PyPI",
+    name: str = "requests",
+    ranges: list[dict[str, Any]] | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build one OSV record (the shape of an ecosystem dump's ``.json`` members)."""
+    if ranges is None:
+        ranges = [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.31.0"}]}]
+    rec: dict[str, Any] = {
+        "id": rec_id,
+        "published": "2024-01-15T00:00:00Z",
+        "modified": "2024-02-01T00:00:00Z",
+        "summary": "Test OSV vulnerability",
+        "affected": [{"package": {"name": name, "ecosystem": ecosystem}, "ranges": ranges}],
+    }
+    if aliases is not None:
+        rec["aliases"] = aliases
+    rec.update(extra)
+    return rec
+
+
+def _osv_zip(*records: dict[str, Any]) -> bytes:
+    """Build an in-memory OSV ecosystem dump (``all.zip``) from records."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for rec in records:
+            zf.writestr(f"{rec.get('id', 'rec')}.json", json.dumps(rec))
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -799,6 +839,443 @@ class TestGithubSync:
 
 
 # ---------------------------------------------------------------------------
+# OSV sync tests
+# ---------------------------------------------------------------------------
+
+
+class TestOsvSync:
+    """OSV per-ecosystem dump sync (``ecosystems.txt`` + ``all.zip`` files)."""
+
+    async def test_single_ecosystem_maps_record(self, db: CveDatabase) -> None:
+        rec = _osv_record(
+            "GHSA-aaaa-bbbb-cccc",
+            aliases=["CVE-2024-0001"],
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "4.0.0"}, {"fixed": "4.6.5"}]}],
+            severity=[{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+            database_specific={"severity": "HIGH", "cwe_ids": ["CWE-770"]},
+            references=[
+                {"type": "WEB", "url": "https://example.com/web"},
+                {"type": "FIX", "url": "https://example.com/fix"},
+                {"type": "ADVISORY", "url": "https://example.com/advisory"},
+            ],
+        )
+        urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            urls.append(url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1
+        assert result.inserted == 1
+        assert result.pages == 1
+        assert urls == [
+            "https://storage.googleapis.com/osv-vulnerabilities/ecosystems.txt",
+            "https://storage.googleapis.com/osv-vulnerabilities/PyPI/all.zip",
+        ]
+        rows = db.lookup_cves("PyPI/requests", "4.6.4")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.cve_id == "CVE-2024-0001"  # the CVE alias wins over the record id
+        assert row.ghsa_id == "GHSA-aaaa-bbbb-cccc"
+        assert row.source == "osv"
+        assert row.ecosystem == "PyPI"
+        assert row.package_name == "requests"
+        assert (row.version_min, row.version_max) == ("4.0.0", "4.6.5")
+        assert row.version_max_inclusive is False
+        assert row.fixed_version == "4.6.5"
+        assert row.severity_label == "HIGH"
+        # OSV carries no numeric score: the severity label maps to 7.5 (HIGH).
+        assert row.cvss_score == 7.5
+        assert row.cvss_vector == "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        assert row.cwe_id == "CWE-770"
+        assert row.description == "Test OSV vulnerability"
+        assert row.published_date == "2024-01-15T00:00:00Z"
+        # FIX/ADVISORY links rank ahead of the rest.
+        assert row.references == (
+            "https://example.com/fix",
+            "https://example.com/advisory",
+            "https://example.com/web",
+        )
+
+    async def test_ecosystem_list_sorted_and_url_quoted(self, db: CveDatabase) -> None:
+        urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            urls.append(url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="crates.io\n\n  Azure Linux  \nPyPI\n")
+            return httpx.Response(200, content=_osv_zip())
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.pages == 3
+        base = "https://storage.googleapis.com/osv-vulnerabilities"
+        # Sorted (blank lines dropped, names trimmed); spaces are URL-quoted.
+        assert urls == [
+            f"{base}/ecosystems.txt",
+            f"{base}/Azure%20Linux/all.zip",
+            f"{base}/PyPI/all.zip",
+            f"{base}/crates.io/all.zip",
+        ]
+
+    async def test_record_without_cve_alias_cached_under_own_id(self, db: CveDatabase) -> None:
+        rec = _osv_record("PYSEC-2024-999")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        rows = db.lookup_cves("PyPI/requests", "2.0")
+        assert len(rows) == 1
+        assert rows[0].cve_id == "PYSEC-2024-999"
+        assert rows[0].ghsa_id is None
+
+    async def test_ghsa_record_without_cve_keyed_by_ghsa(self, db: CveDatabase) -> None:
+        rec = _osv_record("GHSA-xxxx-xxxx-xxxx", ecosystem="npm", name="lodash")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="npm\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        rows = db.lookup_cves("npm/lodash", "2.0")
+        assert len(rows) == 1
+        assert rows[0].cve_id == "GHSA-xxxx-xxxx-xxxx"
+        assert rows[0].ghsa_id == "GHSA-xxxx-xxxx-xxxx"
+        assert rows[0].osv_url() == "https://osv.dev/vulnerability/GHSA-xxxx-xxxx-xxxx"
+
+    async def test_withdrawn_record_skipped(self, db: CveDatabase) -> None:
+        rec = _osv_record("PYSEC-2024-0001", withdrawn="2024-06-01T00:00:00Z")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1  # counted as fetched, but produces no rows
+        assert result.inserted == 0
+        assert db.count_cves() == 0
+
+    async def test_versions_only_entry_dropped(self, db: CveDatabase) -> None:
+        # Discrete ``versions`` with no ranges: no bounds the cache's range
+        # model can represent, so the record produces no rows.
+        rec = {
+            "id": "GO-2024-0001",
+            "affected": [
+                {
+                    "package": {"name": "example.com/pkg", "ecosystem": "Go"},
+                    "versions": ["1.0.0", "1.0.1"],
+                }
+            ],
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="Go\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1
+        assert result.inserted == 0
+        assert db.count_cves() == 0
+
+    async def test_git_range_only_dropped(self, db: CveDatabase) -> None:
+        rec = _osv_record("PYSEC-2024-0002", ranges=[{"type": "GIT", "events": [{"introduced": "0"}]}])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1
+        assert db.count_cves() == 0
+
+    async def test_introduced_zero_is_unbounded(self, db: CveDatabase) -> None:
+        rec = _osv_record(
+            "CVE-2024-0002",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.3"}]}],
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        rows = db.lookup_cves("PyPI/requests", "0.1")
+        assert len(rows) == 1
+        assert rows[0].version_min == ""
+        assert rows[0].version_max == "1.2.3"
+
+    async def test_last_affected_is_inclusive_upper(self, db: CveDatabase) -> None:
+        rec = _osv_record(
+            "CVE-2024-0003",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"last_affected": "1.4"}]}],
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip(rec))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        rows = db.lookup_cves("PyPI/requests", "1.4")
+        assert len(rows) == 1  # inclusive upper bound: 1.4 IS affected
+        assert rows[0].version_max_inclusive is True
+        assert rows[0].fixed_version is None
+        assert db.lookup_cves("PyPI/requests", "1.5") == []
+
+    async def test_multiple_affected_entries(self, db: CveDatabase) -> None:
+        # The same CVE appears in two ecosystems' dumps, each carrying its
+        # own affected entry (the real dumps are partitioned per ecosystem).
+        def rec(name: str, ecosystem: str, fixed: str) -> dict[str, Any]:
+            return {
+                "id": "PYSEC-2024-0005",
+                "aliases": ["CVE-2024-0004"],
+                "affected": [
+                    {
+                        "package": {"name": name, "ecosystem": ecosystem},
+                        "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": fixed}]}],
+                    }
+                ],
+            }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\nnpm\n")
+            if url.endswith("PyPI/all.zip"):
+                return httpx.Response(200, content=_osv_zip(rec("a", "PyPI", "2.0")))
+            return httpx.Response(200, content=_osv_zip(rec("b", "npm", "3.0")))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 2
+        assert result.inserted == 2
+        assert len(db.lookup_cves("PyPI/a", "1.0")) == 1
+        assert len(db.lookup_cves("npm/b", "2.0")) == 1
+
+    async def test_resume_skips_completed_ecosystems(self, db: CveDatabase) -> None:
+        db.set_resume_point("osv", 1, None)  # ecosystem 1 already completed
+        zips: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="Alpha\nBeta\nGamma\n")
+            zips.append(url)
+            return httpx.Response(200, content=_osv_zip())
+
+        calls: list[tuple[str, int, int | None, bool]] = []
+
+        def progress(src: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((src, page, total, done))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv", progress=progress)
+
+        assert result.error is None
+        base = "https://storage.googleapis.com/osv-vulnerabilities"
+        assert zips == [f"{base}/Beta/all.zip", f"{base}/Gamma/all.zip"]
+        # Page numbers continue from the checkpoint (ecosystems 2 and 3).
+        assert calls == [
+            ("osv", 2, 3, False),
+            ("osv", 2, 3, True),
+            ("osv", 3, 3, False),
+            ("osv", 3, 3, True),
+        ]
+        assert db.get_resume_point("osv") is None  # cleared on completion
+        assert db.get_sync_state("osv") is not None
+
+    async def test_fresh_ignores_checkpoint(self, db: CveDatabase) -> None:
+        db.set_resume_point("osv", 2, None)
+        zips: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="Alpha\nBeta\nGamma\n")
+            zips.append(url)
+            return httpx.Response(200, content=_osv_zip())
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv", resume=False)
+
+        assert result.error is None
+        assert len(zips) == 3  # every ecosystem re-downloaded
+        assert db.get_resume_point("osv") is None
+
+    async def test_http_error_on_ecosystem_list(self, db: CveDatabase) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(500, text="error")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is not None
+        assert "OSV sync failed on the ecosystem list (HTTP 500)" in result.error
+        assert calls["n"] == 6  # 1 initial + 5 backoff retries
+
+    async def test_empty_ecosystem_list_is_error(self, db: CveDatabase) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="\n\n")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error == "OSV dump lists no ecosystems"
+        assert db.get_sync_state("osv") is None  # not stamped completed
+
+    async def test_corrupt_zip_aborts_source(self, db: CveDatabase) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=b"this is not a zip")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is not None
+        assert "OSV sync failed on page 1" in result.error
+        assert "File is not a zip file" in result.error
+
+    async def test_429_on_zip_retries_then_succeeds(self, db: CveDatabase) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, text="rate limited")
+            return httpx.Response(200, content=_osv_zip(_osv_record("CVE-2024-0001")))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert calls["n"] == 2
+        assert db.count_cves() == 1
+
+    async def test_connection_error_on_zip_retried(self, db: CveDatabase) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, content=_osv_zip())
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert calls["n"] == 2
+
+    async def test_osv_base_url_override_is_requested(self, db: CveDatabase) -> None:
+        urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            urls.append(str(request.url))
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_osv_zip())
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config({"osv_base_url": "https://osv.internal.example.test/dumps"})
+        sync = make_sync(db, client, feed=feed)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert urls == [
+            "https://osv.internal.example.test/dumps/ecosystems.txt",
+            "https://osv.internal.example.test/dumps/PyPI/all.zip",
+        ]
+
+    async def test_sleep_between_ecosystems(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        slept: list[float] = []
+
+        async def record(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr("wess.db.sync._sleep", record)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="Alpha\nBeta\n")
+            return httpx.Response(200, content=_osv_zip())
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        feed = SyncFeedSettings._from_default_config({"osv_sleep_seconds": 4.25})
+        sync = make_sync(db, client, feed=feed)
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        # One pause between the two ecosystems, at the configured length.
+        assert slept == [4.25]
+
+
+# ---------------------------------------------------------------------------
 # Combined "all" source
 # ---------------------------------------------------------------------------
 
@@ -810,11 +1287,16 @@ class TestAllSource:
             total=1,
         )
         gh_body = [_gh_advisory("CVE-2024-0002", "express", "npm", "*")]
+        osv_rec = _osv_record("PYSEC-2024-0003", aliases=["CVE-2024-0003"])
 
         def handler(request: httpx.Request) -> httpx.Response:
             url = str(request.url)
             if "nvd.nist.gov" in url:
                 return httpx.Response(200, json=nvd_page)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip(osv_rec))
             return httpx.Response(200, json=gh_body)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -822,9 +1304,9 @@ class TestAllSource:
         result = await sync.sync("all")
 
         assert result.error is None
-        assert result.fetched == 2
-        assert result.inserted == 2
-        assert db.count_cves() == 2
+        assert result.fetched == 3
+        assert result.inserted == 3
+        assert db.count_cves() == 3
 
     async def test_all_resumes_github_from_stored_cursor(self, db: CveDatabase) -> None:
         """With a stored GitHub cursor, ``sync("all")`` continues GitHub from
@@ -842,6 +1324,10 @@ class TestAllSource:
             url = str(request.url)
             if "nvd.nist.gov" in url:
                 return httpx.Response(200, json=nvd_page)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip())
             seen.append(url)
             return httpx.Response(200, json=[_gh_advisory("CVE-2024-0002", "express", "npm", "*")])
 
@@ -883,6 +1369,10 @@ class TestAllSource:
             url = str(request.url)
             if "nvd.nist.gov" in url:
                 return httpx.Response(200, json=nvd_page)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip())
             return httpx.Response(200, json=gh_body)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -1308,6 +1798,74 @@ class TestSeverityToScore:
 
     def test_case_insensitive(self) -> None:
         assert _severity_to_score("critical") == 9.0
+
+
+class TestOsvRangeBounds:
+    def test_introduced_and_fixed(self) -> None:
+        ranges = [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "2.0"}]}]
+        assert _osv_range_bounds(ranges) == ("1.0", "2.0", False, "2.0")
+
+    def test_introduced_zero_is_unbounded(self) -> None:
+        ranges = [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]}]
+        assert _osv_range_bounds(ranges) == ("", "2.0", False, "2.0")
+
+    def test_last_affected_is_inclusive(self) -> None:
+        ranges = [{"type": "SEMVER", "events": [{"introduced": "1.0"}, {"last_affected": "1.4"}]}]
+        assert _osv_range_bounds(ranges) == ("1.0", "1.4", True, "")
+
+    def test_first_bound_event_wins(self) -> None:
+        ranges = [{"type": "ECOSYSTEM", "events": [{"fixed": "2.0"}, {"last_affected": "3.0"}]}]
+        assert _osv_range_bounds(ranges) == ("", "2.0", False, "2.0")
+
+    def test_git_range_is_skipped(self) -> None:
+        ranges = [{"type": "GIT", "events": [{"introduced": "0"}]}]
+        assert _osv_range_bounds(ranges) is None
+
+    def test_first_range_with_events_wins(self) -> None:
+        ranges = [
+            {"type": "SEMVER", "events": []},
+            {"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}]},
+        ]
+        assert _osv_range_bounds(ranges) == ("1.0", "", False, "")
+
+    def test_no_version_events_is_none(self) -> None:
+        assert _osv_range_bounds([]) is None
+        assert _osv_range_bounds([{"type": "ECOSYSTEM"}]) is None
+
+
+class TestOsvReferenceUrls:
+    def test_ranked_first_and_deduped(self) -> None:
+        refs = [
+            {"type": "WEB", "url": "https://a.example/1"},
+            {"type": "FIX", "url": "https://a.example/fix"},
+            {"type": "WEB", "url": "https://a.example/1"},
+            {"type": "ADVISORY", "url": "https://a.example/advisory"},
+        ]
+        assert _osv_reference_urls(refs) == (
+            "https://a.example/fix",
+            "https://a.example/advisory",
+            "https://a.example/1",
+        )
+
+    def test_capped_at_max_feed_references(self) -> None:
+        refs = [{"type": "WEB", "url": f"https://src{i}.example.com/x"} for i in range(15)]
+        assert _osv_reference_urls(refs) == tuple(f"https://src{i}.example.com/x" for i in range(10))
+
+    def test_malformed_entries_ignored(self) -> None:
+        refs = ["not-a-dict", {"type": "WEB", "url": ""}, {"type": "WEB"}, {"type": "WEB", "url": 42}]
+        assert _osv_reference_urls(refs) == ()
+
+
+class TestFirstOsvCwe:
+    def test_cwe_ids_list(self) -> None:
+        assert _first_osv_cwe({"cwe_ids": ["CWE-352", "CWE-79"]}) == "CWE-352"
+
+    def test_singular_cwe_string(self) -> None:
+        assert _first_osv_cwe({"cwe": "CWE-89"}) == "CWE-89"
+
+    def test_placeholders_and_empty_ignored(self) -> None:
+        assert _first_osv_cwe({"cwe_ids": ["General"], "cwe": "n/a"}) is None
+        assert _first_osv_cwe({}) is None
 
 
 # ---------------------------------------------------------------------------

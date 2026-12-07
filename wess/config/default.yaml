@@ -227,6 +227,7 @@ cache:
   sync:
     nvd_base_url: "https://services.nvd.nist.gov/rest/json/cves/2.0"
     github_base_url: "https://api.github.com/advisories"
+    osv_base_url: "https://storage.googleapis.com/osv-vulnerabilities"
 
     nvd_page_size: 2000           # results per NVD request; must be > 0
     github_page_size: 100         # advisories per GitHub request; must be > 0
@@ -236,6 +237,10 @@ cache:
     nvd_sleep_no_key_seconds: 2.5
     nvd_sleep_with_key_seconds: 0.15
     github_sleep_seconds: 3.1     # secondary-rate-limit safe pace (1 req / 3 s)
+    # Sleep between OSV ecosystem-dump downloads; must be >= 0.  Each dump is
+    # a large file (the public bucket is unthrottled — the pause keeps the
+    # bulk transfer polite).
+    osv_sleep_seconds: 1.0
 
     # HTTP 429 and 5xx: delay starts here and doubles per attempt; must be >= 0.
     backoff_base_seconds: 6.0
@@ -254,7 +259,7 @@ cli:
   scan:
     output_format: console  # one of: console, csv, json, html
   sync_cache:
-    source: all  # CVE feeds: nvd, github-advisory, all
+    source: all  # CVE feeds: nvd, github-advisory, osv, all
     fresh: false  # true: ignore the stored checkpoint (full re-sync)
 
 # Finding type -> risk description (every report format). These are the ONLY

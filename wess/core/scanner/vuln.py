@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from wess.config.models import NetworkConfig, RiskMapping
 from wess.core.cve import CveDetail
@@ -135,13 +136,35 @@ def _cve_brief(row: CveRow) -> str:
     return " | ".join(parts)
 
 
+def _rewrite_osvdb(url: str, identifier: str) -> str:
+    """Replace a dead ``osvdb.org`` citation with the OSV page for *identifier*.
+
+    Pre-2016 CVE records cite the shut-down OSVDB (``http://www.osvdb.org/…``);
+    those links are dead, so every report points them at the living osv.dev
+    page keyed by the row's own vulnerability id instead.  Only an exact
+    host match (``osvdb.org`` or a subdomain of it) rewrites; every other
+    URL — including lookalikes that merely contain the string — passes
+    through unchanged.
+    """
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return url
+    if host == "osvdb.org" or host.endswith(".osvdb.org"):
+        return f"https://osv.dev/vulnerability/{identifier}"
+    return url
+
+
 def _cve_references(row: CveRow) -> tuple[str, ...]:
     """Source links for a CVE row.
 
-    The NVD detail page (only for CVE-shaped ids; GitHub-only advisories
-    are keyed by their GHSA id, for which no NVD page exists), the GitHub
-    Advisory page when a GHSA id is cached, then the reference URLs the
-    feed itself provided (deduped against the synthetic links).
+    The NVD detail page (only for CVE-shaped ids; ecosystem-keyed
+    advisories have no NVD page), the GitHub Advisory page when a GHSA id
+    is cached, the OSV page for whatever OSV id is derivable (the GHSA
+    id, or the advisory-shaped id the row is keyed by), then the
+    reference URLs the feed itself provided — dead ``osvdb.org``
+    citations rewritten to the OSV page for the row's id — deduped
+    against the synthetic links and each other.
     """
     refs: list[str] = []
     if row.is_cve:
@@ -149,9 +172,13 @@ def _cve_references(row: CveRow) -> tuple[str, ...]:
     gh_url = row.github_advisory_url()
     if gh_url:
         refs.append(gh_url)
+    osv_url = row.osv_url()
+    if osv_url:
+        refs.append(osv_url)
     for url in row.references:
-        if url not in refs:
-            refs.append(url)
+        rewritten = _rewrite_osvdb(url, row.cve_id)
+        if rewritten not in refs:
+            refs.append(rewritten)
     return tuple(refs)
 
 

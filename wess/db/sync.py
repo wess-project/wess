@@ -1,4 +1,4 @@
-"""Remote CVE feed sync: NVD + GitHub Advisory → local SQLite cache.
+"""Remote CVE feed sync: NVD + GitHub Advisory + OSV → local SQLite cache.
 
 All network access goes through ``httpx.AsyncClient`` so tests can substitute
 a ``MockTransport``.  Endpoints, page sizes, inter-page delays and the two
@@ -10,6 +10,9 @@ Rate limits are enforced client-side by the configured inter-page delays; a
 429 (or any 5xx) triggers exponential backoff
 (``backoff_base_seconds`` doubling, up to ``backoff_max_retries`` retries)
 before the source is aborted with an error in :class:`SyncResult`.
+
+NVD and GitHub Advisory are paged REST APIs; OSV distributes per-ecosystem
+ZIP dumps on a public bucket — one dump is one sync page.
 
 Transient connection failures (connection errors, timeouts) are retried per
 page on a gentler schedule (``retry_base_delay_seconds`` doubling, up to
@@ -23,11 +26,17 @@ from the last successfully written page.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import tempfile
+import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -38,7 +47,11 @@ log = logging.getLogger("wess.db.sync")
 
 _RETRYABLE_STATUS = frozenset(range(500, 600))
 
-SyncSource = Literal["nvd", "github-advisory", "all"]
+SyncSource = Literal["nvd", "github-advisory", "osv", "all"]
+
+#: Feed execution order for ``source="all"`` — the same order in which
+#: :meth:`CveDatabase.upsert_cves` accumulates ``source`` tokens.
+_SYNC_ORDER = ("nvd", "github-advisory", "osv")
 
 
 async def _sleep(seconds: float) -> None:
@@ -97,11 +110,11 @@ class CveSync:
         progress: Any = None,
         resume: bool = True,
     ) -> SyncResult:
-        """Sync one or both sources.  *progress* is an optional callable
+        """Sync one or all sources.  *progress* is an optional callable
         ``fn(source: str, page: int, total: int | None, done: bool)`` used for
         CLI output.  It is invoked once per page: with ``done=False`` before
         the page is downloaded and with ``done=True`` after the page has been
-        fetched and upserted.
+        fetched and upserted.  For OSV a page is one ecosystem dump.
 
         When *resume* is true, a checkpoint stored by a previously
         interrupted run (see :meth:`CveDatabase.get_resume_point`) is
@@ -111,26 +124,24 @@ class CveSync:
         """
         client = self._external_client or httpx.AsyncClient(timeout=self._timeout)
         try:
-            if source in ("nvd", "all"):
-                result = await self._sync_nvd(client, progress, resume=resume)
-                if source == "nvd":
-                    return result
-            elif source == "github-advisory":
-                result = await self._sync_github(client, progress, resume=resume)
-                return result
-            else:
-                result = SyncResult(source=source)
-            if source == "all":
-                gh = await self._sync_github(client, progress, resume=resume)
-                result.fetched += gh.fetched
-                result.inserted += gh.inserted
-                result.updated += gh.updated
-                result.pages += gh.pages
-                result.rows.extend(gh.rows)
-                if result.error is None:
-                    result.error = gh.error
-                result.source = "all"
-            return result
+            combined = SyncResult(source=source)
+            for name in _SYNC_ORDER:
+                if source not in (name, "all"):
+                    continue
+                if name == "nvd":
+                    result = await self._sync_nvd(client, progress, resume=resume)
+                elif name == "github-advisory":
+                    result = await self._sync_github(client, progress, resume=resume)
+                else:
+                    result = await self._sync_osv(client, progress, resume=resume)
+                combined.fetched += result.fetched
+                combined.inserted += result.inserted
+                combined.updated += result.updated
+                combined.pages += result.pages
+                combined.rows.extend(result.rows)
+                if combined.error is None:
+                    combined.error = result.error
+            return combined
         finally:
             if self._external_client is None:
                 await client.aclose()
@@ -570,6 +581,230 @@ class CveSync:
             )
         return rows
 
+    # -- OSV -----------------------------------------------------------------
+
+    async def _sync_osv(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
+        """Sync the OSV (Open Source Vulnerabilities) database.
+
+        OSV distributes its data as per-ecosystem ZIP dumps under
+        ``feed.osv_base_url``: ``ecosystems.txt`` lists the ecosystem
+        directories and each one carries an ``all.zip`` of its records.
+        One page is one ecosystem dump: it is streamed to a temporary
+        file (dumps run to hundreds of megabytes, so the bytes never sit
+        in memory), every record inside is mapped and upserted, and the
+        count of completed ecosystems is checkpointed.  An interrupted
+        run resumes with the next ecosystem — the interrupted dump
+        itself is re-downloaded and re-processed.
+        """
+        result = SyncResult(source="osv")
+        feed = self._feed
+        page = 0
+        try:
+            ecosystems = await self._fetch_osv_ecosystems(client)
+            if not ecosystems:
+                # An empty listing means the configured base URL does not
+                # serve a usable dump; syncing "nothing" would still stamp
+                # the run as completed.
+                result.error = "OSV dump lists no ecosystems"
+                return result
+            if resume:
+                point = self._db.get_resume_point("osv")
+                if point is not None and point[0] is not None:
+                    page = point[0]
+                    log.info("resuming OSV from ecosystem %d", page + 1)
+            else:
+                self._db.clear_resume_point("osv")
+
+            total = len(ecosystems)
+            for ecosystem in ecosystems[page:]:
+                page += 1
+                if progress:
+                    progress("osv", page, total, done=False)
+                fetched, rows = await self._sync_osv_ecosystem(client, ecosystem)
+                result.fetched += fetched
+                if rows:
+                    result.inserted += self._db.upsert_cves(rows)
+                result.rows.extend(rows)
+                result.pages += 1
+                # Checkpoint after every successfully upserted ecosystem so
+                # an interrupted run can resume from the next one.
+                self._db.set_resume_point("osv", page, None)
+                if progress:
+                    progress("osv", page, total, done=True)
+                if page < total:
+                    await _sleep(feed.osv_sleep_seconds)
+
+            now = datetime.now(UTC).isoformat()
+            self._db.set_sync_state("osv", now)
+            self._db.clear_resume_point("osv")
+            return result
+        except (httpx.HTTPError, zipfile.BadZipFile, OSError) as exc:
+            status = ""
+            if isinstance(exc, httpx.HTTPStatusError):
+                status = f" (HTTP {exc.response.status_code})"
+            where = f"page {page}" if page > 0 else "the ecosystem list"
+            result.error = f"OSV sync failed on {where}{status}: {exc}"
+            log.warning(
+                "OSV sync error on %s%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
+                where,
+                status,
+                type(exc).__name__,
+                exc,
+            )
+            return result
+
+    async def _fetch_osv_ecosystems(self, client: httpx.AsyncClient) -> list[str]:
+        """Fetch the OSV dump's ecosystem list (``ecosystems.txt``).
+
+        One ecosystem directory name per line; blank lines are dropped and
+        the result sorted, so page numbering — and the resume checkpoint —
+        is deterministic across runs.
+        """
+        resp = await self._get_with_backoff(client, f"{self._feed.osv_base_url}/ecosystems.txt")
+        return sorted(name.strip() for name in resp.text.splitlines() if name.strip())
+
+    async def _sync_osv_ecosystem(self, client: httpx.AsyncClient, ecosystem: str) -> tuple[int, list[CveRow]]:
+        """Download one ecosystem's ``all.zip`` and map every record inside.
+
+        Returns ``(records, rows)``: the number of OSV records parsed and
+        the rows they produced.  The dump is streamed to a temporary file
+        (deleted afterwards); a dump that cannot be read as a ZIP aborts
+        the source in :meth:`_sync_osv`, an unreadable single record is
+        skipped with a warning.
+        """
+        url = f"{self._feed.osv_base_url}/{quote(ecosystem, safe='')}/all.zip"
+        with tempfile.NamedTemporaryFile(prefix="wess-osv-", suffix=".zip", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        try:
+            await self._stream_with_backoff(client, url, tmp_path)
+            fetched = 0
+            rows: list[CveRow] = []
+            with zipfile.ZipFile(tmp_path) as zf:
+                for member in sorted(zf.namelist()):
+                    if not member.endswith(".json"):
+                        continue
+                    try:
+                        rec = json.loads(zf.read(member))
+                    except (json.JSONDecodeError, UnicodeDecodeError, zlib.error):
+                        log.warning("skipping unreadable OSV record %s/%s", ecosystem, member)
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    fetched += 1
+                    rows.extend(self._map_osv_vuln(rec))
+            return fetched, rows
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _map_osv_vuln(rec: dict[str, Any]) -> list[CveRow]:
+        """Map one OSV record (a ``.json`` member of an ecosystem dump) to rows.
+
+        One row per ``affected`` entry whose package name and version-shaped
+        range are both present; entries with discrete ``versions`` only (or
+        commit-only ``GIT`` ranges) carry no bounds the cache's range model
+        can represent and are dropped.  ``product`` is ``"ecosystem/name"``
+        for ecosystem-keyed records (the same spelling GitHub rows use) or
+        the bare package name when the record carries no ecosystem.
+        ``cve_id`` is the record's own id when it is CVE-shaped, otherwise
+        its first ``CVE-`` alias, otherwise the record id itself
+        (``GHSA-…``/``PYSEC-…``/``GO-…``) — the same "advisory keyed by its
+        own id" convention GitHub rows use for advisories without a CVE.
+        Records withdrawn upstream are skipped entirely.  CVSS arrives only
+        as vector strings (``severity[]``), never as a numeric score: the
+        numeric score falls back to the ``database_specific.severity`` label
+        mapping, mirroring :meth:`_map_github_advisory`.
+        """
+        if rec.get("withdrawn"):
+            # Withdrawn records were retracted upstream (duplicates / false
+            # positives); like withdrawn GitHub advisories they must not
+            # produce findings.
+            return []
+
+        rec_id = rec.get("id") or ""
+        aliases = [a for a in (rec.get("aliases") or []) if isinstance(a, str)]
+        cve_id = rec_id if rec_id.startswith("CVE-") else ""
+        ghsa_id = rec_id if rec_id.startswith("GHSA-") else ""
+        for alias in aliases:
+            if not cve_id and alias.startswith("CVE-"):
+                cve_id = alias
+            if not ghsa_id and alias.startswith("GHSA-"):
+                ghsa_id = alias
+        if not cve_id:
+            # No CVE alias: cache under the record's own id (GHSA-, PYSEC-,
+            # GO-, ...), exactly like a GitHub advisory without a CVE.
+            cve_id = rec_id
+        if not cve_id:
+            return []
+
+        db_specific = rec.get("database_specific")
+        if not isinstance(db_specific, dict):
+            db_specific = {}
+
+        severity_label: str | None = None
+        label = db_specific.get("severity")
+        if isinstance(label, str) and label:
+            severity_label = label.upper()
+
+        # OSV carries CVSS only as vector strings (severity[].score), never
+        # as a numeric base score: prefer the V3 vector, fall back to V4,
+        # and map the severity label to a representative score.
+        cvss_vector: str | None = None
+        severity_entries = [e for e in (rec.get("severity") or []) if isinstance(e, dict)]
+        for want in ("CVSS_V3", "CVSS_V4"):
+            for entry in severity_entries:
+                score = entry.get("score")
+                if entry.get("type") == want and isinstance(score, str) and score:
+                    cvss_vector = score
+                    break
+            if cvss_vector:
+                break
+        cvss_score = _severity_to_score(severity_label or "")
+
+        cwe_id = _first_osv_cwe(db_specific)
+        references = _osv_reference_urls(rec.get("references") or [])
+        description = rec.get("summary") or rec.get("details") or ""
+        published = rec.get("published") or rec.get("modified") or ""
+
+        rows: list[CveRow] = []
+        for affected in rec.get("affected") or []:
+            if not isinstance(affected, dict):
+                continue
+            package = affected.get("package")
+            if not isinstance(package, dict):
+                package = {}
+            name = package.get("name") or ""
+            if not name:
+                continue
+            bounds = _osv_range_bounds(affected.get("ranges") or [])
+            if bounds is None:
+                continue
+            version_min, version_max, version_max_inclusive, fixed_version = bounds
+            ecosystem = package.get("ecosystem") or ""
+            product = f"{ecosystem}/{name}" if ecosystem else name
+            rows.append(
+                CveRow(
+                    cve_id=cve_id,
+                    product=product,
+                    version_min=version_min,
+                    version_max=version_max,
+                    cvss_score=cvss_score,
+                    description=description,
+                    published_date=published,
+                    source="osv",
+                    ghsa_id=ghsa_id or None,
+                    ecosystem=ecosystem or None,
+                    package_name=name,
+                    version_max_inclusive=version_max_inclusive,
+                    severity_label=severity_label,
+                    cvss_vector=cvss_vector,
+                    cwe_id=cwe_id,
+                    fixed_version=fixed_version or None,
+                    references=references,
+                )
+            )
+        return rows
+
     # -- HTTP helper -----------------------------------------------------------
 
     async def _get_with_backoff(
@@ -636,6 +871,65 @@ class CveSync:
         if last_error is not None:
             raise last_error
         raise httpx.HTTPError("unreachable")
+
+    async def _stream_with_backoff(self, client: httpx.AsyncClient, url: str, dest: Path) -> None:
+        """GET *url* and stream the response body into the file *dest*.
+
+        Mirrors :meth:`_get_with_backoff` statement for statement — same
+        retry schedule (429/5xx: ``backoff_base_seconds`` doubling up to
+        ``backoff_max_retries``; connection errors:
+        ``retry_base_delay_seconds`` doubling up to ``retry_max``) — but
+        the body is streamed to disk instead of buffered in memory, which
+        the OSV dump sizes (hundreds of megabytes) require.  Each attempt
+        truncates *dest*; on exhaustion the last error is re-raised and
+        the caller deletes the partial file.
+        """
+        feed = self._feed
+        backoff_delay = feed.backoff_base_seconds
+        retry_delay = feed.retry_base_delay_seconds
+        last_error: Exception | None = None
+        for attempt in range(feed.backoff_max_retries + 1):
+            try:
+                async with client.stream("GET", url) as resp:
+                    if resp.status_code in (429, *_RETRYABLE_STATUS):
+                        last_error = httpx.HTTPStatusError(
+                            f"HTTP {resp.status_code}", request=resp.request, response=resp
+                        )
+                        if attempt >= feed.backoff_max_retries:
+                            break
+                        log.warning(
+                            "HTTP %d from %s (attempt %d/%d); backing off %.1fs",
+                            resp.status_code,
+                            url,
+                            attempt + 1,
+                            feed.backoff_max_retries,
+                            backoff_delay,
+                        )
+                        await _sleep(backoff_delay)
+                        backoff_delay *= 2
+                        continue
+                    resp.raise_for_status()
+                    with dest.open("wb") as fh:
+                        async for chunk in resp.aiter_bytes():
+                            fh.write(chunk)
+                return
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
+                last_error = exc
+                if attempt >= feed.retry_max:
+                    raise
+                log.warning(
+                    "connection error for %s (attempt %d/%d): %s; retrying in %.1fs",
+                    url,
+                    attempt + 1,
+                    feed.retry_max,
+                    exc,
+                    retry_delay,
+                )
+                await _sleep(retry_delay)
+                retry_delay *= 2
+                continue
+        if last_error is not None:
+            raise last_error
 
 
 def _parse_link_next(link_header: str) -> str | None:
@@ -706,8 +1000,59 @@ def _parse_github_range(raw: str) -> tuple[str, str, bool]:
     return version_min, version_max, version_max_inclusive
 
 
+def _osv_range_bounds(ranges: list[Any]) -> tuple[str, str, bool, str] | None:
+    """Extract ``(version_min, version_max, version_max_inclusive, fixed_version)``
+    from an OSV affected entry's ``ranges``.
+
+    The first range carrying version events decides — ranges of type
+    ``GIT`` name commits rather than versions and are skipped: its first
+    ``introduced`` event is the inclusive lower bound (``"0"``, the OSV
+    spelling of "since the beginning of the ecosystem", means unbounded
+    below), its first ``fixed`` event the exclusive upper bound (also
+    returned as ``fixed_version``), or its first ``last_affected`` event
+    an inclusive upper bound when no fix exists.  Later events of the same
+    range (re-opened or branched versions) do not widen the single range
+    the cache stores per row.
+
+    Returns ``None`` when no range carries version events — discrete
+    ``versions``-only or commit-only records, which the cache's range
+    model cannot represent.
+    """
+    for rng in ranges:
+        if not isinstance(rng, dict) or rng.get("type") == "GIT":
+            continue
+        version_min = ""
+        version_max = ""
+        version_max_inclusive = False
+        fixed_version = ""
+        has_min = False
+        has_max = False
+        for event in rng.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            introduced = event.get("introduced")
+            if isinstance(introduced, str) and introduced and not has_min:
+                version_min = "" if introduced == "0" else introduced
+                has_min = True
+            fixed = event.get("fixed")
+            if isinstance(fixed, str) and fixed and not has_max:
+                version_max = fixed
+                fixed_version = fixed
+                has_max = True
+            last_affected = event.get("last_affected")
+            if isinstance(last_affected, str) and last_affected and not has_max:
+                version_max = last_affected
+                version_max_inclusive = True
+                has_max = True
+        if has_min or has_max:
+            return version_min, version_max, version_max_inclusive, fixed_version
+    return None
+
+
 def _severity_to_score(severity: str) -> float | None:
-    """Map GitHub severity labels to representative CVSS scores."""
+    """Map a feed severity label (GitHub / OSV ``database_specific``) to a
+    representative CVSS score.
+    """
     mapping = {
         "CRITICAL": 9.0,
         "HIGH": 7.5,
@@ -758,6 +1103,24 @@ def _first_nvd_cwe(weaknesses: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def _first_osv_cwe(database_specific: dict[str, Any]) -> str | None:
+    """First real ``CWE-<n>`` id from an OSV record's ``database_specific``.
+
+    GHSA-sourced records carry ``cwe_ids`` (a list); other ecosystems use
+    a singular ``cwe`` string.  Values that do not match ``CWE-<n>``
+    are placeholders and ignored (same rule as :func:`_first_nvd_cwe`).
+    """
+    cwes = database_specific.get("cwe_ids")
+    if isinstance(cwes, list):
+        for cwe in cwes:
+            if isinstance(cwe, str) and _CWE_ID_RE.fullmatch(cwe):
+                return cwe
+    cwe = database_specific.get("cwe")
+    if isinstance(cwe, str) and _CWE_ID_RE.fullmatch(cwe):
+        return cwe
+    return None
+
+
 #: Reference URLs kept per cached CVE.  NVD lists every submitting
 #: source's copy of a URL (dozens for some CVEs); exploit / patch /
 #: vendor-advisory links are ranked first and the rest trimmed to this
@@ -777,6 +1140,36 @@ def _ranked_reference_urls(references: list[dict[str, Any]]) -> tuple[str, ...]:
             continue
         seen.add(url)
         if _RANKED_REFERENCE_TAGS & set(ref.get("tags") or []):
+            ranked.append(url)
+        else:
+            plain.append(url)
+    return tuple((ranked + plain)[:_MAX_FEED_REFERENCES])
+
+
+#: Reference types ranked ahead of the rest for OSV records (patch and
+#: advisory links first — the OSV counterpart of NVD's
+#: Exploit/Patch/Vendor-Advisory ranking).
+_RANKED_OSV_REFERENCE_TYPES = frozenset({"FIX", "ADVISORY"})
+
+
+def _osv_reference_urls(references: list[Any]) -> tuple[str, ...]:
+    """Dedupe OSV reference URLs (first occurrence wins), FIX/ADVISORY first, capped.
+
+    Mirrors :func:`_ranked_reference_urls`: same cap
+    (:data:`_MAX_FEED_REFERENCES`), ranked links first, the rest in
+    feed order.
+    """
+    ranked: list[str] = []
+    plain: list[str] = []
+    seen: set[str] = set()
+    for ref in references:
+        if not isinstance(ref, dict):
+            continue
+        url = ref.get("url", "")
+        if not isinstance(url, str) or not url or url in seen:
+            continue
+        seen.add(url)
+        if ref.get("type") in _RANKED_OSV_REFERENCE_TYPES:
             ranked.append(url)
         else:
             plain.append(url)

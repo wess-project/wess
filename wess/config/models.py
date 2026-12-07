@@ -39,7 +39,7 @@ from wess.config.defaults import ConfigError, default_section_model
 OUTPUT_FORMATS = ("console", "csv", "json", "html")
 
 #: Accepted ``sync-cache --source`` values: which CVE feeds to pull.
-CVE_SOURCES = ("nvd", "github-advisory", "all")
+CVE_SOURCES = ("nvd", "github-advisory", "osv", "all")
 
 #: Storage surfaces the client-side storage audit ships.  ``cookies`` was the
 #: first slice, ``web_storage`` (localStorage/sessionStorage, probed
@@ -388,6 +388,7 @@ class SyncFeedSettings(SectionModel):
 
     nvd_base_url: str = Field(min_length=1)
     github_base_url: str = Field(min_length=1)
+    osv_base_url: str = Field(min_length=1)
 
     nvd_page_size: int = Field(gt=0)
     github_page_size: int = Field(gt=0)
@@ -396,6 +397,8 @@ class SyncFeedSettings(SectionModel):
     nvd_sleep_no_key_seconds: float = Field(ge=0)
     nvd_sleep_with_key_seconds: float = Field(ge=0)
     github_sleep_seconds: float = Field(ge=0)
+    # Sleep between OSV ecosystem-dump downloads (each dump is a large file).
+    osv_sleep_seconds: float = Field(ge=0)
 
     backoff_base_seconds: float = Field(ge=0)
     backoff_max_retries: int = Field(ge=0)

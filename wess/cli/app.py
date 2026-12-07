@@ -6,7 +6,7 @@ Commands:
                 [--max-depth N] [--output-format console|csv|json|html]
                 [--confirm-authorization TEXT_OR_FILE] [-v] [-vv]
     wess show-config [--config PATH]
-    wess sync-cache [--source nvd|github-advisory|all] [--db-path PATH]
+    wess sync-cache [--source nvd|github-advisory|osv|all] [--db-path PATH]
                 [--config PATH] [--fresh/--no-fresh]
 
 Every option below declares the single configuration key it overrides in its
@@ -258,7 +258,7 @@ def sync_cache(
         str | None,
         typer.Option(
             "--source",
-            help="CVE data source: nvd, github-advisory, or all. Defaults to cli.sync_cache.source.",
+            help="CVE data source: nvd, github-advisory, osv, or all. Defaults to cli.sync_cache.source.",
             show_default=False,
         ),
         ConfigKey("cli.sync_cache.source"),
@@ -283,11 +283,12 @@ def sync_cache(
     ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
-    """Sync the local CVE cache from NVD and/or GitHub Advisory.
+    """Sync the local CVE cache from NVD, GitHub Advisory and/or OSV.
 
     By default, a previously interrupted run is resumed from its stored
-    checkpoint (last successfully downloaded page).  Use --fresh to force
-    a full re-sync from page 1.
+    checkpoint (last successfully downloaded page; for OSV, the last
+    completed ecosystem dump).  Use --fresh to force a full re-sync from
+    page 1.
 
     Which feeds to run and whether to resume come from the ``cli.sync_cache``
     section; endpoints, page sizes, inter-page delays and retry budgets come
@@ -320,7 +321,12 @@ def sync_cache(
     )
 
     def progress(src: str, page: int, total: int | None, done: bool) -> None:
-        count = f" (…{total} results)" if total else ""
+        if not total:
+            count = ""
+        elif src == "osv":
+            count = f" (…{total} ecosystems)"
+        else:
+            count = f" (…{total} results)"
         if done:
             console.print(f"[green]  ✓ {src}: page {page} downloaded{count}[/green]")
         else:
@@ -329,7 +335,7 @@ def sync_cache(
     resume = not cfg.cli.sync_cache.fresh
     console.print(f"[bold]Syncing CVE cache[/bold] (source={sync_source}, db={db_path_resolved})")
     if resume:
-        for src in ("nvd", "github-advisory"):
+        for src in ("nvd", "github-advisory", "osv"):
             if sync_source in (src, "all"):
                 point = db.get_resume_point(src)
                 if point is not None:
@@ -338,6 +344,8 @@ def sync_cache(
                             f"[yellow]resuming {src} from startIndex={point[0]} "
                             f"(page {point[0] // cfg.cache.sync.nvd_page_size + 1})[/yellow]"
                         )
+                    elif src == "osv" and point[0] is not None:
+                        console.print(f"[yellow]resuming {src} from ecosystem {point[0] + 1}[/yellow]")
                     elif point[1]:
                         console.print(f"[yellow]resuming {src} from stored cursor[/yellow]")
     else:
@@ -405,9 +413,9 @@ def sync_cache(
         console.print("[dim]sources:[/dim] " + ", ".join(f"{src}={n}" for src, n in sorted(by_source.items())))
     if sample_row is not None:
         urls = [sample_row.nvd_url()] if sample_row.is_cve else []
-        gh_url = sample_row.github_advisory_url()
-        if gh_url:
-            urls.append(gh_url)
+        for url in (sample_row.github_advisory_url(), sample_row.osv_url()):
+            if url:
+                urls.append(url)
         if urls:
             console.print(f"[dim]e.g. {sample_row.cve_id} → {urls[0]}[/dim]")
             for extra in urls[1:]:

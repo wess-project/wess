@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +39,15 @@ def _nvd_args(db_file: Path, config: str, *extra: str) -> list[str]:
 
 def _nvd_page(vulns: list[dict[str, Any]], total: int) -> dict[str, Any]:
     return {"totalResults": total, "vulnerabilities": vulns}
+
+
+def _osv_zip(*records: dict[str, Any]) -> bytes:
+    """Build an in-memory OSV ecosystem dump (``all.zip``) from records."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for rec in records:
+            zf.writestr(f"{rec.get('id', 'rec')}.json", json.dumps(rec))
+    return buf.getvalue()
 
 
 # Mutable holder so a single ``__init__`` patch can serve whichever handler the
@@ -209,6 +221,45 @@ class TestSyncCacheCLI:
         assert result.exit_code == 0
         assert requested == ["https://nvd.example.test/cves?resultsPerPage=7&startIndex=0"]
 
+    def test_successful_osv_sync(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        db_file = tmp_path / "test.db"
+        rec = {
+            "id": "GHSA-aaaa-bbbb-cccc",
+            "aliases": ["CVE-2024-0001"],
+            "affected": [
+                {
+                    "package": {"name": "requests", "ecosystem": "PyPI"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.31.0"}]}],
+                }
+            ],
+        }
+        zip_bytes = _osv_zip(rec)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=zip_bytes)
+
+        _mock_http(monkeypatch, handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "osv", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+        # Progress lines count ecosystems, not results.
+        assert "osv: downloading page 1 (…1 ecosystems)" in result.output
+        assert "✓ osv: page 1 downloaded (…1 ecosystems)" in result.output
+        assert "Total CVEs in cache: 1" in result.output
+        assert "sources: osv=1" in result.output
+        # The provenance sample prints every derivable source URL.
+        assert "https://nvd.nist.gov/vuln/detail/CVE-2024-0001" in result.output
+        assert "https://github.com/advisories/GHSA-aaaa-bbbb-cccc" in result.output
+        assert "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc" in result.output
+
+        with CveDatabase(db_file) as db:
+            rows = db.lookup_cves("PyPI/requests", "2.0")
+        assert len(rows) == 1
+        assert rows[0].source == "osv"
+        assert rows[0].cve_id == "CVE-2024-0001"
+
 
 class TestSyncCacheResume:
     """Resuming a previously interrupted sync-cache run."""
@@ -367,6 +418,10 @@ class TestSyncCacheResume:
             url = str(request.url)
             if "nvd.nist.gov" in url:
                 return httpx.Response(200, json=nvd_page)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip())
             gh_seen.append(url)
             if url == url2:
                 return httpx.Response(500, text="interrupted")
@@ -395,6 +450,10 @@ class TestSyncCacheResume:
             if "nvd.nist.gov" in url:
                 nvd_seen.append(int(request.url.params["startIndex"]))
                 return httpx.Response(200, json=nvd_page)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip())
             gh_seen.append(url)
             headers = {"Link": next_link[url]} if url in next_link else {}
             return httpx.Response(200, json=pages[url], headers=headers)
@@ -414,3 +473,50 @@ class TestSyncCacheResume:
         with CveDatabase(db_file) as db:
             assert db.count_cves() == 3
             assert db.get_resume_point("github-advisory") is None
+
+    def test_osv_resume_skips_completed_ecosystems(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        db_file = tmp_path / "test.db"
+        base = "https://storage.googleapis.com/osv-vulnerabilities"
+
+        # Run 1: Alpha completes, Beta is interrupted (500 after retries).
+        zips: list[str] = []
+
+        def interrupting_handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="Alpha\nBeta\n")
+            zips.append(url)
+            if url.endswith("Beta/all.zip"):
+                return httpx.Response(500, text="interrupted")
+            return httpx.Response(200, content=_osv_zip())
+
+        _mock_http(monkeypatch, interrupting_handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "osv", "--db-path", str(db_file)])
+        assert result.exit_code == 2  # interrupted run reports an error
+        # Alpha succeeds once; Beta is retried 5 times (1 initial + 5 retries) then fails.
+        assert zips == [f"{base}/Alpha/all.zip"] + [f"{base}/Beta/all.zip"] * 6
+
+        with CveDatabase(db_file) as db:
+            assert db.get_sync_state("osv") == ("", "")  # interrupted: no completion marker
+            # One ecosystem completed before the interruption.
+            assert db.get_resume_point("osv") == (1, None)
+
+        # Run 2 (default = auto-resume): Beta must be re-downloaded, Alpha skipped.
+        zips.clear()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="Alpha\nBeta\n")
+            zips.append(url)
+            return httpx.Response(200, content=_osv_zip())
+
+        _mock_http(monkeypatch, handler)
+        result = runner.invoke(app, ["sync-cache", "--source", "osv", "--db-path", str(db_file)])
+        assert result.exit_code == 0
+        assert zips == [f"{base}/Beta/all.zip"]
+        assert "resuming osv from ecosystem 2" in result.output
+
+        with CveDatabase(db_file) as db:
+            assert db.get_sync_state("osv") is not None
+            assert db.get_resume_point("osv") is None

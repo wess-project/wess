@@ -23,7 +23,7 @@ class CveDetail:
 
     cve_id: str
     product: str  # canonical cache product string the lookup resolved to
-    source: str  # feed provenance as cached ("nvd", "github-advisory", "nvd+github-advisory")
+    source: str  # feed provenance as cached ("nvd", "github-advisory", "osv", or "+"-joined accumulations)
     version_min: str = ""
     version_max: str = ""
     version_max_inclusive: bool = False

@@ -50,7 +50,7 @@ wess/
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
 │   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance)
-│   │   └── sync.py         # NVD + GitHub Advisory fetchers (settings injected, no config reads)
+│   │   └── sync.py         # NVD + GitHub Advisory + OSV fetchers (settings injected, no config reads)
 │   └── utils/
 │       ├── __init__.py
 │       └── logging.py      # Rich console + logging setup
@@ -102,7 +102,7 @@ wess/
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
     ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
     ├── test_db_models.py   # CveDatabase schema, upsert, lookup, sync state
-    ├── test_sync.py        # NVD + GitHub Advisory sync (mocked HTTP)
+    ├── test_sync.py        # NVD + GitHub Advisory + OSV sync (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
     ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + Python matcher mirror + JWT tests
@@ -295,17 +295,21 @@ flag — they describe the scanned page's own context.
 
 `cve_match` findings also carry a `references` list of source URLs
 reconstructed from the cached CVE identifiers: the NVD detail page
-(`https://nvd.nist.gov/vuln/detail/<CVE-ID>`, omitted for GHSA-keyed
+(`https://nvd.nist.gov/vuln/detail/<CVE-ID>`, omitted for advisory-keyed
 rows), the GitHub Advisory (`https://github.com/advisories/<GHSA-ID>`)
-when the cache has a GHSA id, and the reference URLs the feeds shipped
-(`"references"` column, deduplicated against the synthesized links). The
-finding detail additionally names the CWE, the first patched version and
-the EPSS score when the cache carries them. All four formats render
-them: the console prints a `refs:` line per finding, CSV a
-`; `-separated `references` column, JSON a `references` array, and HTML
-a `References` column of clickable links labelled `CVE-…` / `GHSA-…`.
-Findings without CVE provenance (secrets, `vuln_header`, `vuln_path`)
-carry no references.
+and the OSV page (`https://osv.dev/vulnerability/<ID>`) when the cache
+has a GHSA or advisory id, and the reference URLs the feeds shipped
+(`"references"` column, deduplicated against the synthesized links;
+dead `osvdb.org` citations from pre-2016 CVE records are replaced with
+the OSV page for the CVE id in every format). The finding detail
+additionally names the CWE, the first patched version and the EPSS score
+when the cache carries them. All four formats render them: the console
+prints a `refs:` line per finding, CSV a `; `-separated `references`
+column, JSON a `references` array, and HTML a `References` column of
+clickable links labelled by their identifier (`CVE-…`, `GHSA-…`,
+`PYSEC-…`, …) with a source prefix where it is known — `[NVD]`, `[OSV]`
+or `[GHA]`. Findings without CVE provenance (secrets, `vuln_header`,
+`vuln_path`) carry no references.
 
 `cve_match` findings additionally carry the full structured CVE record
 behind the match (`wess/core/cve.py`): CVE id, canonical product, feed
@@ -383,12 +387,13 @@ uv run wess show-config --config my-config.yaml
 
 ### `wess sync-cache`
 
-Sync the local CVE cache from NVD and/or GitHub Advisory into a SQLite
-database (`~/.wess/cve_cache.db` by default).
+Sync the local CVE cache from NVD, GitHub Advisory and/or OSV into a
+SQLite database (`~/.wess/cve_cache.db` by default).
 
 ```bash
 uv run wess sync-cache --source nvd
 uv run wess sync-cache --source github-advisory
+uv run wess sync-cache --source osv
 uv run wess sync-cache --source all          # default
 uv run wess sync-cache --source nvd --db-path /tmp/my-cache.db
 uv run wess sync-cache --config feed-tuning.yaml
@@ -396,7 +401,7 @@ uv run wess sync-cache --config feed-tuning.yaml
 
 | Option | Description |
 |---|---|
-| `--source SOURCE` | `nvd`, `github-advisory`, or `all` (default) |
+| `--source SOURCE` | `nvd`, `github-advisory`, `osv`, or `all` (default) |
 | `--db-path PATH` | Override the cache DB path (default: `~/.wess/cve_cache.db`) |
 | `--config PATH` | YAML config file; feeds the `cache.sync` tuning knobs below (partial sections are merged field by field, see [docs/config.md](docs/config.md)) |
 | `--fresh` | Start from the first page and discard any stored resume checkpoint |
@@ -411,7 +416,8 @@ uv run wess sync-cache --config feed-tuning.yaml
 (`nvd: downloading page 3 (…25000 results) …`) and once when it has been
 fetched and written to the cache (`✓ nvd: page 3 downloaded (…25000
 results)`), so the console always shows whether the current page is still
-in flight or already done.
+in flight or already done. For OSV a page is one ecosystem dump, counted
+in ecosystems (`osv: downloading page 1 (…48 ecosystems)`).
 
 **Retry and resume.** Transient failures — HTTP 5xx responses, connection
 errors, and timeouts — are retried automatically with exponential backoff
@@ -422,7 +428,8 @@ Sync Result table and a `WARNING` log line that names the failing page,
 the HTTP status (if any), and the underlying exception. Because progress is
 checkpointed per page, re-running `sync-cache` resumes from the last
 successfully written page — no data is lost and already-fetched pages are
-not re-downloaded.
+not re-downloaded (for OSV, per ecosystem dump: the interrupted dump is
+re-downloaded, completed ones are skipped).
 
 Endpoints, page sizes, per-page sleeps and both retry schedules are
 configuration, under `cache.sync` (full field list:
@@ -437,6 +444,7 @@ cache:
     nvd_sleep_no_key_seconds: 2.5
     nvd_sleep_with_key_seconds: 0.15
     github_sleep_seconds: 3.1
+    osv_sleep_seconds: 1.0
     backoff_base_seconds: 6.0
     backoff_max_retries: 5
 ```
@@ -446,35 +454,42 @@ exit code 2 and name the offending field, e.g. `cache.sync.nvd_page_size`.
 
 By default, re-running `sync-cache` against the same `--db-path` picks up
 where the last run left off: NVD resumes from the stored `startIndex`,
-GitHub Advisory from the stored `rel="next"` cursor. The CLI prints a
-`resuming …` line when it does. Pass `--fresh` to force a full re-sync from
-page 1 and clear the checkpoint. A completed run clears its checkpoint
-automatically, so the next run starts fresh regardless.
+GitHub Advisory from the stored `rel="next"` cursor, OSV skips the
+ecosystems already completed. The CLI prints a `resuming …` line when it
+does. Pass `--fresh` to force a full re-sync from page 1 and clear the
+checkpoint. A completed run clears its checkpoint automatically, so the
+next run starts fresh regardless.
 
 **Source traceability.** Every cached row records which feed(s) reported
-the CVE in a `source` column: `nvd`, `github-advisory`, or
-`nvd+github-advisory` when the same CVE id is present in both feeds
-(enrichment stored by one feed survives a plain re-sync of the other —
-columns are merged, never blanked). GitHub advisory rows also store their
+the CVE in a `source` column: `nvd`, `github-advisory`, `osv`, or a
+`+`-joined combination in feed order (`nvd+github-advisory`, `nvd+osv`,
+`github-advisory+osv`, `nvd+github-advisory+osv`) when the same CVE id
+arrives from several feeds (enrichment stored by one feed survives a
+plain re-sync of another — columns are merged, never blanked). GitHub
+rows — and OSV records with a GHSA-shaped id — also store their
 `ghsa_id` (e.g. `GHSA-abcd-efgh-ijkl`); the detail URLs are reconstructed
 in the application layer from these identifiers:
 
 ```python
 row.nvd_url()  # https://nvd.nist.gov/vuln/detail/CVE-2024-0001
 row.github_advisory_url()  # https://github.com/advisories/GHSA-abcd-efgh-ijkl (None without ghsa_id)
+row.osv_url()  # https://osv.dev/vulnerability/GHSA-abcd-efgh-ijkl (None for CVE-only rows)
 ```
 
 Advisories that do not have a CVE id yet are still cached — under their
-`GHSA` id. `row.is_cve` distinguishes the two kinds; report builders skip
-the NVD link for GHSA-keyed rows. Rejected NVD entries (`vulnStatus:
-Rejected`) and withdrawn advisories (`withdrawn_at`) are never stored.
+own advisory id (`GHSA-…`, or `PYSEC-…` / `GO-…` / … for OSV records
+without a CVE alias). `row.is_cve` distinguishes the two kinds; report
+builders skip the NVD link for advisory-keyed rows. Rejected NVD entries
+(`vulnStatus: Rejected`), withdrawn GitHub advisories (`withdrawn_at`)
+and withdrawn OSV records are never stored.
 
 Beyond the synthesized links the cache keeps the feeds' own reference URLs
-(NVD's reference list, the advisory `html_url`) in a newline-joined
-`"references"` column, ranked so exploit/patch/vendor-advisory links come
-first and capped at 10. Scan reports reuse everything above: every
-`cve_match` finding's `references` list is built from them (see [Output
-formats](#output-formats)).
+(NVD's reference list, the GitHub advisory `html_url`, OSV's reference
+list) in a newline-joined `"references"` column, ranked so the most
+actionable links come first (NVD: exploit/patch/vendor-advisory; OSV:
+`FIX`/`ADVISORY`) and capped at 10. Scan reports reuse everything above:
+every `cve_match` finding's `references` list is built from them (see
+[Output formats](#output-formats)).
 
 After a sync, the CLI prints a provenance summary (per-source row counts
 plus a sample row with its reconstructed URLs).
@@ -582,7 +597,7 @@ Constraints enforced per field:
 | `storage.quota_usage_threshold` | number >= 0 and <= 1 |
 | `storage.lazy_probe_settle_ms` | integer >= 0 |
 | `cli.scan.output_format` | one of `console`, `csv`, `json`, `html` |
-| `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `all` |
+| `cli.sync_cache.source` | one of `nvd`, `github-advisory`, `osv`, `all` |
 
 ## How It Works (v0.2)
 
@@ -665,7 +680,8 @@ Constraints enforced per field:
      a version adjacent to a range boundary (±1 patch)
      yields an informational `cve_match` (confidence 0.4). Each
      `cve_match` carries `references` — the NVD detail URL, the cached
-     GitHub Advisory URL, and any feed-shipped reference URLs — and a
+     GitHub Advisory URL, the OSV page for advisory ids, and any
+     feed-shipped reference URLs — and a
      structured `cve` detail record (CVSS score/vector, CWE, EPSS,
      affected range, fixed version, package identifiers); both are shown
      in every report format. Without a cache DB the scan still emits header and

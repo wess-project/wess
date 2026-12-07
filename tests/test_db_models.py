@@ -110,6 +110,43 @@ class TestProvenance:
         assert rows[0].source == "nvd"
         assert rows[0].description == "v2"
 
+    def test_dual_source_nvd_then_osv(self, db: CveDatabase) -> None:
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "NVD desc", "", "nvd")])
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "OSV desc", "", "osv")])
+        rows = db.lookup_cves("P", "1.0")
+        assert len(rows) == 1
+        assert rows[0].source == "nvd+osv"
+
+    def test_dual_source_osv_then_github(self, db: CveDatabase) -> None:
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "OSV desc", "", "osv")])
+        db.upsert_cves(
+            [CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")]
+        )
+        rows = db.lookup_cves("P", "1.0")
+        assert len(rows) == 1
+        assert rows[0].source == "github-advisory+osv"
+        assert rows[0].ghsa_id == "GHSA-abcd-efgh-ijkl"
+
+    def test_triple_source_accumulates_in_feed_order(self, db: CveDatabase) -> None:
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "O", "", "osv")])
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "G", "", "github-advisory", "GHSA-abcd-efgh-ijkl")])
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "N", "", "nvd")])
+        rows = db.lookup_cves("P", "1.0")
+        assert rows[0].source == "nvd+github-advisory+osv"
+
+    def test_existing_pair_kept_when_third_feed_arrives(self, db: CveDatabase) -> None:
+        """A re-sync of a feed already in the pair keeps the spelling; the
+        third feed upgrades it only when it actually arrives."""
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "N", "", "nvd")])
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "G", "", "github-advisory", "GHSA-abcd-efgh-ijkl")])
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "N v2", "", "nvd")])
+        rows = db.lookup_cves("P", "1.0")
+        assert rows[0].source == "nvd+github-advisory"
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "O", "", "osv")])
+        rows = db.lookup_cves("P", "1.0")
+        assert rows[0].source == "nvd+github-advisory+osv"
+        assert rows[0].ghsa_id == "GHSA-abcd-efgh-ijkl"
+
     def test_nvd_url(self) -> None:
         row = CveRow("CVE-2024-0001", "P", "", "", None, "", "", "nvd")
         assert row.nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"
@@ -121,6 +158,18 @@ class TestProvenance:
     def test_github_advisory_url_none_without_ghsa(self) -> None:
         row = CveRow("CVE-2024-0001", "P", "", "", None, "", "", "nvd")
         assert row.github_advisory_url() is None
+
+    def test_osv_url_from_ghsa(self) -> None:
+        row = CveRow("CVE-2024-0001", "P", "", "", None, "", "", "github-advisory", "GHSA-abcd-efgh-ijkl")
+        assert row.osv_url() == "https://osv.dev/vulnerability/GHSA-abcd-efgh-ijkl"
+
+    def test_osv_url_from_advisory_keyed_row(self) -> None:
+        row = CveRow("PYSEC-2024-0001", "P", "", "", None, "", "", "osv")
+        assert row.osv_url() == "https://osv.dev/vulnerability/PYSEC-2024-0001"
+
+    def test_osv_url_none_for_cve_only_row(self) -> None:
+        row = CveRow("CVE-2024-0001", "P", "", "", None, "", "", "nvd")
+        assert row.osv_url() is None
 
 
 class TestLookup:

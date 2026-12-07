@@ -4,7 +4,7 @@ The cache stores one row per ``(cve_id, product)`` pair so that a CVE
 affecting several products (or the same product in several version
 ranges) is represented completely.  Product identity is normalised:
 NVD rows carry the CPE ``vendor``/``product_name`` (product string
-``"vendor product_name"``), GitHub rows carry ``ecosystem``/
+``"vendor product_name"``), GitHub and OSV rows carry ``ecosystem``/
 ``package_name`` (product string ``"ecosystem/name"``), and
 :meth:`CveDatabase.resolve_product` maps a header token (e.g. ``Apache``)
 to the canonical product string with a targeted query per token against
@@ -13,6 +13,9 @@ the connection).  A bare
 vendor token is only mapped when unambiguous (flagship product or the
 vendor's single product); ambiguous vendors such as ``apache`` resolve
 through curated server-header tokens instead of an arbitrary product.
+Rows carry their feed provenance in ``source`` (``nvd``,
+``github-advisory``, ``osv``, or a ``+``-joined accumulation of the
+feeds that reported the same ``(cve_id, product)``).
 
 Version-range convention (applied in :meth:`CveDatabase.lookup_cves`):
 
@@ -146,10 +149,11 @@ class CveRow:
     def is_cve(self) -> bool:
         """True when :attr:`cve_id` is a real CVE id.
 
-        Advisories that exist only in the GitHub Advisory feed (no CVE
-        was ever assigned) are cached under their ``GHSA-...`` id, so
-        ``cve_id`` is not always CVE-shaped; feed URLs keyed on the CVE
-        id (the NVD detail page) must not be built for those rows.
+        Advisories that exist only under an ecosystem id (no CVE was ever
+        assigned — a GitHub Advisory ``GHSA-…`` or an OSV record
+        ``PYSEC-…`` / ``GO-…`` / ``GHSA-…``) are cached under that id, so
+        ``cve_id`` is not always CVE-shaped; feed URLs keyed on the CVE id
+        (the NVD detail page) must not be built for those rows.
         """
         return self.cve_id.startswith("CVE-")
 
@@ -162,6 +166,21 @@ class CveRow:
         if not self.ghsa_id:
             return None
         return f"https://github.com/advisories/{self.ghsa_id}"
+
+    def osv_url(self) -> str | None:
+        """OSV detail URL, or ``None`` when no OSV id is derivable.
+
+        OSV keys records by their ecosystem id (``GHSA-…``, ``PYSEC-…``,
+        ``GO-…``) or by a bare ``CVE-…`` for converted NVD records, and the
+        derivable id is the stored ``ghsa_id`` or — for rows cached under
+        an advisory id rather than a CVE — the ``cve_id`` itself.  A
+        CVE-shaped id with no GHSA id names no OSV record.
+        """
+        if self.ghsa_id:
+            return f"https://osv.dev/vulnerability/{self.ghsa_id}"
+        if not self.is_cve:
+            return f"https://osv.dev/vulnerability/{self.cve_id}"
+        return None
 
 
 def _parse_version(version: str) -> Any:
@@ -291,12 +310,15 @@ class CveDatabase:
         """Insert or update *rows*; returns the number of rows written.
 
         Conflicts are on ``(cve_id, product)``.  When the same row arrives
-        from both feeds, ``source`` is merged to ``nvd+github-advisory``
-        and ``ghsa_id`` is retained from whichever feed supplied it.
-        Feed-specific enrichment (``cwe_id``, ``cwe_name``,
-        ``fixed_version``, EPSS) is merged with ``COALESCE`` so a re-sync
-        from the feed that lacks the field does not blank the value the
-        other feed provided.
+        from several feeds, ``source`` accumulates them in feed order
+        (``nvd``, ``github-advisory``, ``osv``): two feeds give
+        ``nvd+github-advisory`` / ``nvd+osv`` / ``github-advisory+osv``,
+        all three give ``nvd+github-advisory+osv``; a feed whose token is
+        already in the stored value keeps it unchanged, and ``ghsa_id`` is
+        retained from whichever feed supplied it.  Feed-specific enrichment
+        (``cwe_id``, ``cwe_name``, ``fixed_version``, EPSS) is merged with
+        ``COALESCE`` so a re-sync from the feed that lacks the field does
+        not blank the value the other feed provided.
         """
         if not rows:
             return 0
@@ -325,10 +347,16 @@ class CveDatabase:
                 epss_percentile = COALESCE(excluded.epss_percentile, server_cves.epss_percentile),
                 "references" = COALESCE(excluded."references", server_cves."references"),
                 source = CASE
-                    WHEN server_cves.source = 'nvd+github-advisory' THEN 'nvd+github-advisory'
+                    WHEN server_cves.source = excluded.source THEN server_cves.source
+                    WHEN instr('+' || server_cves.source || '+',
+                                '+' || excluded.source || '+') > 0 THEN server_cves.source
+                    WHEN instr(server_cves.source, '+') > 0 THEN 'nvd+github-advisory+osv'
                     WHEN server_cves.source = 'nvd' AND excluded.source = 'github-advisory' THEN 'nvd+github-advisory'
                     WHEN server_cves.source = 'github-advisory' AND excluded.source = 'nvd' THEN 'nvd+github-advisory'
-                    WHEN server_cves.source = excluded.source THEN server_cves.source
+                    WHEN server_cves.source = 'nvd' AND excluded.source = 'osv' THEN 'nvd+osv'
+                    WHEN server_cves.source = 'osv' AND excluded.source = 'nvd' THEN 'nvd+osv'
+                    WHEN server_cves.source = 'github-advisory' AND excluded.source = 'osv' THEN 'github-advisory+osv'
+                    WHEN server_cves.source = 'osv' AND excluded.source = 'github-advisory' THEN 'github-advisory+osv'
                     ELSE excluded.source
                 END,
                 ghsa_id = COALESCE(excluded.ghsa_id, server_cves.ghsa_id)
@@ -467,9 +495,10 @@ class CveDatabase:
 
         The tuple is ``(resume_start_index, resume_next_url)``.  For NVD,
         ``resume_start_index`` is the ``startIndex`` of the next page to
-        fetch; for GitHub Advisory it is the number of pages already
-        completed.  ``resume_next_url`` is the GitHub ``rel="next"``
-        cursor.  Returns ``None`` when no checkpoint is stored.
+        fetch; for GitHub Advisory and OSV it is the number of pages (OSV:
+        ecosystem dumps) already completed.  ``resume_next_url`` is the
+        GitHub ``rel="next"`` cursor.  Returns ``None`` when no checkpoint
+        is stored.
         """
         row = self._conn.execute(
             "SELECT resume_start_index, resume_next_url FROM sync_state WHERE source = ?", (source,)

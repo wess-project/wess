@@ -544,12 +544,18 @@ class TestRenderHtml:
             references=(
                 "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
                 "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
+                "https://osv.dev/vulnerability/CVE-2024-0001",
+                "https://sec.example/details/CVE-2020-1234",
             )
         )
         html = render_html([f], "https://example.com")
         assert "<th>References</th>" in html
-        assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2024-0001">CVE-2024-0001</a>' in html
-        assert '<a href="https://github.com/advisories/GHSA-aaaa-bbbb-cccc">GHSA-aaaa-bbbb-cccc</a>' in html
+        # Known feed sources carry their bracketed prefix …
+        assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2024-0001">[NVD] CVE-2024-0001</a>' in html
+        assert '<a href="https://github.com/advisories/GHSA-aaaa-bbbb-cccc">[GHA] GHSA-aaaa-bbbb-cccc</a>' in html
+        assert '<a href="https://osv.dev/vulnerability/CVE-2024-0001">[OSV] CVE-2024-0001</a>' in html
+        # … every other link keeps its bare identifier.
+        assert '<a href="https://sec.example/details/CVE-2020-1234">CVE-2020-1234</a>' in html
 
     def test_references_empty_placeholder(self) -> None:
         html = render_html([make_finding()], "https://example.com")
@@ -626,6 +632,51 @@ class TestRenderHtml:
         assert "cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" in html
         # The inventory table stays static: no sort ranks leak into it.
         assert html.count("<td data-sort=") == 2
+
+
+class TestOsvProvenance:
+    """OSV provenance (source value + osv.dev references) renders in every format."""
+
+    @staticmethod
+    def make_osv_finding() -> Finding:
+        cve = make_cve(
+            source="nvd+osv",
+            ghsa_id=None,
+            ecosystem="PyPI",
+            package_name="requests",
+            vendor=None,
+            product_name=None,
+            cpe_uri=None,
+        )
+        return make_finding(
+            finding_type="cve_match",
+            cve=cve,
+            references=(
+                "https://nvd.nist.gov/vuln/detail/CVE-2024-0099",
+                "https://osv.dev/vulnerability/PYSEC-2024-0099",
+            ),
+        )
+
+    def test_console_shows_feed_and_osv_reference(self) -> None:
+        console = Console(record=True, file=None, width=400)
+        render_console([self.make_osv_finding()], console)
+        text = console.export_text()
+        assert "feed=nvd+osv" in text
+        assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in text
+
+    def test_csv_shows_cve_source_and_osv_reference(self) -> None:
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([self.make_osv_finding()])))))
+        assert row["cve_source"] == "nvd+osv"
+        assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in row["references"]
+
+    def test_json_shows_cve_source_and_osv_reference(self) -> None:
+        data = json.loads(render_json([self.make_osv_finding()]))["findings"][0]
+        assert data["cve"]["source"] == "nvd+osv"
+        assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in data["references"]
+
+    def test_html_links_osv_reference(self) -> None:
+        html = render_html([self.make_osv_finding()], "https://example.com")
+        assert '<a href="https://osv.dev/vulnerability/PYSEC-2024-0099">[OSV] PYSEC-2024-0099</a>' in html
 
 
 class TestRenderReport:

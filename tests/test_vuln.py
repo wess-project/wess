@@ -353,7 +353,8 @@ class TestCveLookup:
         assert cve_findings[0].references == ("https://nvd.nist.gov/vuln/detail/CVE-2024-0001",)
 
     async def test_github_advisory_reference_included(self, db: CveDatabase) -> None:
-        # CVE-2024-0005 is cached with a ghsa_id: both source URLs are attached.
+        # CVE-2024-0005 is cached with a ghsa_id: the NVD, GitHub Advisory
+        # and OSV pages for its identifiers are all attached.
         matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "Apache/2.5.5"})]
 
@@ -363,6 +364,7 @@ class TestCveLookup:
         assert cve_findings[0].references == (
             "https://nvd.nist.gov/vuln/detail/CVE-2024-0005",
             "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
+            "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc",
         )
 
     async def test_header_finding_has_no_references(self, db: CveDatabase) -> None:
@@ -598,8 +600,33 @@ class TestCveEnrichment:
         assert cve_findings[0].references == (
             "https://nvd.nist.gov/vuln/detail/CVE-2024-0099",
             "https://github.com/advisories/GHSA-cccc-dddd-eeee",
+            "https://osv.dev/vulnerability/GHSA-cccc-dddd-eeee",
             "https://bug.example/1",
             "https://cert.example/advisory",
+        )
+
+    async def test_osvdb_citation_replaced_with_osv_page(self, db: CveDatabase) -> None:
+        """Dead osvdb.org citations become the osv.dev page for the row's id."""
+        db.upsert_cves(
+            [
+                self._enriched_row(
+                    references=(
+                        "http://www.osvdb.org/195",
+                        "https://osvdb.org/891",
+                        "https://sec.example/keep",
+                    ),
+                )
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+
+        findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.49"})])
+        cve_findings = [f for f in findings if f.finding_type == "cve_match" and "CVE-2024-0099" in f.detail]
+        # Both osvdb spellings collapse to the one osv.dev page for the CVE id.
+        assert cve_findings[0].references == (
+            "https://nvd.nist.gov/vuln/detail/CVE-2024-0099",
+            "https://osv.dev/vulnerability/CVE-2024-0099",
+            "https://sec.example/keep",
         )
 
     async def test_ghsa_keyed_row_omits_nvd_url(self, db: CveDatabase) -> None:
@@ -620,8 +647,12 @@ class TestCveEnrichment:
         findings = matcher.match([make_record(response_headers={"Server": "Apache/2.4.60"})])
         cve_findings = [f for f in findings if f.finding_type == "cve_match" and "GHSA-ffff-gggg-hhhh" in f.detail]
         assert len(cve_findings) == 1
-        # The advisory URL appears once (row URL + feed URL dedupe).
-        assert cve_findings[0].references == ("https://github.com/advisories/GHSA-ffff-gggg-hhhh",)
+        # The advisory URL appears once (row URL + feed URL dedupe); the OSV
+        # page for the same id is attached.
+        assert cve_findings[0].references == (
+            "https://github.com/advisories/GHSA-ffff-gggg-hhhh",
+            "https://osv.dev/vulnerability/GHSA-ffff-gggg-hhhh",
+        )
 
     async def test_duplicate_feed_url_not_repeated(self, db: CveDatabase) -> None:
         db.upsert_cves(
@@ -639,6 +670,7 @@ class TestCveEnrichment:
         assert cve_findings[0].references == (
             "https://nvd.nist.gov/vuln/detail/CVE-2024-0099",
             "https://github.com/advisories/GHSA-cccc-dddd-eeee",
+            "https://osv.dev/vulnerability/GHSA-cccc-dddd-eeee",
         )
 
     async def test_in_range_finding_carries_cve_detail(self, db: CveDatabase) -> None:

@@ -308,7 +308,7 @@ option you left out.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `source` | str | `all` | Feed(s) to sync: `nvd`, `github-advisory` or `all`. Flag: `sync-cache --source`. |
+| `source` | str | `all` | Feed(s) to sync: `nvd`, `github-advisory`, `osv` or `all`. Flag: `sync-cache --source`. |
 | `fresh` | bool | `false` | `true` ignores the stored resume checkpoint and starts the sync from page 1. Flag: `sync-cache --fresh`. |
 
 `--verbose` (a count) and `--confirm-authorization` (a one-time
@@ -324,7 +324,7 @@ offline by `wess scan` for `cve_match` findings.
 |---|---|---|---|
 | `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded when the config is read (`CacheConfig`), so scans and syncs always open the same file. At scan start the DB is opened if it exists; a missing file means no CVE lookups (header and path findings still work). A corrupt or locked file is logged as a warning and the scan degrades to no CVE lookups. |
 | `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent, the rate limit rises from 5 to 50 requests/5s, and the NVD inter-page sleep switches from `nvd_sleep_no_key_seconds` to `nvd_sleep_with_key_seconds`. Obtain a key at https://nvd.nist.gov/developers. |
-| `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD or GitHub Advisory. |
+| `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD, GitHub Advisory or OSV. |
 | `sync` | `SyncFeedSettings` | see below | Feed endpoints and rate-limit tuning for `wess sync-cache`. |
 
 ### `cache.sync` (`SyncFeedSettings`)
@@ -345,11 +345,13 @@ time naming the full dotted path (e.g. `cache.sync.nvd_page_size`).
 |---|---|---|---|
 | `nvd_base_url` | str | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD 2.0 endpoint. Override for a mirror or proxy; the request adds `resultsPerPage` and `startIndex` (plus `lastModDate` on an incremental run). |
 | `github_base_url` | str | `https://api.github.com/advisories` | GitHub Advisory endpoint; the first request is `<base_url>?per_page=<github_page_size>`, later pages follow the `rel="next"` cursor. |
+| `osv_base_url` | str | `https://storage.googleapis.com/osv-vulnerabilities` | OSV dump bucket. The first request is `<base_url>/ecosystems.txt` (the ecosystem list), then one `<base_url>/<ecosystem>/all.zip` download per ecosystem (the name URL-quoted). Override for a mirror; never point it at the bucket root's `all.zip` (gigabytes). |
 | `nvd_page_size` | int | `2000` | `resultsPerPage` for NVD requests. Larger → fewer requests (and fewer resume checkpoints), but each request is slower and a mid-page failure costs more rework. NVD caps the value it will serve. |
 | `github_page_size` | int | `100` | `per_page` for the first GitHub request. |
 | `nvd_sleep_no_key_seconds` | float | `2.5` | Sleep between NVD pages without an API key (NVD allows 5 requests / 5 s). Lower it only if you accept 429s handled by the backoff below. |
 | `nvd_sleep_with_key_seconds` | float | `0.15` | Same sleep when `nvd_api_key` is set (50 requests / 5 s). |
 | `github_sleep_seconds` | float | `3.1` | Sleep between GitHub Advisory pages (1 request / 3 s stays clear of the secondary rate limit). Skipped after the last page. |
+| `osv_sleep_seconds` | float | `1.0` | Sleep between OSV ecosystem-dump downloads (each is a large file; GCS storage absorbs the rate). Skipped after the last ecosystem. |
 | `backoff_base_seconds` | float | `6.0` | HTTP 429/5xx: first retry waits this long, then doubles per attempt (6, 12, 24, …). |
 | `backoff_max_retries` | int | `5` | Retry attempts per page for 429/5xx — `backoff_max_retries + 1` requests total before the page is given up (a sync failure, resumable from the checkpoint). |
 | `retry_base_delay_seconds` | float | `2.0` | Connection errors and timeouts: first retry delay, doubling per attempt. Gentler than the HTTP-backoff schedule because the server is not signaling pressure. |
@@ -377,60 +379,67 @@ from a response header, the scan resolves it against the cache:
    versions only) yield an informational `cve_match` (confidence 0.4) so
    the user knows the version is close to a known-vulnerable range.
 
-The lookup is fully offline: the scan never contacts NVD or GitHub.
+The lookup is fully offline: the scan never contacts NVD, GitHub Advisory or OSV.
 
 ### Cache row provenance
 
 Every `server_cves` row stores which feed(s) reported the CVE:
 
-- `source` — `nvd`, `github-advisory`, or `nvd+github-advisory` (the same
-  `(cve_id, product)` upserted from both feeds merges into a single dual-source row;
-  re-syncing the same feed keeps the existing value). The enrichment
-  columns below are merged with `COALESCE`, so re-syncing one feed never
-  blanks data contributed by the other.
+- `source` — one or more of `nvd`, `github-advisory`, `osv`, joined with
+  `+` in feed order when the same `(cve_id, product)` arrives from several
+  feeds (`nvd+github-advisory`, `nvd+osv`, `github-advisory+osv`,
+  `nvd+github-advisory+osv`); re-syncing a feed already recorded keeps
+  the existing value. The enrichment columns below are merged with
+  `COALESCE`, so re-syncing one feed never blanks data contributed by
+  another.
 - `ghsa_id` — the GitHub Security Advisory identifier (e.g.
   `GHSA-abcd-efgh-ijkl`), captured when the CVE arrives via the GitHub
-  feed and retained by later NVD re-syncs. `NULL` for NVD-only rows.
+  feed or an OSV record whose id is GHSA-shaped, and retained by later
+  re-syncs. `NULL` for NVD-only rows.
 
 Advisories whose CVE id has not been assigned yet are cached under their
-`GHSA` id (`cve_id = ghsa_id = GHSA-…`); `CveRow.is_cve` flags such rows
-and report layers omit the NVD link for them. Rejected NVD entries
-(`vulnStatus: Rejected`) and withdrawn advisories (`withdrawn_at`) are
-skipped at sync time and never stored.
+own advisory id (`GHSA-…` from the GitHub feed; `PYSEC-…`, `GO-…`, …
+from OSV records without a CVE alias). `CveRow.is_cve` distinguishes the
+two kinds: report layers omit the NVD link for advisory-keyed rows and
+attach the `osv.dev` page when an advisory id is present. Rejected NVD
+entries (`vulnStatus: Rejected`) and withdrawn advisories (GitHub
+`withdrawn_at`, OSV `withdrawn`) are skipped at sync time and never
+stored.
 
-The NVD detail URL and the GitHub advisory URL are not stored: they are
-derived from `cve_id` and `ghsa_id` at the application layer via
-`CveRow.nvd_url()` and `CveRow.github_advisory_url()`. The feeds' own
-reference URLs *are* stored, in the `references` column (see below).
+The NVD detail URL, the GitHub advisory URL and the OSV page URL are not
+stored: they are derived from `cve_id` and `ghsa_id` at the application
+layer via `CveRow.nvd_url()`, `CveRow.github_advisory_url()` and
+`CveRow.osv_url()`. The feeds' own reference URLs *are* stored, in the
+`references` column (see below).
 
 ### Cache row columns
 
 | Column | Source | Notes |
 |---|---|---|
-| `cve_id` | both | Part of composite PK. |
-| `product` | both | Canonical product string. NVD: `f"{vendor} {product_name}"` from CPE. GitHub: `f"{ecosystem}/{name}"` or just `name`. Part of composite PK. |
-| `vendor` | NVD | CPE vendor field (e.g. `apache`). `NULL` for GitHub rows. |
-| `product_name` | NVD | CPE product field (e.g. `http-server`). `NULL` for GitHub rows. |
-| `ecosystem` | GitHub | Package ecosystem (e.g. `PyPI`, `npm`). `NULL` for NVD rows. |
-| `package_name` | GitHub | Package name (e.g. `requests`). `NULL` for NVD rows. |
-| `cpe_uri` | NVD | Full CPE 2.3 URI (from `cpe23Uri` or `criteria`). `NULL` for GitHub rows. |
-| `version_min` | both | Lower bound (inclusive). Empty = unbounded. |
-| `version_max` | both | Upper bound. Exclusive unless `version_max_inclusive=1`. Empty = unbounded. |
-| `version_max_inclusive` | both | `1` when the upper bound is inclusive (NVD `versionEndIncluding`, GitHub `<=`/`=`). |
-| `cvss_score` | both | CVSS base score. NVD: `metrics.cvssMetricV31/V40/V30/V2 → cvssData.baseScore` (Primary entry preferred). GitHub: `cvss_severities.cvss_v3/v4.score`, else severity fallback (`low` 2.0 / `medium` 5.0 / `high` 7.0 / `critical` 9.0). |
-| `severity_label` | both | NVD: `cvssData.baseSeverity` (or the v2 wrapper's `severity`). GitHub: `severity.upper()` (or the CVSS entry's `baseSeverity`). |
-| `cvss_vector` | both | CVSS vector string (`cvssData.vectorString` / `vector_string`). |
-| `cwe_id` | both | Weakness identifier, e.g. `CWE-79`. NVD: first `CWE-nnn` in `weaknesses[].description[].value` (placeholders like `NVD-CWE-Other` are ignored). GitHub: `cwes[0].cwe_id`. |
-| `cwe_name` | GitHub | Human-readable CWE name from `cwes[0].name`. `NULL` for NVD rows (NVD lists ids only). |
-| `fixed_version` | GitHub | `first_patched_version` of the advisory's vulnerability entry — the first version no longer affected. |
+| `cve_id` | all | Part of composite PK. |
+| `product` | all | Canonical product string. NVD: `f"{vendor} {product_name}"` from CPE. GitHub/OSV: `f"{ecosystem}/{name}"` or just `name`. Part of composite PK. |
+| `vendor` | NVD | CPE vendor field (e.g. `apache`). `NULL` for GitHub and OSV rows. |
+| `product_name` | NVD | CPE product field (e.g. `http-server`). `NULL` for GitHub and OSV rows. |
+| `ecosystem` | GitHub/OSV | Package ecosystem (e.g. `PyPI`, `npm`). `NULL` for NVD rows. |
+| `package_name` | GitHub/OSV | Package name (e.g. `requests`). `NULL` for NVD rows. |
+| `cpe_uri` | NVD | Full CPE 2.3 URI (from `cpe23Uri` or `criteria`). `NULL` for GitHub and OSV rows. |
+| `version_min` | all | Lower bound (inclusive). Empty = unbounded. |
+| `version_max` | all | Upper bound. Exclusive unless `version_max_inclusive=1`. Empty = unbounded. |
+| `version_max_inclusive` | all | `1` when the upper bound is inclusive (NVD `versionEndIncluding`, GitHub `<=`/`=`, OSV `last_affected`). |
+| `cvss_score` | all | CVSS base score. NVD: `metrics.cvssMetricV31/V40/V30/V2 → cvssData.baseScore` (Primary entry preferred). GitHub: `cvss_severities.cvss_v3/v4.score`, else severity fallback (`low` 3.0 / `medium`/`moderate` 5.0 / `high` 7.5 / `critical` 9.0). OSV: the dump carries no numeric score — the `database_specific.severity` label maps through the same fallback. |
+| `severity_label` | all | NVD: `cvssData.baseSeverity` (or the v2 wrapper's `severity`). GitHub: `severity.upper()` (or the CVSS entry's `baseSeverity`). OSV: `database_specific.severity`.upper(). |
+| `cvss_vector` | all | CVSS vector string (`cvssData.vectorString` / `vector_string`; OSV: the first record-level `severity[]` entry of type `CVSS_V3` then `CVSS_V4` — the dump stores the vector string, never a score). |
+| `cwe_id` | all | Weakness identifier, e.g. `CWE-79`. NVD: first `CWE-nnn` in `weaknesses[].description[].value` (placeholders like `NVD-CWE-Other` are ignored). GitHub: `cwes[0].cwe_id`. OSV: first `CWE-nnn` in `database_specific.cwe_ids` (or the singular `cwe`). |
+| `cwe_name` | GitHub | Human-readable CWE name from `cwes[0].name`. `NULL` for NVD and OSV rows (they list ids only). |
+| `fixed_version` | GitHub/OSV | First version no longer affected: GitHub `first_patched_version`, OSV the affected range's `fixed` event. |
 | `epss_score` | GitHub | EPSS exploitation probability, `0.0–1.0` (`epss.percentage`). |
 | `epss_percentile` | GitHub | EPSS percentile among all scored CVEs, `0.0–1.0` (`epss.percentile`). |
-| `references` | both | Feed-provided reference URLs, newline-joined. NVD: `references[].url` with `Exploit`/`Patch`/`Vendor Advisory`-tagged entries first; GitHub: the advisory `html_url`. Capped at 10. `references` is a SQL keyword — quote it as `"references"` in raw queries. |
-| `description` | both | NVD: English description. GitHub: `summary`. |
-| `published_date` | both | ISO-8601 timestamp. |
-| `source` | both | Feed provenance (see above). |
-| `ghsa_id` | GitHub | Advisory ID (see above). |
-| `synced_at` | both | Last upsert timestamp (auto-set). |
+| `references` | all | Feed-provided reference URLs, newline-joined. NVD: `references[].url` with `Exploit`/`Patch`/`Vendor Advisory`-tagged entries first; GitHub: the advisory `html_url`; OSV: `references[].url` with `FIX`/`ADVISORY` types first. Capped at 10; stored verbatim — reports replace dead `osvdb.org` citations with the OSV page for the CVE id. `references` is a SQL keyword — quote it as `"references"` in raw queries. |
+| `description` | all | NVD: English description. GitHub: `summary`. OSV: `summary` (falling back to `details`). |
+| `published_date` | all | ISO-8601 timestamp (OSV: `published`, falling back to `modified`). |
+| `source` | all | Feed provenance (see above). |
+| `ghsa_id` | GitHub/OSV | Advisory ID (see above). |
+| `synced_at` | all | Last upsert timestamp (auto-set). |
 
 Cache databases written by earlier versions are upgraded automatically:
 opening one issues `ALTER TABLE … ADD COLUMN` for every enrichment column
@@ -445,8 +454,9 @@ The `sync_state` table carries two extra columns that let an interrupted
 
 - `resume_start_index` (INTEGER) — for NVD, the `startIndex` of the next
   page to fetch (written after each page on a full pass). For GitHub
-  Advisory, the number of pages already completed (written after each
-  GitHub page), so a resumed run can seed its page counter exactly.
+  Advisory and OSV, the number of pages (OSV: ecosystem dumps) already
+  completed (written after each page), so a resumed run can seed its page
+  counter exactly.
 - `resume_next_url` (TEXT) — the GitHub Advisory `rel="next"` cursor of the
   next page to fetch. Written after each GitHub page.
 
@@ -456,9 +466,12 @@ them (and stamps `last_synced`); an incremental NVD run (one that used
 shape differs. Re-running `sync-cache` against the same `db_path` resumes
 automatically; `--fresh` clears the checkpoint and starts from page 1.
 Checkpoint granularity follows `cache.sync.nvd_page_size` /
-`cache.sync.github_page_size`, and because the stored NVD `startIndex` is an
-absolute offset, changing the page size between runs resumes at the same
-result rather than re-doing or skipping pages.
+`cache.sync.github_page_size`; OSV checkpoints per ecosystem dump and
+resumes by position in the current `ecosystems.txt` (a list that changed
+between runs can shift which dumps are skipped — `--fresh` re-syncs
+everything). Because the stored NVD `startIndex` is an absolute offset,
+changing the page size between runs resumes at the same result rather
+than re-doing or skipping pages.
 
 ## `risk_mapping` (`RiskMapping`)
 

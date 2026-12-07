@@ -22,6 +22,7 @@ import io
 import json
 from collections.abc import Sequence
 from dataclasses import asdict
+from urllib.parse import urlsplit
 
 from rich.console import Console
 
@@ -468,12 +469,40 @@ _HTML_TEMPLATE = """\
 """
 
 
+def _reference_label(url: str) -> str:
+    """Link text for one reference URL: its identifier, prefixed by source feed.
+
+    Known feed hosts carry a bracketed prefix — ``[NVD]`` for NVD detail
+    pages, ``[OSV]`` for osv.dev pages, ``[GHA]`` for GitHub Advisory
+    pages (``github.com/advisories/…`` and a repository's
+    ``security/advisories/…`` page).  Every other reference keeps its
+    bare identifier (the URL's last path segment).
+    """
+    identifier = url.rsplit("/", 1)[-1]
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return identifier
+    if host == "nvd.nist.gov" or host.endswith(".nvd.nist.gov"):
+        prefix = "[NVD]"
+    elif host == "osv.dev" or host.endswith(".osv.dev"):
+        prefix = "[OSV]"
+    elif host in ("github.com", "www.github.com") and (
+        parts.path.startswith("/advisories/") or "/security/advisories/" in parts.path
+    ):
+        prefix = "[GHA]"
+    else:
+        return identifier
+    return f"{prefix} {identifier}"
+
+
 def _references_html(references: tuple[str, ...]) -> str:
-    """Render source URLs as clickable links labelled by their identifier (CVE-…, GHSA-…)."""
+    """Render source URLs as clickable links labelled by their identifier, prefixed by source feed."""
     if not references:
         return "—"
     esc = _html.escape
-    return "<br>".join(f'<a href="{esc(u)}">{esc(u.rsplit("/", 1)[-1])}</a>' for u in references)
+    return "<br>".join(f'<a href="{esc(u)}">{esc(_reference_label(u))}</a>' for u in references)
 
 
 def _cve_cells_html(cve: CveDetail | None) -> str:
