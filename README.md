@@ -332,6 +332,14 @@ and HTML adds eight columns (`CVE`, `Product`, `Affected`, `CVSS`, `EPSS`,
 `CWE`, `Fixed In`, `Published`) that participate in the table's sorting —
 findings without CVE provenance show `—` placeholders there.
 
+A scan that finds nothing reports it plainly instead of rendering empty
+sections: `console` prints `✓ No security findings detected` (below the
+library inventory when one was collected), and `html` renders the same
+sentence as its empty-state paragraph — the paragraph appears only when
+the inventory is empty too, since a collected inventory gives the page
+its own section.  `csv` and `json` simply emit the header row and the
+empty `findings`/`postureFindings` arrays.
+
 ### Risk mapping
 
 The `risk_mapping` section of `wess/config/default.yaml` maps each finding

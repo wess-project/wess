@@ -140,7 +140,9 @@ def render_console(
     Posture findings are reported as a separate ``Posture Findings`` set
     below the regular findings, so security-posture observations never
     mix with vulnerabilities and exposed secrets.  The JS library
-    inventory (``libraries``) is printed as a separate set below them.
+    inventory (``libraries``) is printed as a separate set below them.  A
+    scan with no findings and no posture observations prints a clean-scan
+    line (``No security findings detected``) instead.
     """
     rest, posture = _split_posture(findings)
     if rest:
@@ -156,7 +158,7 @@ def render_console(
         for lib in libraries:
             console.print(f"  {lib.name} [bold]{lib.version}[/bold]  [dim]{lib.source_url}[/dim]")
     if not rest and not posture:
-        console.print("\n  [green]✓[/green] No secrets detected in JS object graph")
+        console.print("\n  [green]✓[/green] No security findings detected")
 
 
 # ---------------------------------------------------------------------------
@@ -633,7 +635,8 @@ def render_html(findings: list[Finding | PostureFinding], url: str, libraries: S
     (a static Name/Version/Source table) below the posture section.
     The findings table runs on the rendered DOM from inline JavaScript,
     so the page stays a single file with no external resources and no
-    finding data is duplicated into the script.
+    finding data is duplicated into the script.  An empty scan renders
+    ``No security findings detected`` as its empty-state paragraph.
     """
     rest, posture = _split_posture(findings)
     sections: list[str] = []
@@ -657,7 +660,7 @@ def render_html(findings: list[Finding | PostureFinding], url: str, libraries: S
         count = len(rest)
         script = f"<script>{_HTML_SCRIPT}</script>" if rest else ""
     else:
-        body = '<p class="empty">No secrets detected in JS object graph.</p>'
+        body = '<p class="empty">No security findings detected.</p>'
         count = 0
         script = ""
 

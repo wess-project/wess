@@ -115,7 +115,7 @@ class TestRenderConsole:
     def test_empty_findings(self) -> None:
         console = make_console()
         render_console([], console)
-        assert "No secrets detected" in console.export_text()
+        assert "No security findings detected" in console.export_text()
 
     def test_severity_colors(self) -> None:
         console = make_console()
@@ -202,7 +202,7 @@ class TestRenderConsole:
         text = console.export_text()
         assert "Posture Findings (1)" in text
         assert "1 finding(s)" not in text
-        assert "No secrets detected" not in text
+        assert "No security findings detected" not in text
         # Slim model: no severity token, no confidence, no risk text.
         assert "INFO" not in text
         assert "confidence" not in text
@@ -499,7 +499,7 @@ class TestRenderHtml:
 
     def test_empty_findings(self) -> None:
         html = render_html([], "https://example.com")
-        assert "No secrets detected" in html
+        assert "No security findings detected" in html
         assert "<table>" not in html
         assert 'id="wess-search"' not in html
         assert "<script>" not in html
