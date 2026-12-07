@@ -309,7 +309,7 @@ def sync_cache(
                     if src == "nvd" and point[0] is not None:
                         console.print(
                             f"[yellow]resuming {src} from startIndex={point[0]} "
-                            f"(page {point[0] // cfg.cache.sync.nvd_page_size + 1})[/yellow]"
+                            f"(page {point[0] // cfg.cache.sync.nvd.page_size + 1})[/yellow]"
                         )
                     elif src == "osv" and point[0] is not None:
                         console.print(f"[yellow]resuming {src} from ecosystem {point[0] + 1}[/yellow]")

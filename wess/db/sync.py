@@ -19,6 +19,11 @@ an error in :class:`SyncResult`.
 NVD and GitHub Advisory are paged REST APIs; OSV distributes per-ecosystem
 ZIP dumps on a public bucket — one dump is one sync page.
 
+With ``source="all"`` the three feeds run concurrently: each keeps its own
+rate-limit budget and checkpoint row, every database write serializes on the
+single connection, and the run takes as long as its slowest feed rather than
+the sum of the three.
+
 Transient connection failures (connection errors, timeouts) are retried per
 page on a gentler schedule (``retry_base_delay_seconds`` doubling, up to
 ``retry_max`` retries).  When the retries are exhausted the source is aborted
@@ -113,8 +118,10 @@ def _humanize_wait(seconds: float) -> str:
 
 SyncSource = Literal["nvd", "github-advisory", "osv", "all"]
 
-#: Feed execution order for ``source="all"`` — the same order in which
-#: :meth:`CveDatabase.upsert_cves` accumulates ``source`` tokens.
+#: Feed order for ``source="all"``: the feeds fan out concurrently, results
+#: aggregate in this order regardless of completion order, and it is the
+#: same order in which :meth:`CveDatabase.upsert_cves` accumulates
+#: ``source`` tokens.
 _SYNC_ORDER = ("nvd", "github-advisory", "osv")
 
 
@@ -180,6 +187,13 @@ class CveSync:
         the page is downloaded and with ``done=True`` after the page has been
         fetched and upserted.  For OSV a page is one ecosystem dump.
 
+        With *source* ``"all"`` the feeds fan out concurrently: their rate
+        limits, checkpoints and upserts are independent, so the run takes as
+        long as its slowest feed rather than the sum of the three.  Results
+        aggregate in :data:`_SYNC_ORDER` regardless of completion order; a
+        source that exhausts its retries — or crashes unexpectedly — reports
+        its error there while the other feeds still finish.
+
         When *resume* is true, a checkpoint stored by a previously
         interrupted run (see :meth:`CveDatabase.get_resume_point`) is
         honored and the run continues from the last successfully
@@ -188,34 +202,45 @@ class CveSync:
         """
         client = self._external_client or httpx.AsyncClient(timeout=self._timeout)
         try:
+            names = [name for name in _SYNC_ORDER if source in (name, "all")]
+            results: list[SyncResult | BaseException] = await asyncio.gather(
+                *(self._sync_source(client, name, progress, resume=resume) for name in names),
+                return_exceptions=True,
+            )
             combined = SyncResult(source=source)
-            for name in _SYNC_ORDER:
-                if source not in (name, "all"):
-                    continue
-                if name == "nvd":
-                    result = await self._sync_nvd(client, progress, resume=resume)
-                elif name == "github-advisory":
-                    result = await self._sync_github(client, progress, resume=resume)
+            for name, result in zip(names, results, strict=True):
+                if isinstance(result, BaseException):
+                    log.error("%s sync crashed", name, exc_info=result)
+                    message: str | None = f"{name} sync crashed: {result!r}"
                 else:
-                    result = await self._sync_osv(client, progress, resume=resume)
-                combined.fetched += result.fetched
-                combined.inserted += result.inserted
-                combined.updated += result.updated
-                combined.pages += result.pages
-                combined.rows.extend(result.rows)
+                    combined.fetched += result.fetched
+                    combined.inserted += result.inserted
+                    combined.updated += result.updated
+                    combined.pages += result.pages
+                    combined.rows.extend(result.rows)
+                    message = result.error
                 if combined.error is None:
-                    combined.error = result.error
+                    combined.error = message
             return combined
         finally:
             if self._external_client is None:
                 await client.aclose()
+
+    async def _sync_source(self, client: httpx.AsyncClient, name: str, progress: Any, *, resume: bool) -> SyncResult:
+        """Run one named feed — the dispatcher :meth:`sync` fans out over."""
+        if name == "nvd":
+            return await self._sync_nvd(client, progress, resume=resume)
+        elif name == "github-advisory":
+            return await self._sync_github(client, progress, resume=resume)
+        else:
+            return await self._sync_osv(client, progress, resume=resume)
 
     # -- NVD -----------------------------------------------------------------
 
     async def _sync_nvd(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
         result = SyncResult(source="nvd")
         feed = self._feed
-        page_size = feed.nvd_page_size
+        page_size = feed.nvd.page_size
         headers: dict[str, str] = {}
         if self._api_key:
             headers["apiKey"] = self._api_key
@@ -238,7 +263,7 @@ class CveSync:
             self._db.clear_resume_point("nvd")
 
         total_results: int | None = None
-        sleep = feed.nvd_sleep_with_key_seconds if self._api_key else feed.nvd_sleep_no_key_seconds
+        sleep = feed.nvd.sleep_with_key_seconds if self._api_key else feed.nvd.sleep_no_key_seconds
         max_last_modified = last_mod_date
 
         try:
@@ -254,7 +279,7 @@ class CveSync:
                 if progress:
                     progress("nvd", page, total_results, done=False)
 
-                resp = await self._get_with_backoff(client, feed.nvd_base_url, params=params, headers=headers)
+                resp = await self._get_with_backoff(client, feed.nvd.base_url, params=params, headers=headers)
                 data = resp.json()
                 if not isinstance(data, dict):
                     result.error = "NVD returned non-object JSON"
@@ -445,7 +470,7 @@ class CveSync:
         # Resume: continue from the stored rel="next" cursor of the last
         # successfully upserted page.  The cursor is a stable pagination
         # token, so it remains valid across interruptions.
-        seed_url = f"{feed.github_base_url}?per_page={feed.github_page_size}"
+        seed_url = f"{feed.github.base_url}?per_page={feed.github.page_size}"
         next_url: str | None = seed_url
         if resume:
             point = self._db.get_resume_point("github-advisory")
@@ -510,7 +535,7 @@ class CveSync:
                 # the resumed run's page counter is exact.
                 self._db.set_resume_point("github-advisory", page, next_url)
                 if next_url:
-                    await _sleep(feed.github_sleep_seconds)
+                    await _sleep(feed.github.sleep_seconds)
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("github-advisory", now)
@@ -651,7 +676,7 @@ class CveSync:
         """Sync the OSV (Open Source Vulnerabilities) database.
 
         OSV distributes its data as per-ecosystem ZIP dumps under
-        ``feed.osv_base_url``: ``ecosystems.txt`` lists the ecosystem
+        ``feed.osv.base_url``: ``ecosystems.txt`` lists the ecosystem
         directories and each one carries an ``all.zip`` of its records.
         One page is one ecosystem dump: it is streamed to a temporary
         file (dumps run to hundreds of megabytes, so the bytes never sit
@@ -696,7 +721,7 @@ class CveSync:
                 if progress:
                     progress("osv", page, total, done=True)
                 if page < total:
-                    await _sleep(feed.osv_sleep_seconds)
+                    await _sleep(feed.osv.sleep_seconds)
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("osv", now)
@@ -724,7 +749,7 @@ class CveSync:
         the result sorted, so page numbering — and the resume checkpoint —
         is deterministic across runs.
         """
-        resp = await self._get_with_backoff(client, f"{self._feed.osv_base_url}/ecosystems.txt")
+        resp = await self._get_with_backoff(client, f"{self._feed.osv.base_url}/ecosystems.txt")
         return sorted(name.strip() for name in resp.text.splitlines() if name.strip())
 
     async def _sync_osv_ecosystem(self, client: httpx.AsyncClient, ecosystem: str) -> tuple[int, list[CveRow]]:
@@ -736,7 +761,7 @@ class CveSync:
         the source in :meth:`_sync_osv`, an unreadable single record is
         skipped with a warning.
         """
-        url = f"{self._feed.osv_base_url}/{quote(ecosystem, safe='')}/all.zip"
+        url = f"{self._feed.osv.base_url}/{quote(ecosystem, safe='')}/all.zip"
         with tempfile.NamedTemporaryFile(prefix="wess-osv-", suffix=".zip", delete=False) as tmp:
             tmp_path = Path(tmp.name)
         try:

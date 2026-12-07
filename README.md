@@ -398,7 +398,12 @@ uv run wess show-config --config my-config.yaml
 ### `wess sync-cache`
 
 Sync the local CVE cache from NVD, GitHub Advisory and/or OSV into a
-SQLite database (`~/.wess/cve_cache.db` by default).
+SQLite database (`~/.wess/cve_cache.db` by default).  With `--source all`
+the three feeds run concurrently — each keeps its own rate-limit pacing and
+checkpoint — so a full sync takes as long as its slowest feed rather than
+the sum of the three; progress lines interleave accordingly (they are
+source-tagged) and results combine in feed order regardless of completion
+order.
 
 ```bash
 uv run wess sync-cache --source nvd
@@ -455,17 +460,20 @@ configuration, under `cache.sync` (full field list:
 cache:
   nvd_api_key: "..."          # raises the NVD rate limit 5→50 req per 30 s
   sync:
-    nvd_page_size: 500        # more, smaller requests → finer resume points
-    nvd_sleep_no_key_seconds: 6.0
-    nvd_sleep_with_key_seconds: 0.6
-    github_sleep_seconds: 60.0
-    osv_sleep_seconds: 1.0
+    nvd:
+      page_size: 500          # more, smaller requests → finer resume points
+      sleep_no_key_seconds: 6.0
+      sleep_with_key_seconds: 0.6
+    github:
+      sleep_seconds: 60.0
+    osv:
+      sleep_seconds: 1.0
     backoff_base_seconds: 6.0
     backoff_max_retries: 5
 ```
 
 Bad values (a page size below 1, a negative delay) or unknown keys abort with
-exit code 2 and name the offending field, e.g. `cache.sync.nvd_page_size`.
+exit code 2 and name the offending field, e.g. `cache.sync.nvd.page_size`.
 
 By default, re-running `sync-cache` against the same `--db-path` picks up
 where the last run left off: NVD resumes from the stored `startIndex`,

@@ -21,7 +21,10 @@ from wess.config.models import (
     CliScanSettings,
     CliSettings,
     CliSyncCacheSettings,
+    GithubFeedSettings,
     NetworkConfig,
+    NvdFeedSettings,
+    OsvFeedSettings,
     RiskMapping,
     ScanConfig,
     SecretPatterns,
@@ -430,16 +433,16 @@ class TestSectionMergeSemantics:
         cfg = load_config(None, {"target_url": "https://example.com", "cache": {"db_path": str(db)}})
         assert cfg.cache.db_path == db
         assert cfg.cache.sync_timeout_seconds == 60
-        assert cfg.cache.sync.nvd_page_size == 2000
+        assert cfg.cache.sync.nvd.page_size == 2000
 
     def test_nested_override_keeps_parent_siblings(self) -> None:
         overrides = {
             "target_url": "https://example.com",
-            "cache": {"sync": {"nvd_page_size": 500}},
+            "cache": {"sync": {"nvd": {"page_size": 500}}},
         }
         cfg = load_config(None, overrides)
-        assert cfg.cache.sync.nvd_page_size == 500
-        assert cfg.cache.sync.github_page_size == 100
+        assert cfg.cache.sync.nvd.page_size == 500
+        assert cfg.cache.sync.github.page_size == 100
         assert cfg.cache.sync_timeout_seconds == 60
         assert cfg.cache.db_path == Path("~/.wess/cve_cache.db").expanduser()
 
@@ -590,6 +593,9 @@ SECTION_ACCESSORS = {
     "storage": StorageConfig,
     "cache": CacheConfig,
     "cache.sync": SyncFeedSettings,
+    "cache.sync.nvd": NvdFeedSettings,
+    "cache.sync.github": GithubFeedSettings,
+    "cache.sync.osv": OsvFeedSettings,
     "cli": CliSettings,
     "cli.scan": CliScanSettings,
     "cli.sync_cache": CliSyncCacheSettings,
@@ -622,9 +628,9 @@ class TestSectionLoadingStrategies:
     def test_section_view_equals_accessor_with_same_overrides(self) -> None:
         # A tree loaded through a --config-style override equals the accessor
         # fed the identical override: one merge semantics for both strategies.
-        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd_page_size": 7}}})
+        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd": {"page_size": 7}}}})
         feed = cfg.section("cache.sync", SyncFeedSettings)
-        assert feed == SyncFeedSettings._from_default_config({"nvd_page_size": 7})
+        assert feed == SyncFeedSettings._from_default_config({"nvd": {"page_size": 7}})
 
     def test_section_rejects_unmodelled_path(self) -> None:
         cfg = load_config(None, {"target_url": "https://example.com"})

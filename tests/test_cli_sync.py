@@ -203,10 +203,10 @@ class TestSyncCacheCLI:
 
     def test_invalid_sync_knob_in_config_exits_2(self, tmp_path: Path) -> None:
         # A bad feed knob must fail before any HTTP request, naming the field.
-        config = _sync_config(tmp_path, nvd_page_size=0)
+        config = _sync_config(tmp_path, nvd={"page_size": 0})
         result = runner.invoke(app, _nvd_args(tmp_path / "test.db", config))
         assert result.exit_code == 2
-        assert "cache.sync.nvd_page_size" in result.output
+        assert "cache.sync.nvd.page_size" in result.output
 
     def test_config_file_sets_the_feed_endpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         requested: list[str] = []
@@ -216,7 +216,7 @@ class TestSyncCacheCLI:
             return httpx.Response(200, json=_nvd_page([], total=0))
 
         _mock_http(monkeypatch, handler)
-        config = _sync_config(tmp_path, nvd_base_url="https://nvd.example.test/cves", nvd_page_size=7)
+        config = _sync_config(tmp_path, nvd={"base_url": "https://nvd.example.test/cves", "page_size": 7})
         result = runner.invoke(app, _nvd_args(tmp_path / "test.db", config))
         assert result.exit_code == 0
         assert requested == ["https://nvd.example.test/cves?resultsPerPage=7&startIndex=0"]
@@ -281,7 +281,7 @@ class TestSyncCacheResume:
         pages = {0: page1, TEST_PAGE_SIZE: page2}
 
         # Run 1: interrupt after the first page (page 2 returns 500).
-        cfg = _sync_config(tmp_path, nvd_page_size=TEST_PAGE_SIZE)
+        cfg = _sync_config(tmp_path, nvd={"page_size": TEST_PAGE_SIZE})
         seen: list[int] = []
 
         def interrupting_handler(request: httpx.Request) -> httpx.Response:
@@ -320,7 +320,7 @@ class TestSyncCacheResume:
         pages = {0: page1, TEST_PAGE_SIZE: page2}
 
         seen: list[int] = []
-        cfg = _sync_config(tmp_path, nvd_page_size=TEST_PAGE_SIZE)
+        cfg = _sync_config(tmp_path, nvd={"page_size": TEST_PAGE_SIZE})
         _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
         runner.invoke(app, _nvd_args(db_file, cfg))
 

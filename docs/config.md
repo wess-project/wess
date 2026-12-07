@@ -8,8 +8,9 @@ precedence rules and the validation constraints table.
 > **Merge semantics:** configuration is merged **field by field**, from
 > `wess/config/default.yaml`, then the `--config` file, then CLI flags. A file
 > (or flag) that provides a nested section (`secrets`, `network`, `walker`,
-> `cache` with `cache.sync` inside it, `cli` with `cli.scan` and
-> `cli.sync_cache` inside it, and `risk_mapping`) only changes the fields it names; the
+> `cache` with `cache.sync` inside it (which carries the `nvd`, `github` and
+> `osv` subsections), `cli` with `cli.scan` and `cli.sync_cache` inside it, and
+> `risk_mapping`) only changes the fields it names; the
 > fields it omits keep the value from the layer below. List-valued fields are
 > replaced wholesale, never appended to. The merged result is validated **in a
 > single pass**: unknown keys and out-of-range values abort with exit code 2,
@@ -322,7 +323,7 @@ offline by `wess scan` for `cve_match` findings.
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded when the config is read (`CacheConfig`), so scans and syncs always open the same file. At scan start the DB is opened if it exists; a missing file means no CVE lookups (header and path findings still work). A corrupt or locked file is logged as a warning and the scan degrades to no CVE lookups. |
-| `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent, the rate limit rises from 5 to 50 requests per rolling 30 s, and the NVD inter-page sleep switches from `nvd_sleep_no_key_seconds` to `nvd_sleep_with_key_seconds`. Obtain a key at https://nvd.nist.gov/developers. |
+| `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent, the rate limit rises from 5 to 50 requests per rolling 30 s, and the NVD inter-page sleep switches from `nvd.sleep_no_key_seconds` to `nvd.sleep_with_key_seconds`. Obtain a key at https://nvd.nist.gov/developers. |
 | `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD, GitHub Advisory or OSV. |
 | `sync` | `SyncFeedSettings` | see below | Feed endpoints and rate-limit tuning for `wess sync-cache`. |
 
@@ -338,19 +339,13 @@ same merged view via `ScanConfig.section("cache.sync", SyncFeedSettings)`); the
 sync layer itself never reads config files. Page
 sizes and `retry_max` must be `> 0`; every duration and
 `backoff_max_retries` must be `>= 0`. Unknown keys are rejected at config-load
-time naming the full dotted path (e.g. `cache.sync.nvd_page_size`).
+time naming the full dotted path (e.g. `cache.sync.nvd.page_size`).
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
-| `nvd_base_url` | str | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD 2.0 endpoint. Override for a mirror or proxy; the request adds `resultsPerPage` and `startIndex` (plus `lastModDate` on an incremental run). |
-| `github_base_url` | str | `https://api.github.com/advisories` | GitHub Advisory endpoint; the first request is `<base_url>?per_page=<github_page_size>`, later pages follow the `rel="next"` cursor. |
-| `osv_base_url` | str | `https://storage.googleapis.com/osv-vulnerabilities` | OSV dump bucket. The first request is `<base_url>/ecosystems.txt` (the ecosystem list), then one `<base_url>/<ecosystem>/all.zip` download per ecosystem (the name URL-quoted). Override for a mirror; never point it at the bucket root's `all.zip` (gigabytes). |
-| `nvd_page_size` | int | `2000` | `resultsPerPage` for NVD requests. Larger → fewer requests (and fewer resume checkpoints), but each request is slower and a mid-page failure costs more rework. NVD caps the value it will serve. |
-| `github_page_size` | int | `100` | `per_page` for the first GitHub request. |
-| `nvd_sleep_no_key_seconds` | float | `6.0` | Sleep between NVD pages without an API key — NVD allows 5 requests per rolling 30 s and recommends six seconds between requests. Lower it only if you accept 429s handled by the backoff below. |
-| `nvd_sleep_with_key_seconds` | float | `0.6` | Same sleep when `nvd_api_key` is set (50 requests per rolling 30 s). |
-| `github_sleep_seconds` | float | `60.0` | Sleep between GitHub Advisory pages — one page per minute stays within the unauthenticated quota of 60 requests per hour (per IP); a faster pace 403s until the hourly window resets. Skipped after the last page. |
-| `osv_sleep_seconds` | float | `1.0` | Sleep between OSV ecosystem-dump downloads (each is a large file; GCS storage absorbs the rate). Skipped after the last ecosystem. |
+| `nvd` | `NvdFeedSettings` | see [`cache.sync.nvd`](#cachesyncnvd-nvdfeedsettings) | NVD endpoint, page size and inter-page sleeps; nested section, merged field by field. |
+| `github` | `GithubFeedSettings` | see [`cache.sync.github`](#cachesyncgithub-githubfeedsettings) | GitHub Advisory endpoint, page size and inter-page sleep; nested section, merged field by field. |
+| `osv` | `OsvFeedSettings` | see [`cache.sync.osv`](#cachesynchosv-osvfeedsettings) | OSV dump bucket endpoint and inter-dump sleep; nested section, merged field by field. |
 | `backoff_base_seconds` | float | `6.0` | HTTP 429/5xx: first retry waits this long, then doubles per attempt (6, 12, 24, …). |
 | `backoff_max_retries` | int | `5` | Retry attempts per page for rate-limit/server-side responses (429/5xx, GitHub's quota 403) — `backoff_max_retries + 1` requests total before the page is given up (a sync failure, resumable from the checkpoint). |
 | `retry_base_delay_seconds` | float | `2.0` | Connection errors and timeouts: first retry delay, doubling per attempt. Gentler than the HTTP-backoff schedule because the server is not signaling pressure. |
@@ -365,6 +360,30 @@ exhausted quota — the later of the two when both are present), that wait
 replaces the exponential schedule for the attempt.  The wait actually slept
 is announced on the console: the schedule value, the server-indicated
 value, or the quota-reset wall-clock time with the remaining period.
+
+### `cache.sync.nvd` (`NvdFeedSettings`)
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `base_url` | str | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD 2.0 endpoint. Override for a mirror or proxy; the request adds `resultsPerPage` and `startIndex` (plus `lastModDate` on an incremental run). |
+| `page_size` | int | `2000` | `resultsPerPage` for NVD requests. Larger → fewer requests (and fewer resume checkpoints), but each request is slower and a mid-page failure costs more rework. NVD caps the value it will serve. |
+| `sleep_no_key_seconds` | float | `6.0` | Sleep between NVD pages without an API key — NVD allows 5 requests per rolling 30 s and recommends six seconds between requests. Lower it only if you accept 429s handled by the backoff. |
+| `sleep_with_key_seconds` | float | `0.6` | Same sleep when `nvd_api_key` is set (50 requests per rolling 30 s). |
+
+### `cache.sync.github` (`GithubFeedSettings`)
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `base_url` | str | `https://api.github.com/advisories` | GitHub Advisory endpoint; the first request is `<base_url>?per_page=<page_size>`, later pages follow the `rel="next"` cursor. |
+| `page_size` | int | `100` | `per_page` for the first GitHub request. |
+| `sleep_seconds` | float | `60.0` | Sleep between GitHub Advisory pages — one page per minute stays within the unauthenticated quota of 60 requests per hour (per IP); a faster pace 403s until the hourly window resets. Skipped after the last page. |
+
+### `cache.sync.osv` (`OsvFeedSettings`)
+
+| Field | Type | Default | Impact |
+|---|---|---|---|
+| `base_url` | str | `https://storage.googleapis.com/osv-vulnerabilities` | OSV dump bucket. The first request is `<base_url>/ecosystems.txt` (the ecosystem list), then one `<base_url>/<ecosystem>/all.zip` download per ecosystem (the name URL-quoted). Override for a mirror; never point it at the bucket root's `all.zip` (gigabytes). |
+| `sleep_seconds` | float | `1.0` | Sleep between OSV ecosystem-dump downloads (each is a large file; GCS storage absorbs the rate). Skipped after the last ecosystem. |
 
 ### Offline CVE lookup during scans
 
@@ -483,8 +502,8 @@ them (and stamps `last_synced`); an incremental NVD run (one that used
 `lastModDate`) discards a stale full-pass checkpoint because the result set
 shape differs. Re-running `sync-cache` against the same `db_path` resumes
 automatically; `--fresh` clears the checkpoint and starts from page 1.
-Checkpoint granularity follows `cache.sync.nvd_page_size` /
-`cache.sync.github_page_size`; OSV checkpoints per ecosystem dump and
+Checkpoint granularity follows `cache.sync.nvd.page_size` /
+`cache.sync.github.page_size`; OSV checkpoints per ecosystem dump and
 resumes by position in the current `ecosystems.txt` (a list that changed
 between runs can shift which dumps are skipped — `--fresh` re-syncs
 everything). Because the stored NVD `startIndex` is an absolute offset,

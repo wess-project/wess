@@ -97,13 +97,18 @@ class TestSyncFeedSettingsValues:
         assert all(f.is_required() for f in SyncFeedSettings.model_fields.values())
 
     def test_from_default_config_reads_the_file(self, write_default_config) -> None:
-        section = {**load_default_config_data()["cache"]["sync"], "nvd_page_size": 1234, "github_sleep_seconds": 11.5}
+        shipped = load_default_config_data()["cache"]["sync"]
+        section = {
+            **shipped,
+            "nvd": {**shipped["nvd"], "page_size": 1234},
+            "github": {**shipped["github"], "sleep_seconds": 11.5},
+        }
         write_default_config({"cache": {"sync": section}})
         feed = SyncFeedSettings._from_default_config()
-        assert feed.nvd_page_size == 1234
-        assert feed.github_sleep_seconds == 11.5
+        assert feed.nvd.page_size == 1234
+        assert feed.github.sleep_seconds == 11.5
         # A single-knob override wins over the file.
-        assert SyncFeedSettings._from_default_config({"github_sleep_seconds": 2.0}).github_sleep_seconds == 2.0
+        assert SyncFeedSettings._from_default_config({"github": {"sleep_seconds": 2.0}}).github.sleep_seconds == 2.0
 
     def test_from_default_config_rejects_unknown_knobs(self) -> None:
         with pytest.raises(ConfigError, match="bogus"):
@@ -118,33 +123,33 @@ class TestSyncFeedOverrides:
     """Nested overrides: a user file or flag may set one knob, not a section."""
 
     def test_override_changes_the_effective_value(self) -> None:
-        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd_page_size": 50}}})
-        assert cfg.cache.sync.nvd_page_size == 50
+        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd": {"page_size": 50}}}})
+        assert cfg.cache.sync.nvd.page_size == 50
 
     def test_override_keeps_sibling_knobs(self) -> None:
         defaults = SyncFeedSettings._from_default_config()
-        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd_page_size": 50}}})
-        assert cfg.cache.sync.github_page_size == defaults.github_page_size
+        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd": {"page_size": 50}}}})
+        assert cfg.cache.sync.github.page_size == defaults.github.page_size
         assert cfg.cache.sync.backoff_base_seconds == defaults.backoff_base_seconds
-        assert cfg.cache.sync.github_sleep_seconds == defaults.github_sleep_seconds
+        assert cfg.cache.sync.github.sleep_seconds == defaults.github.sleep_seconds
         # The parent section's own fields survive a nested override too.
         assert cfg.cache.sync_timeout_seconds == 60
 
     def test_config_file_sets_a_nested_knob(self, tmp_path: Path) -> None:
         cfg_file = tmp_path / "config.yaml"
-        cfg_file.write_text("cache:\n  sync:\n    github_page_size: 25\n", encoding="utf-8")
+        cfg_file.write_text("cache:\n  sync:\n    github:\n      page_size: 25\n", encoding="utf-8")
         cfg = load_config(cfg_file, {"target_url": "https://example.com"})
-        assert cfg.cache.sync.github_page_size == 25
-        assert cfg.cache.sync.nvd_page_size == SyncFeedSettings._from_default_config().nvd_page_size
+        assert cfg.cache.sync.github.page_size == 25
+        assert cfg.cache.sync.nvd.page_size == SyncFeedSettings._from_default_config().nvd.page_size
 
     def test_override_beats_config_file(self, tmp_path: Path) -> None:
         cfg_file = tmp_path / "config.yaml"
-        cfg_file.write_text("cache:\n  sync:\n    nvd_page_size: 25\n", encoding="utf-8")
+        cfg_file.write_text("cache:\n  sync:\n    nvd:\n      page_size: 25\n", encoding="utf-8")
         cfg = load_config(
             cfg_file,
-            {"target_url": "https://example.com", "cache": {"sync": {"nvd_page_size": 7}}},
+            {"target_url": "https://example.com", "cache": {"sync": {"nvd": {"page_size": 7}}}},
         )
-        assert cfg.cache.sync.nvd_page_size == 7
+        assert cfg.cache.sync.nvd.page_size == 7
 
     def test_config_file_may_not_reset_parent_siblings(self, tmp_path: Path) -> None:
         cfg_file = tmp_path / "config.yaml"
@@ -159,18 +164,18 @@ class TestSyncFeedOverrides:
             None,
             {
                 "target_url": "https://example.com",
-                "cache": {"sync": {"nvd_sleep_no_key_seconds": 0, "retry_max": 0, "backoff_max_retries": 0}},
+                "cache": {"sync": {"nvd": {"sleep_no_key_seconds": 0}, "retry_max": 0, "backoff_max_retries": 0}},
             },
         )
-        assert cfg.cache.sync.nvd_sleep_no_key_seconds == 0
+        assert cfg.cache.sync.nvd.sleep_no_key_seconds == 0
         assert cfg.cache.sync.retry_max == 0
         assert cfg.cache.sync.backoff_max_retries == 0
 
     def test_page_size_below_one_names_the_nested_field(self) -> None:
-        bad = {"target_url": "https://example.com", "cache": {"sync": {"nvd_page_size": 0}}}
-        with pytest.raises(ConfigError, match=r"cache\.sync\.nvd_page_size") as exc:
+        bad = {"target_url": "https://example.com", "cache": {"sync": {"nvd": {"page_size": 0}}}}
+        with pytest.raises(ConfigError, match=r"cache\.sync\.nvd\.page_size") as exc:
             load_config(None, bad)
-        assert any(v.startswith("cache.sync.nvd_page_size") for v in exc.value.violations)
+        assert any(v.startswith("cache.sync.nvd.page_size") for v in exc.value.violations)
 
     def test_negative_duration_rejected(self) -> None:
         with pytest.raises(ConfigError, match=r"cache\.sync\.backoff_base_seconds"):
@@ -184,7 +189,9 @@ class TestSyncFeedOverrides:
             load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd_pagesize": 10}}})
 
     def test_show_config_round_trips_the_nested_section(self) -> None:
-        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"github_sleep_seconds": 1.5}}})
+        cfg = load_config(
+            None, {"target_url": "https://example.com", "cache": {"sync": {"github": {"sleep_seconds": 1.5}}}}
+        )
         dumped = yaml.safe_load(config_to_yaml(cfg))
-        assert dumped["cache"]["sync"]["github_sleep_seconds"] == 1.5
+        assert dumped["cache"]["sync"]["github"]["sleep_seconds"] == 1.5
         assert set(dumped["cache"]["sync"]) == set(SyncFeedSettings.model_fields)

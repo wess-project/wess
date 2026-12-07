@@ -225,31 +225,34 @@ cache:
   # (via --config) and library code (ScanConfig.section("cache.sync",
   # SyncFeedSettings)) read the values from here. Change a knob here only.
   sync:
-    nvd_base_url: "https://services.nvd.nist.gov/rest/json/cves/2.0"
-    github_base_url: "https://api.github.com/advisories"
-    osv_base_url: "https://storage.googleapis.com/osv-vulnerabilities"
+    # Per-feed subsections: endpoint, page size, and inter-page sleep (seconds,
+    # must be >= 0).
+    nvd:
+      base_url: "https://services.nvd.nist.gov/rest/json/cves/2.0"
+      page_size: 2000           # results per NVD request; must be > 0
+      # NVD allows 5 requests per rolling 30 s unauthenticated and 50 per 30 s
+      # with an API key, and recommends sleeping six seconds between requests;
+      # the defaults below sit exactly at those paces.
+      sleep_no_key_seconds: 6.0
+      sleep_with_key_seconds: 0.6
+    github:
+      base_url: "https://api.github.com/advisories"
+      page_size: 100            # advisories per GitHub request; must be > 0
+      # GitHub serves unauthenticated requests at 60 requests per hour (per IP),
+      # so the default pace is one page per minute; a faster pace exhausts the
+      # hourly quota and later pages 403 until the window resets.
+      sleep_seconds: 60.0
+    osv:
+      base_url: "https://storage.googleapis.com/osv-vulnerabilities"
+      # Sleep between OSV ecosystem-dump downloads; must be >= 0.  Each dump is
+      # a large file (the public bucket is unthrottled — the pause keeps the
+      # bulk transfer polite).
+      sleep_seconds: 1.0
 
-    nvd_page_size: 2000           # results per NVD request; must be > 0
-    github_page_size: 100         # advisories per GitHub request; must be > 0
-
-    # Sleep between pages, in seconds; must be >= 0.
-    # NVD allows 5 requests per rolling 30 s unauthenticated and 50 per 30 s
-    # with an API key, and recommends sleeping six seconds between requests;
-    # the defaults below sit exactly at those paces.
-    nvd_sleep_no_key_seconds: 6.0
-    nvd_sleep_with_key_seconds: 0.6
-    # GitHub serves unauthenticated requests at 60 requests per hour (per IP),
-    # so the default pace is one page per minute; a faster pace exhausts the
-    # hourly quota and later pages 403 until the window resets.
-    github_sleep_seconds: 60.0
-    # Sleep between OSV ecosystem-dump downloads; must be >= 0.  Each dump is
-    # a large file (the public bucket is unthrottled — the pause keeps the
-    # bulk transfer polite).
-    osv_sleep_seconds: 1.0
-
-    # Rate-limit/server-side responses (429, 5xx, GitHub's quota-signal 403):
-    # the delay starts here and doubles per attempt (must be >= 0) — unless
-    # the feed indicates its own wait (Retry-After / x-ratelimit-reset), which wins.
+    # Shared retry schedules.  Rate-limit/server-side responses (429, 5xx,
+    # GitHub's quota-signal 403): the delay starts here and doubles per
+    # attempt (must be >= 0) — unless the feed indicates its own wait
+    # (Retry-After / x-ratelimit-reset), which wins.
     backoff_base_seconds: 6.0
     backoff_max_retries: 5        # attempts per page = backoff_max_retries + 1
 

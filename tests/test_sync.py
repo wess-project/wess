@@ -5,10 +5,12 @@ All network access is mocked via ``httpx.MockTransport`` — no real HTTP calls.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -278,7 +280,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page1 if calls["n"] == 1 else page2)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd_page_size": 3}))
+        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd": {"page_size": 3}}))
         result = await sync.sync("nvd")
 
         assert result.error is None
@@ -1268,7 +1270,7 @@ class TestOsvSync:
             return httpx.Response(200, content=_osv_zip())
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config({"osv_base_url": "https://osv.internal.example.test/dumps"})
+        feed = SyncFeedSettings._from_default_config({"osv": {"base_url": "https://osv.internal.example.test/dumps"}})
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("osv")
 
@@ -1292,7 +1294,7 @@ class TestOsvSync:
             return httpx.Response(200, content=_osv_zip())
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config({"osv_sleep_seconds": 4.25})
+        feed = SyncFeedSettings._from_default_config({"osv": {"sleep_seconds": 4.25}})
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("osv")
 
@@ -1413,6 +1415,113 @@ class TestAllSource:
         assert rows[0].ghsa_id == "GHSA-aaaa-bbbb-cccc"
         assert rows[0].nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"
         assert rows[0].github_advisory_url() == "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
+
+
+class _BarrierTransport(httpx.AsyncBaseTransport):
+    """Gate every source's first request until all sources have started.
+
+    Sequential source execution can never open the gate; only true
+    concurrency lets all three feeds reach their first page together.  A
+    regression to sequential execution fails through the gate timeout
+    instead of hanging the suite.
+    """
+
+    def __init__(self, handler: Callable[[httpx.Request], httpx.Response], expected: int) -> None:
+        self._handler = handler
+        self._expected = expected
+        self._arrived: set[str] = set()
+        self._gate = asyncio.Event()
+
+    @staticmethod
+    def _source_of(url: str) -> str:
+        if "nvd.nist.gov" in url:
+            return "nvd"
+        if "osv-vulnerabilities" in url:
+            return "osv"
+        return "github-advisory"
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self._arrived.add(self._source_of(str(request.url)))
+        if len(self._arrived) >= self._expected:
+            self._gate.set()
+        await asyncio.wait_for(self._gate.wait(), timeout=5.0)
+        return self._handler(request)
+
+
+class TestParallelSources:
+    """``sync("all")`` fans the feeds out concurrently and aggregates in feed order."""
+
+    async def test_sources_run_concurrently(self, db: CveDatabase) -> None:
+        """The barrier opens only once all three feeds have a request in
+        flight — sequential execution can never reach that state."""
+        nvd_page = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
+        gh_body = [_gh_advisory("CVE-2024-0002", "express", "npm", "*")]
+        osv_rec = _osv_record("PYSEC-2024-0003", aliases=["CVE-2024-0003"])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                return httpx.Response(200, json=nvd_page)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip(osv_rec))
+            return httpx.Response(200, json=gh_body)
+
+        client = httpx.AsyncClient(transport=_BarrierTransport(handler, expected=3))
+        sync = make_sync(db, client)
+        result = await sync.sync("all")
+
+        assert result.error is None
+        assert result.fetched == 3
+        assert db.count_cves() == 3
+
+    async def test_error_precedence_follows_feed_order(self, db: CveDatabase) -> None:
+        """NVD and GitHub Advisory both fail; the reported error is NVD's
+        (feed order, not completion order) and the healthy OSV feed still
+        contributes its data."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                return httpx.Response(500, text="boom")
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip(_osv_record("PYSEC-2024-0003")))
+            return httpx.Response(403, text="forbidden")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("all")
+
+        assert result.error is not None
+        assert result.error.startswith("NVD sync failed")
+        assert result.fetched == 1  # only the OSV record landed
+        assert db.count_cves() == 1
+
+    async def test_unexpected_error_is_contained_per_source(self, db: CveDatabase) -> None:
+        """A non-HTTP failure (undecodable JSON body) in one feed is contained:
+        the crash becomes that feed's error and the other feeds still finish."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                return httpx.Response(200, text="not json")
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=_osv_zip())
+            return httpx.Response(200, json=[_gh_advisory("CVE-2024-0002", "express", "npm", "*")])
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("all")
+
+        assert result.error is not None
+        assert result.error.startswith("nvd sync crashed")
+        assert result.fetched == 1  # GitHub landed; the OSV dump is empty
+        assert db.count_cves() == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1736,7 +1845,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page(vulns, total=5))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd_page_size": 2}))
+        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd": {"page_size": 2}}))
         result = await sync.sync("nvd")
 
         assert result.error is None
@@ -1753,7 +1862,7 @@ class TestFeedSettings:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         feed = SyncFeedSettings._from_default_config(
-            {"nvd_base_url": "https://nvd.internal.example.test/rest/json/cves/2.0"},
+            {"nvd": {"base_url": "https://nvd.internal.example.test/rest/json/cves/2.0"}},
         )
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("nvd")
@@ -1770,7 +1879,7 @@ class TestFeedSettings:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         feed = SyncFeedSettings._from_default_config(
-            {"github_base_url": "https://gh.example.test/advisories", "github_page_size": 25},
+            {"github": {"base_url": "https://gh.example.test/advisories", "page_size": 25}},
         )
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("github-advisory")
@@ -1798,7 +1907,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page(vulns, total=5))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config({"nvd_page_size": 2, "nvd_sleep_no_key_seconds": 4.25})
+        feed = SyncFeedSettings._from_default_config({"nvd": {"page_size": 2, "sleep_no_key_seconds": 4.25}})
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("nvd")
 
@@ -1828,7 +1937,7 @@ class TestFeedSettings:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         feed = SyncFeedSettings._from_default_config(
-            {"nvd_page_size": 2, "nvd_sleep_no_key_seconds": 4.25, "nvd_sleep_with_key_seconds": 0.2},
+            {"nvd": {"page_size": 2, "sleep_no_key_seconds": 4.25, "sleep_with_key_seconds": 0.2}},
         )
         sync = make_sync(db, client, api_key="test-key", feed=feed)
         result = await sync.sync("nvd")
@@ -1860,7 +1969,7 @@ class TestFeedSettings:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         feed = SyncFeedSettings._from_default_config(
-            {"github_base_url": "https://gh.example.test/advisories", "github_sleep_seconds": 7.5},
+            {"github": {"base_url": "https://gh.example.test/advisories", "sleep_seconds": 7.5}},
         )
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("github-advisory")
@@ -1905,8 +2014,8 @@ class TestFeedSettings:
         # the values from the shipped default.yaml (CacheConfig.from_default_config,
         # as the CLI does) must actually carry a changed file through.
         raw = load_default_config_data()
-        raw["cache"]["sync"]["nvd_base_url"] = "https://nvd.from-config.test/rest/json/cves/2.0"
-        raw["cache"]["sync"]["nvd_page_size"] = 1234
+        raw["cache"]["sync"]["nvd"]["base_url"] = "https://nvd.from-config.test/rest/json/cves/2.0"
+        raw["cache"]["sync"]["nvd"]["page_size"] = 1234
         write_default_config(raw)
 
         urls: list[str] = []
@@ -1930,17 +2039,17 @@ class TestFeedSettings:
         assert urls == ["https://nvd.from-config.test/rest/json/cves/2.0?resultsPerPage=1234&startIndex=0"]
 
     def test_out_of_range_values_are_rejected(self) -> None:
-        with pytest.raises(ConfigError, match="nvd_page_size"):
-            SyncFeedSettings._from_default_config({"nvd_page_size": 0})
-        with pytest.raises(ConfigError, match="github_page_size"):
-            SyncFeedSettings._from_default_config({"github_page_size": -1})
+        with pytest.raises(ConfigError, match=r"nvd\.page_size"):
+            SyncFeedSettings._from_default_config({"nvd": {"page_size": 0}})
+        with pytest.raises(ConfigError, match=r"github\.page_size"):
+            SyncFeedSettings._from_default_config({"github": {"page_size": -1}})
         with pytest.raises(ConfigError, match="backoff_base_seconds"):
             SyncFeedSettings._from_default_config({"backoff_base_seconds": -0.5})
         with pytest.raises(ConfigError, match="retry_max"):
             SyncFeedSettings._from_default_config({"retry_max": -1})
         # Zero is allowed: it disables the pause/retries instead of hiding them.
         zero = SyncFeedSettings._from_default_config(
-            {"nvd_sleep_no_key_seconds": 0, "backoff_max_retries": 0, "retry_max": 0}
+            {"nvd": {"sleep_no_key_seconds": 0}, "backoff_max_retries": 0, "retry_max": 0}
         )
         assert zero.retry_max == 0
 

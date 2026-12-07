@@ -366,6 +366,60 @@ class ScanConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class NvdFeedSettings(SectionModel):
+    """NVD feed endpoint and pacing (``cache.sync.nvd``).
+
+    Declares the fields and their ranges; the shipped values live only in
+    ``wess/config/default.yaml`` under ``cache.sync.nvd``.
+    """
+
+    SECTION: ClassVar[str] = "cache.sync.nvd"
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = Field(min_length=1)
+    page_size: int = Field(gt=0)
+
+    # Sleep between pages (seconds).  NVD: 5 req / rolling 30 s unauthenticated, 50 / 30 s with key.
+    sleep_no_key_seconds: float = Field(ge=0)
+    sleep_with_key_seconds: float = Field(ge=0)
+
+
+class GithubFeedSettings(SectionModel):
+    """GitHub Advisory feed endpoint and pacing (``cache.sync.github``).
+
+    Declares the fields and their ranges; the shipped values live only in
+    ``wess/config/default.yaml`` under ``cache.sync.github``.
+    """
+
+    SECTION: ClassVar[str] = "cache.sync.github"
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = Field(min_length=1)
+    page_size: int = Field(gt=0)
+
+    # Sleep between pages (seconds): the unauthenticated quota is 60 req/h per IP.
+    sleep_seconds: float = Field(ge=0)
+
+
+class OsvFeedSettings(SectionModel):
+    """OSV dump-bucket endpoint and pacing (``cache.sync.osv``).
+
+    Declares the fields and their ranges; the shipped values live only in
+    ``wess/config/default.yaml`` under ``cache.sync.osv``.
+    """
+
+    SECTION: ClassVar[str] = "cache.sync.osv"
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = Field(min_length=1)
+
+    # Sleep between ecosystem-dump downloads (each dump is a large file).
+    sleep_seconds: float = Field(ge=0)
+
+
 class SyncFeedSettings(SectionModel):
     """Feed endpoints and rate-limit/retry tuning for :class:`wess.db.sync.CveSync`.
 
@@ -376,30 +430,24 @@ class SyncFeedSettings(SectionModel):
     layers a ``--config`` file and CLI overrides onto the same section, and
     library callers take the merged view from the loaded tree).
 
-    ``backoff_*`` covers rate-limit and server-side responses (429, 5xx and
-    GitHub's quota-signal 403); ``retry_*`` covers connection errors and
-    timeouts.  Ranges are enforced here so a bad value from any source
-    (YAML, CLI override, direct construction) is rejected before a request is
-    sent — a page size of 0 would spin forever.
+    Each feed's endpoint, page size and inter-page sleep live in its own
+    subsection (:class:`NvdFeedSettings`, :class:`GithubFeedSettings`,
+    :class:`OsvFeedSettings`); the retry schedules are shared.  ``backoff_*``
+    covers rate-limit and server-side responses (429, 5xx and GitHub's
+    quota-signal 403); ``retry_*`` covers connection errors and timeouts.
+    Ranges are enforced here so a bad value from any source (YAML, CLI
+    override, direct construction) is rejected before a request is sent — a
+    page size of 0 would spin forever.
     """
 
     SECTION: ClassVar[str] = "cache.sync"
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    nvd_base_url: str = Field(min_length=1)
-    github_base_url: str = Field(min_length=1)
-    osv_base_url: str = Field(min_length=1)
-
-    nvd_page_size: int = Field(gt=0)
-    github_page_size: int = Field(gt=0)
-
-    # Sleep between pages (seconds).  NVD: 5 req / rolling 30 s unauthenticated, 50 / 30 s with key.
-    nvd_sleep_no_key_seconds: float = Field(ge=0)
-    nvd_sleep_with_key_seconds: float = Field(ge=0)
-    github_sleep_seconds: float = Field(ge=0)
-    # Sleep between OSV ecosystem-dump downloads (each dump is a large file).
-    osv_sleep_seconds: float = Field(ge=0)
+    #: Per-feed subsections: endpoint, page size and inter-page sleep.
+    nvd: NvdFeedSettings
+    github: GithubFeedSettings
+    osv: OsvFeedSettings
 
     backoff_base_seconds: float = Field(ge=0)
     backoff_max_retries: int = Field(ge=0)
