@@ -93,11 +93,13 @@ async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns }) =>
 
     // Attach one matcher finding list at a location under the escape
     // surface's own type: the matcher's walker-shaped types
-    // (secret_key/secret_value) are rewritten, while token_analysis keeps
-    // its own type — the JWT semantics outrank the channel it rode.
+    // (secret_key/secret_value) are rewritten, while token_analysis and
+    // secret_placeholder keep their own type — the semantics outrank the
+    // channel it rode.
     function pushEscape(list, location, escapeType) {
         for (const f of list) {
-            if (f.finding_type !== 'token_analysis') f.finding_type = escapeType;
+            const keepsType = f.finding_type === 'token_analysis' || f.finding_type === 'secret_placeholder';
+            if (!keepsType) f.finding_type = escapeType;
             f.location = location;
             f.source = 'storage';
             findings.push(f);

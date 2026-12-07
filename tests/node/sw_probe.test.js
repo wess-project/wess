@@ -22,7 +22,9 @@ const probeSrc = fs
 // Python runner hands it to frame.evaluate().
 const probe = eval(`(${probeSrc})`);
 
-// Mirrors the shipped default.yaml secrets section.
+// Mirrors the shipped default.yaml secrets section, with an exclusion added
+// to exercise the exclusion path and placeholder rules emptied so the
+// example-value fixtures keep firing the value tier.
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],
     valuePatterns: [
@@ -33,6 +35,7 @@ const patterns = {
         'ghp_[A-Za-z0-9]{36}',
         'AKIA[A-Z0-9]{16}',
     ],
+    placeholderPatterns: [],
     exclusions: ['placeholder'],
     entropyThreshold: 4.0,
     entropyMinLength: 16,

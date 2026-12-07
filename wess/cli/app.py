@@ -179,6 +179,11 @@ def scan(
         ),
         ConfigKey("cli.scan.output_format"),
     ] = None,
+    min_confidence: Annotated[
+        float | None,
+        typer.Option("--min-confidence", help="Drop findings below this confidence (0.0-1.0) from the report."),
+        ConfigKey("cli.scan.min_confidence"),
+    ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
     """Scan a single page (plus its iframes/shadow roots)."""

@@ -152,17 +152,23 @@ class SecretPatterns(SectionModel):
     NOTE: All patterns are evaluated in-browser via JS RegExp.
     They must be JS-compatible: use the `i` flag (not `(?i)`), avoid
     Python-only syntax like `(?P<name>)`.
+
+    ``placeholder_patterns`` is the guard: a value (or decoded view) that
+    exactly matches one is a vendor-documented dummy — reported as
+    ``secret_placeholder`` (info, 0.3) instead of firing the value or
+    entropy tiers.
     """
 
     SECTION: ClassVar[str] = "secrets"
 
     key_patterns: list[str]
     value_patterns: list[str]
+    placeholder_patterns: list[str]
     entropy_threshold: float = Field(gt=0.0, le=8.0)
     entropy_min_length: int = Field(gt=0)
     exclusions: list[str]
 
-    @field_validator("key_patterns", "value_patterns", "exclusions")
+    @field_validator("key_patterns", "value_patterns", "placeholder_patterns", "exclusions")
     @classmethod
     def _validate_patterns(cls, patterns: list[str], info: Any) -> list[str]:
         for pattern in patterns:
@@ -250,6 +256,7 @@ class CliScanSettings(SectionModel):
     SECTION: ClassVar[str] = "cli.scan"
 
     output_format: str
+    min_confidence: float = Field(ge=0.0, le=1.0)
 
     @field_validator("output_format")
     @classmethod
@@ -506,6 +513,7 @@ class RiskMapping(SectionModel):
 
     secret_key: str = Field(min_length=1)
     secret_value: str = Field(min_length=1)
+    secret_placeholder: str = Field(min_length=1)
     vuln_header: str = Field(min_length=1)
     vuln_path: str = Field(min_length=1)
     cve_match: str = Field(min_length=1)

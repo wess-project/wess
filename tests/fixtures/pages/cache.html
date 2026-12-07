@@ -15,7 +15,7 @@
       // Query parameter: key tier on the name, value tier on the AKIA
       // value; the body is clean JSON.
       await cache.put(
-        '/api/data?api_key=AKIAIOSFODNN7EXAMPLE',
+        '/api/data?api_key=AKIATESTKEYFORUNITTEST',
         new Response('{"theme": "dark"}', { headers: { 'Content-Type': 'application/json' } })
       );
       // High-entropy value under a credential-shaped parameter: the gated
@@ -29,7 +29,7 @@
       await cache.put(
         '/session',
         new Response('session info', {
-          headers: { 'Content-Type': 'text/plain', 'X-Api-Key': 'AKIAIOSFODNN7EXAMPLE' },
+          headers: { 'Content-Type': 'text/plain', 'X-Api-Key': 'AKIATESTKEYFORUNITTEST' },
         })
       );
       // Body excerpt: the secret lives inside a text-ish body under the

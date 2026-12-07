@@ -33,6 +33,7 @@ const GHP = 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B';
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],
     valuePatterns: ['(?i)(AKIA[0-9A-Z]{16})', '(?i)(sk-[A-Za-z0-9]{32,})', '(?i)(ghp_[A-Za-z0-9]{36})'],
+    placeholderPatterns: [],
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
@@ -129,6 +130,28 @@ async function main() {
         assert.ok(payload.some((f) => f.severity === 'high' && f.value_preview === SK));
         assert.ok(payload.every((f) => f.finding_type === 'beacon_exposure'));
         assert.strictEqual(result.stats.beacons, 2);
+    });
+
+    await test('placeholder findings keep their type through the escape rewrite', async () => {
+        runInit();
+        // The shipped AWS example key under placeholder rules: the key
+        // tier rewrites to the escape type, the demoted placeholder keeps
+        // secret_placeholder — the semantics outrank the channel it rode.
+        navigator.sendBeacon('/collect?api_key=' + AKIA);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns: { ...patterns, placeholderPatterns: ['^AKIAIOSFODNN7EXAMPLE$'] },
+        });
+        const query = result.findings.filter((f) => f.location === 'beacon:' + ORIGIN + '/collect?api_key');
+        assert.strictEqual(query.length, 2);
+        const placeholder = query.find((f) => f.finding_type === 'secret_placeholder');
+        assert.ok(placeholder, 'expected the demoted placeholder finding');
+        assert.strictEqual(placeholder.severity, 'info');
+        assert.strictEqual(placeholder.confidence, 0.3);
+        assert.ok(query.some((f) => f.finding_type === 'beacon_exposure' && f.severity === 'medium'));
     });
 
     await test('FormData form entries match as key/value records', async () => {

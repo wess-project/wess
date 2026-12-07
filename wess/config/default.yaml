@@ -25,6 +25,18 @@ secrets:
     - "sk-[A-Za-z0-9]{32,}"
     - "ghp_[A-Za-z0-9]{36}"
     - "AKIA[A-Z0-9]{16}"
+  # Vendor-documented dummy values — e.g. the AWS example keys from its own
+  # documentation.  A value (or decoded view) that exactly matches one is
+  # demoted to an info-level secret_placeholder finding (confidence 0.3)
+  # instead of firing value_patterns or the entropy tiers at full confidence;
+  # the finding stays visible so the string can be reviewed, never silently
+  # dropped.  Keep entries anchored (^...$): only the exact placeholder is
+  # demoted, never a longer value that merely contains it.  Add an entry only
+  # for a value the vendor itself documents as a dummy — an over-broad
+  # pattern would demote real secrets.
+  placeholder_patterns:
+    - "^AKIAIOSFODNN7EXAMPLE$"
+    - "^wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY$"
   entropy_threshold: 4.0  # must be > 0 and <= 8
   entropy_min_length: 16  # must be > 0
   exclusions: []
@@ -268,6 +280,7 @@ cache:
 cli:
   scan:
     output_format: console  # one of: console, csv, json, html
+    min_confidence: 0.0  # drop findings below this confidence (0.0-1.0) from the report
   sync_cache:
     source: all  # CVE feeds: nvd, github-advisory, osv, all
     fresh: false  # true: ignore the stored checkpoint (full re-sync)
@@ -281,6 +294,7 @@ cli:
 risk_mapping:
   secret_key: "A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client."
   secret_value: "A live secret value (API key, token, or private key) was exposed in the page's JS object graph and can be used directly for unauthorized access."
+  secret_placeholder: "A value matching a documented placeholder or example — most likely a vendor's own dummy credential, as published in its documentation or tutorials — was found where a real secret would live. It is reported at info level so the string stays visible for review: check that it is not a real credential, and that the surrounding code does not hardcode live secrets next to it."
   vuln_header: "A vulnerable or information-leaking HTTP header was observed and may expose version or configuration details to an attacker."
   vuln_path: "A sensitive path (admin, config, or debug endpoint) was detected and may be accessible, allowing data leakage or privilege escalation."
   cve_match: "A known vulnerable component version was detected on the page and may be exploitable by a remote attacker."

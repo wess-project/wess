@@ -201,10 +201,12 @@ Scan complete — 1 high, 1 medium
 | `--storage` / `--no-storage` | Run the client-side storage audit (default: on) |
 | `--storage-surface SURFACE` | Storage surface to probe; repeatable, replaces the configured `storage.surfaces` list |
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
+| `--min-confidence F` | Drop findings below this confidence (0.0–1.0) from the report (default: 0.0 — keep everything) |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
-for `--output-format`, `walker.max_depth` for `--max-depth`,
+for `--output-format`, `cli.scan.min_confidence` for `--min-confidence`,
+`walker.max_depth` for `--max-depth`,
 `storage.enabled` / `storage.surfaces` for the storage flags, and the
 top-level keys for the rest — so `--config` can change any of them and
 `wess show-config` prints all of them (see [docs/config.md](docs/config.md)).
@@ -231,6 +233,9 @@ confidence first. Severity dominates confidence, so a `high` finding at
 confidence 0.7 is listed above a `low` finding at confidence 0.9. Findings
 unknown to the severity scale sort last within their confidence order. All
 four formats list findings in this order.
+
+A value that exactly matches a documented placeholder (`secrets.placeholder_patterns`)
+is demoted to info level (confidence 0.3) instead of firing at full confidence.
 
 Posture findings — the observations the Posture surface collects (granted
 permissions, features blocked by the document's feature policy, an insecure
@@ -388,7 +393,7 @@ Exit codes: `0` = ok, `2` = error (bad config, unreachable target, timeout, brow
 ### `wess show-config`
 
 Print the merged configuration (`wess/config/default.yaml` + optional `--config` file) as YAML.
-Includes the `cli:` section, i.e. the defaults for `--output-format`, `--source` and `--fresh`.
+Includes the `cli:` section, i.e. the defaults for `--output-format`, `--min-confidence`, `--source` and `--fresh`.
 
 ```bash
 uv run wess show-config

@@ -267,7 +267,7 @@ class TestAnalyzeNetworkTokens:
 class TestScanUrlQueryParams:
     """Captured request-URL query parameters run through the secret matcher."""
 
-    AKIA = "AKIAIOSFODNN7EXAMPLE"
+    AKIA = "AKIATESTKEYFORUNITTEST"  # not the demoted AWS example value
     SK = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
     OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
 
@@ -290,6 +290,20 @@ class TestScanUrlQueryParams:
         assert out[0]["finding_type"] == "token_analysis"
         assert out[0]["matched_pattern"] == "jwt_expired"
         assert out[0]["location"] == "http://example.com/api/session?jwt"
+
+    def test_placeholder_parameter_keeps_the_placeholder_type(self) -> None:
+        # The key tier still rewrites to the URL type; the demoted
+        # placeholder keeps secret_placeholder — the semantics outrank
+        # the channel it rode (the token_analysis rule).
+        out = self.scan(["http://example.com/track?api_key=AKIAIOSFODNN7EXAMPLE"])
+        by_type: dict[str, list[dict[str, Any]]] = {}
+        for f in out:
+            by_type.setdefault(f["finding_type"], []).append(f)
+        assert len(by_type["url_secret"]) == 1
+        assert by_type["url_secret"][0]["severity"] == "medium"
+        ph = by_type["secret_placeholder"][0]
+        assert (ph["severity"], ph["confidence"]) == ("info", 0.3)
+        assert ph["matched_pattern"] == "^AKIAIOSFODNN7EXAMPLE$"
 
     def test_opaque_tier_fires_under_a_plain_key(self) -> None:
         out = self.scan(["http://example.com/x?id=" + self.OPAQUE])

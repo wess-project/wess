@@ -7,20 +7,21 @@
 // Finding objects returned by matchRecord (analyzeJwt emits the same shape
 // with the token_analysis type):
 //   {
-//     finding_type: "secret_key" | "secret_value" | "token_analysis",
-//     severity: "medium" | "high",
+//     finding_type: "secret_key" | "secret_value" | "token_analysis" | "secret_placeholder",
+//     severity: "info" | "medium" | "high",
 //     confidence: number,
 //     location: "",            // filled in by the walker
 //     detail: string,
 //     value_preview: string,   // truncated to <= 80 chars
-//     matched_pattern: string, // pattern source, "entropy", or "entropy_opaque"
+//     matched_pattern: string, // pattern source, "entropy", "entropy_opaque", or a placeholder pattern
 //     source: "js_walk",
 //   }
 //
 // Normalization: encoded values are decoded before matching, so value
 // patterns and both entropy tiers also run over percent-decoded, JSON
 // string/leaf, and base64 views of the raw value.  Key patterns and
-// exclusions test the raw key/value only.
+// exclusions test the raw key/value only.  A view matching placeholderPatterns is demoted to a
+// secret_placeholder finding (info, 0.3) and never feeds the value or entropy tiers.
 
 // Hard caps on the decode-before-match normalization — engine constants,
 // not config knobs: enough to unwrap nested encodings, bounded so a
@@ -38,11 +39,19 @@ const TOKEN_SHAPE = /^[A-Za-z0-9_+/=-]+$/;
 
 function buildMatcher(config) {
     // Every pattern value comes from wess/config/default.yaml (secrets:) and
-    // the Python bridge (core/walker.py) always supplies all five, so nothing
+    // the Python bridge (core/walker.py) always supplies all six, so nothing
     // is defaulted here: a second copy of those numbers would be free to
     // drift from the shipped config.
-    const { keyPatterns, valuePatterns, exclusions, entropyThreshold, entropyMinLength } = config ?? {};
-    const missing = Object.entries({ keyPatterns, valuePatterns, exclusions, entropyThreshold, entropyMinLength })
+    const { keyPatterns, valuePatterns, placeholderPatterns, exclusions, entropyThreshold, entropyMinLength } =
+        config ?? {};
+    const missing = Object.entries({
+        keyPatterns,
+        valuePatterns,
+        placeholderPatterns,
+        exclusions,
+        entropyThreshold,
+        entropyMinLength,
+    })
         .filter(([, value]) => value === undefined)
         .map(([name]) => name);
     if (missing.length > 0) {
@@ -71,6 +80,7 @@ function buildMatcher(config) {
     const keyRe = keyPatterns.map(compile).filter(Boolean);
     const valueRe = valuePatterns.map(compile).filter(Boolean);
     const exclusionRe = exclusions.map(compile).filter(Boolean);
+    const placeholderRe = placeholderPatterns.map(compile).filter(Boolean);
 
     function entropy(s) {
         if (s.length < entropyMinLength) return 0;
@@ -240,12 +250,35 @@ function buildMatcher(config) {
             }
         }
 
+        // Placeholder guard: a view that exactly matches a vendor-documented
+        // dummy (placeholderPatterns) is demoted to an info-level finding and
+        // never feeds the value or entropy tiers — the string stays visible
+        // for review instead of firing at full confidence.
+        const views = normalizedViews(value);
+        const realViews = [];
+        for (const view of views) {
+            const placeholder = placeholderRe.find((p) => p.re.test(view));
+            if (placeholder) {
+                findings.push({
+                    finding_type: 'secret_placeholder',
+                    severity: 'info',
+                    confidence: 0.3,
+                    location: '',
+                    detail: 'Value matches a known placeholder pattern — verify it is not a real credential',
+                    value_preview: view.slice(0, 80),
+                    matched_pattern: placeholder.source,
+                    source: 'js_walk',
+                });
+                continue;
+            }
+            realViews.push(view);
+        }
+
         // Value-format match (known secret shapes: AWS keys, PATs, RSA
         // blocks).  Each pattern fires at most once per record, on the
         // first view that matches — raw first, then decoded forms.
-        const views = normalizedViews(value);
         for (const pat of valueRe) {
-            for (const view of views) {
+            for (const view of realViews) {
                 if (pat.re.test(view)) {
                     findings.push({
                         finding_type: 'secret_value',
@@ -270,9 +303,12 @@ function buildMatcher(config) {
         // At most one entropy finding per record.
         if (type === 'string') {
             const keyIsSecret = keyRe.some((p) => p.re.test(key));
-            for (let i = 0; i < views.length; i++) {
-                const view = views[i];
-                const e = i === 0 ? ent : entropy(view);
+            for (let i = 0; i < realViews.length; i++) {
+                const view = realViews[i];
+                // The caller's entropy shortcut covers the raw value's view:
+                // if that view was placeholder-demoted, realViews[0] is a
+                // decoded view and the shortcut would read the wrong entropy.
+                const e = i === 0 && realViews[0] === views[0] ? ent : entropy(view);
                 if (e < entropyThreshold) continue;
                 if (keyIsSecret) {
                     findings.push({

@@ -15,19 +15,19 @@
     async function seed() {
       const root = await navigator.storage.getDirectory();
       // Text content: the value tier fires on the AKIA key value.
-      await put(root, 'notes.txt', 'api_key=AKIAIOSFODNN7EXAMPLE\n');
+      await put(root, 'notes.txt', 'api_key=AKIATESTKEYFORUNITTEST\n');
       // Nested directory: the walk joins the path into the location.
       const config = await root.getDirectoryHandle('config', { create: true });
       await put(config, 'settings.json', '{"token": "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"}');
       // Over-cap file (8320 bytes) with the secret inside the 8192-byte cap:
       // the excerpt is matched.
-      await put(root, 'big2.txt', 'y'.repeat(8100) + 'AKIAIOSFODNN7EXAMPLE' + 'z'.repeat(200));
+      await put(root, 'big2.txt', 'y'.repeat(8100) + 'AKIATESTKEYFORUNITTEST' + 'z'.repeat(200));
       // Over-cap file with the secret past the byte cap: never matched.
-      await put(root, 'big.txt', 'y'.repeat(9000) + 'AKIAIOSFODNN7EXAMPLE');
+      await put(root, 'big.txt', 'y'.repeat(9000) + 'AKIATESTKEYFORUNITTEST');
       // Extension gate: a binary-typed file is not read at all.
       await put(root, 'image.bin', new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x41, 0x4b, 0x49, 0x41]));
       // NUL sniff: binary behind a text extension is not matched.
-      await put(root, 'fake.txt', new TextEncoder().encode('AKIAIOSFODNN7EXAMPLE\x00\x00'));
+      await put(root, 'fake.txt', new TextEncoder().encode('AKIATESTKEYFORUNITTEST\x00\x00'));
       // Invalid UTF-8 behind a text extension is not matched.
       await put(root, 'broken.txt', new Uint8Array([0x41, 0x41, 0xff, 0xfe, 0x42]));
       // Clean prose: finding-free.

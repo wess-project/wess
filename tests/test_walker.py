@@ -74,6 +74,7 @@ class TestWalkAndMatch:
         assert '"followShadowDom": false' in call_arg
         assert '"keyPatterns"' in call_arg
         assert '"valuePatterns"' in call_arg
+        assert '"placeholderPatterns"' in call_arg
 
     async def test_returns_findings_list(self) -> None:
         findings = [

@@ -51,7 +51,7 @@ from wess.core.scanner.postprocess import (
     scan_url_query_params,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
-from wess.core.scanner.secret import Finding, SecretScanner, severity_rank, sort_findings
+from wess.core.scanner.secret import Finding, SecretScanner, drop_low_confidence, severity_rank, sort_findings
 from wess.core.scanner.secret_match import SecretMatcher
 from wess.core.scanner.storage import (
     InventoryResult,
@@ -348,6 +348,11 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                 findings = correlate_findings(findings, interceptor.records)
 
             sort_findings(findings)
+
+            # The report filter: cli.scan.min_confidence drops findings the
+            # report would otherwise show.  Posture findings carry no
+            # confidence and pass through untouched.
+            findings = drop_low_confidence(findings, config.cli.scan.min_confidence)
 
             if output_format == "console":
                 render_report(

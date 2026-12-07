@@ -177,10 +177,14 @@ class TestDefaults:
             "AKIA[A-Z0-9]{16}",
         ]
         assert cfg.secrets.exclusions == []
+        assert cfg.secrets.placeholder_patterns == [
+            "^AKIAIOSFODNN7EXAMPLE$",
+            "^wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY$",
+        ]
 
     def test_default_patterns_are_js_valid(self) -> None:
         secrets = load_config(None, {"target_url": "https://example.com"}).secrets
-        for field in ("key_patterns", "value_patterns", "exclusions"):
+        for field in ("key_patterns", "value_patterns", "placeholder_patterns", "exclusions"):
             for pattern in getattr(secrets, field):
                 validate_js_pattern(pattern, field)  # must not raise
 

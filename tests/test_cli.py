@@ -109,6 +109,19 @@ class TestScanFlagWiring:
         _result, mock_scan = self._scan()
         assert mock_scan.call_args.args[0].cli.scan.output_format == "console"
 
+    def test_min_confidence_flag(self) -> None:
+        _result, mock_scan = self._scan("--min-confidence", "0.6")
+        assert mock_scan.call_args.args[0].cli.scan.min_confidence == 0.6
+
+    def test_min_confidence_default_is_zero(self) -> None:
+        _result, mock_scan = self._scan()
+        assert mock_scan.call_args.args[0].cli.scan.min_confidence == 0.0
+
+    def test_min_confidence_out_of_range_exits_2(self) -> None:
+        result, mock_scan = self._scan("--min-confidence", "1.5")
+        assert result.exit_code == 2
+        mock_scan.assert_not_awaited()
+
     def test_config_file_merged(self, tmp_path: Path) -> None:
         p = tmp_path / "c.yaml"
         p.write_text("timeout_seconds: 42\n")

@@ -8,6 +8,7 @@ from wess.config.models import RiskMapping
 from wess.core.scanner.secret import (
     Finding,
     SecretScanner,
+    drop_low_confidence,
     normalize_severity,
     severity_rank,
     sort_findings,
@@ -201,6 +202,25 @@ class TestSortFindings:
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["high", "medium", "low"]
+
+
+class TestDropLowConfidence:
+    """The report filter behind scan --min-confidence (cli.scan.min_confidence)."""
+
+    def test_threshold_zero_keeps_everything(self) -> None:
+        findings = [TestSortFindings.make_finding("info", 0.3), TestSortFindings.make_finding("high", 0.9)]
+        assert drop_low_confidence(findings, 0.0) == findings
+
+    def test_findings_below_the_threshold_are_dropped(self) -> None:
+        findings = [
+            TestSortFindings.make_finding("high", 0.9, "keep"),
+            TestSortFindings.make_finding("medium", 0.5, "drop"),
+        ]
+        assert [f.location for f in drop_low_confidence(findings, 0.6)] == ["keep"]
+
+    def test_threshold_is_inclusive(self) -> None:
+        findings = [TestSortFindings.make_finding("medium", 0.6)]
+        assert len(drop_low_confidence(findings, 0.6)) == 1
 
 
 class TestNormalizeSeverity:

@@ -58,8 +58,10 @@ from wess.core.scanner.storage import (
 
 #: 40 distinct-ish chars: Shannon entropy ~4.82 > the shipped 4.0 threshold.
 HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
-#: Matches the shipped AKIA value pattern; entropy ~3.7 < 4.0 (no entropy tier).
-AKIA = "AKIAIOSFODNN7EXAMPLE"
+#: Matches the shipped AKIA value pattern; entropy ~3.35 < 4.0 (no entropy
+#: tier).  Not the shipped AWS example key — that exact value is a
+#: placeholder (secrets.placeholder_patterns) and would be demoted.
+AKIA = "AKIATESTKEYFORUNITTEST"
 #: Known-format secret; base64/percent/JSON wrappers exercise the normalization views.
 ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
 
@@ -129,6 +131,34 @@ class TestSecretMatcher:
         matches = SecretMatcher(make_secrets()).match("aws_cred", AKIA)
         assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
         assert "AKIA[A-Z0-9]{16}" in [m.matched_pattern for m in matches]
+
+    def test_placeholder_value_is_demoted(self) -> None:
+        # The shipped AWS example key: demoted to secret_placeholder
+        # (info, 0.3) — the value tier never fires on it.
+        matches = SecretMatcher(make_secrets()).match("apiKey", "AKIAIOSFODNN7EXAMPLE")
+        assert [(m.finding_type, m.severity, m.confidence) for m in matches if m.finding_type != "secret_key"] == [
+            ("secret_placeholder", "info", 0.3)
+        ]
+        # The key-name tier still fires: the field exists even though the
+        # value is a documented dummy.
+        assert any(m.finding_type == "secret_key" for m in matches)
+        ph = next(m for m in matches if m.finding_type == "secret_placeholder")
+        assert ph.matched_pattern == "^AKIAIOSFODNN7EXAMPLE$"
+
+    def test_placeholder_skips_the_entropy_tiers(self) -> None:
+        # The 40-char AWS example secret is high-entropy (~4.66) under a
+        # credential-like key: the placeholder guard keeps it out of the
+        # gated entropy tier too.
+        matches = SecretMatcher(make_secrets()).match("password", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+        assert not any(m.matched_pattern in ("entropy", "entropy_opaque") for m in matches)
+        assert any(m.finding_type == "secret_placeholder" for m in matches)
+
+    def test_placeholder_is_exact_only(self) -> None:
+        # Anchored patterns: a longer value containing the example still
+        # fires the value tier — only the exact string is a placeholder.
+        matches = SecretMatcher(make_secrets()).match("foo", "prefix-AKIAIOSFODNN7EXAMPLE")
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+        assert not any(m.finding_type == "secret_placeholder" for m in matches)
 
     def test_entropy_tier_needs_secret_key(self) -> None:
         matcher = SecretMatcher(make_secrets())
@@ -305,6 +335,20 @@ class TestAuditCookiesSecrets:
         ]
         assert findings[0]["location"] == "cookie:session_id"
         assert findings[0]["value_preview"] == HIGH_ENTROPY
+
+    def test_placeholder_cookie_keeps_the_placeholder_type(self) -> None:
+        # The key tier rewrites to storage_secret; the demoted placeholder
+        # keeps secret_placeholder (the token_analysis rule): the
+        # semantics outrank the channel.
+        findings = audit([cookie("api_key", "AKIAIOSFODNN7EXAMPLE")])
+        by_type: dict[str, list[dict[str, Any]]] = {}
+        for f in findings:
+            by_type.setdefault(f["finding_type"], []).append(f)
+        assert len(by_type["storage_secret"]) == 1
+        assert by_type["storage_secret"][0]["severity"] == "medium"
+        ph = by_type["secret_placeholder"][0]
+        assert (ph["severity"], ph["confidence"]) == ("info", 0.3)
+        assert ph["matched_pattern"] == "^AKIAIOSFODNN7EXAMPLE$"
 
     def test_encoded_secret_cookie(self) -> None:
         # A base64-wrapped secret in a cookie: the value tier fires on the

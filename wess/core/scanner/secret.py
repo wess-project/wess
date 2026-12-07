@@ -93,6 +93,19 @@ def sort_findings(findings: list[Finding]) -> None:
     findings.sort(key=_finding_sort_key)
 
 
+def drop_low_confidence(findings: list[Finding], min_confidence: float) -> list[Finding]:
+    """Drop findings whose confidence is below *min_confidence*.
+
+    The report filter behind ``scan --min-confidence`` (config
+    ``cli.scan.min_confidence``): a threshold of 0 keeps everything.
+    Confidence only orders findings within a severity level — dropping
+    never re-ranks what remains.
+    """
+    if min_confidence <= 0:
+        return findings
+    return [f for f in findings if f.confidence >= min_confidence]
+
+
 class SecretScanner:
     """Thin adapter: converts in-browser JS finding dicts into Finding dataclasses.
 
@@ -141,4 +154,4 @@ class SecretScanner:
         return findings
 
 
-__all__ = ["Finding", "SecretScanner", "normalize_severity", "severity_rank", "sort_findings"]
+__all__ = ["Finding", "SecretScanner", "drop_low_confidence", "normalize_severity", "severity_rank", "sort_findings"]

@@ -17,6 +17,29 @@ precedence rules and the validation constraints table.
 > listing every violation at once with its full dotted path, before any scan
 > or sync work starts.
 
+## How findings are scored
+
+Every regular finding carries two fixed scores: a **severity** (how much
+impact the finding has) and a **confidence** (how sure the detector is that
+the finding is real).  Both are set per detection rule — never measured at
+runtime — and every report ranks findings by `(severity, confidence)`:
+severity always dominates, confidence only orders findings within one
+level.  `scan --min-confidence` (config `cli.scan.min_confidence`) drops
+findings below a threshold from the report; the ranking of what remains is
+unchanged.
+
+| Confidence | Meaning | Rules that use it |
+|---|---|---|
+| 0.9 | the finding is near-certain | a value matching a known secret format (`AKIA…`, `sk-…`, `ghp_…`, private-key blocks); an exact CVE match; an unsigned JWT (`alg=none`) |
+| 0.8 | a deterministic structural check | cookie flag violations; server-header product/version fingerprints (`vuln_header`) |
+| 0.7 | a strong heuristic | high entropy under a credential-like key; an expired or sensitive-claim JWT; a suspicious path hit |
+| 0.5 | a suggestive signal | a credential-bearing key name (`secret_key`); an opaque high-entropy token |
+| 0.4 | circumstantial evidence | a version adjacent (±1 patch) to a vulnerable CVE range |
+| 0.3 | a known dummy | a value exactly matching `secrets.placeholder_patterns` — a vendor-documented example, demoted instead of reported at full confidence |
+
+Posture findings carry no severity or confidence: they are deterministic
+API state, not inferences.
+
 ## Top-level (`ScanConfig`)
 
 | Field | Type | Default | Impact |
@@ -54,6 +77,7 @@ test the raw key/value only.
 |---|---|---|---|
 | `key_patterns` | list[str] | 1 credential-name pattern | If a property **name** matches, the value is flagged `secret_key` (medium, confidence 0.5) — a credential-bearing key was exposed. Also gates the high-confidence entropy tier below (the opaque tier does not need it). More patterns → more `secret_key` findings; matching runs per visited key, so keep the list small. |
 | `value_patterns` | list[str] | 6 known-secret formats (AWS, GitHub, private keys, `sk-` tokens) | If a **value** matches, it is flagged `secret_value` (high, confidence 0.9). These are format-anchored regexes; adding a new known format here is the main way to extend detection. Matching runs per visited value — each pattern is a full regex scan, so very long patterns or very large lists measurably slow the walk on big object graphs. |
+| `placeholder_patterns` | list[str] | 2 vendor-documented dummies (the AWS example keys) | A guard: a value — or a decoded view — that **exactly** matches an entry is demoted to a `secret_placeholder` finding (info, confidence 0.3) instead of firing `value_patterns` or the entropy tiers at full confidence, and never feeds them. Keep entries anchored (`^...$`): only the exact placeholder is demoted, never a longer value that merely contains it. Add an entry only for a value the vendor itself documents as a dummy — an over-broad pattern would silently demote real secrets. |
 | `entropy_threshold` | float | `4.0` | Shannon entropy cutoff (0–8). A string ≥ `entropy_min_length` chars with entropy ≥ this is flagged `secret_value` under two tiers: **gated** — the key matches `key_patterns` → high, confidence 0.7; **opaque** — any other key → medium, confidence 0.5, but only when the value is token-shaped (alphanumerics plus the base64 alphabet), so URLs and prose stay quiet. Both tiers also run over decoded views (base64, percent-encoded, JSON strings/leaves) of the value. Lower → more findings, more false positives; higher → fewer, more precise. |
 | `entropy_min_length` | int | `16` | Minimum string length for the entropy check to apply. Shorter strings are never entropy-flagged regardless of their entropy. |
 | `exclusions` | list[str] | `[]` | If a key **or** value matches any exclusion pattern, no finding is produced. Checked before the other matchers, so exclusions win. Use for known-safe values (e.g. `"placeholder"`, demo keys). |
@@ -304,6 +328,7 @@ option you left out.
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. Posture findings (`permission_posture`) are reported as a separate "Posture Findings" set in every format (JSON: a `postureFindings` key beside `findings`; CSV: a second labelled section). |
+| `min_confidence` | float | `0.0` | Findings below this confidence (0.0–1.0) are dropped from the report after sorting; the ranking is unchanged. Flag: `scan --min-confidence`. Posture findings carry no confidence and are never dropped. |
 
 ### `cli.sync_cache` (`CliSyncCacheSettings`)
 
@@ -525,6 +550,7 @@ for any finding type the section does not name.
 |---|---|---|---|
 | `secret_key` | str | see `wess/config/default.yaml` | Risk text for `secret_key` findings. |
 | `secret_value` | str | see `wess/config/default.yaml` | Risk text for `secret_value` findings. |
+| `secret_placeholder` | str | see `wess/config/default.yaml` | Risk text for `secret_placeholder` findings (demoted vendor-documented placeholder values). |
 | `vuln_header` | str | see `wess/config/default.yaml` | Risk text for `vuln_header` findings. |
 | `vuln_path` | str | see `wess/config/default.yaml` | Risk text for `vuln_path` findings. |
 | `cve_match` | str | see `wess/config/default.yaml` | Risk text for `cve_match` findings. |

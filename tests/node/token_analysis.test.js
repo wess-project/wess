@@ -7,10 +7,11 @@ const path = require('node:path');
 const { buildMatcher } = require(path.join(__dirname, '..', '..', 'wess', 'core', 'scanner', 'secret_matcher.js'));
 
 // Mirrors the shipped default.yaml secrets section, with an exclusion added
-// to exercise the exclusion path.
+// to exercise the exclusion path and placeholder rules emptied.
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],
     valuePatterns: ['AKIA[A-Z0-9]{16}'],
+    placeholderPatterns: [],
     exclusions: ['placeholder'],
     entropyThreshold: 4.0,
     entropyMinLength: 16,

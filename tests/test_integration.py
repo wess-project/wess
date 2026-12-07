@@ -147,7 +147,7 @@ class TestSecretDetection:
         assert code == 0
         output = console.export_text()
         assert "secret_value" in output
-        assert "AKIAIOSFODNN7EXAMPLE" in output
+        assert "AKIATESTKEYFORUNITTEST" in output
 
     async def test_secret_page_finds_key_pattern(self, fixture_server: Any, make_cfg: Any) -> None:
         """window.apiKey matches the key pattern -> secret_key finding."""
@@ -434,7 +434,7 @@ class TestWebStorageProbe:
         text = console.export_text()
         # Key + value tiers on the planted AWS key.
         assert "localStorage:apiKey" in text
-        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "AKIATESTKEYFORUNITTEST" in text
         # Gated entropy tier under a credential-like key.
         assert "localStorage:auth_token" in text
         # Opaque tier under a non-credential key.
@@ -477,7 +477,7 @@ class TestIndexedDbProbe:
         text = console.export_text()
         # Object record: secret under a credential key (key + value tiers).
         assert "indexeddb:appdb/sessions/u1/token" in text
-        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "AKIATESTKEYFORUNITTEST" in text
         assert "indexeddb:appdb/sessions/u2/apiKey" in text
         # Scalar record value: matched at the record location.
         assert "indexeddb:appdb/tokens/raw" in text
@@ -515,7 +515,7 @@ class TestCacheProbe:
         # Query parameter: key tier on the name, value tier on the AKIA
         # value; the query value never enters a location.
         assert "api/data?api_key" in text
-        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "AKIATESTKEYFORUNITTEST" in text
         # High-entropy value under a credential-shaped parameter: the gated
         # entropy tier fires on the name.
         assert "download?token" in text
@@ -552,7 +552,7 @@ class TestOpfsProbe:
         # Every finding location carries the opfs prefix. Short location
         # tokens stay intact for the substring checks.
         assert "opfs:notes.txt" in text
-        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "AKIATESTKEYFORUNITTEST" in text
         # Nested directory: the walk joins the path into the location.
         assert "opfs:config/settings.json" in text
         assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
@@ -590,7 +590,7 @@ class TestSwProbe:
         # … the page it controls is flagged …
         assert "sw:controller" in text
         # … and its script is fetched and scanned: the embedded canary.
-        assert "AKIAIOSFODNN7EXAMPLE" in text
+        assert "AKIATESTKEYFORUNITTEST" in text
         assert "sw.js" in text
         # The push half runs too, but a local fixture cannot hold a real
         # push subscription (PushManager.subscribe needs a push service),
@@ -833,7 +833,7 @@ class TestEscapeSurfaces:
         # (key tier + value tier, same preview — dedup folded them).
         query = by_location["beacon:" + base + "/collect?api_key"]
         assert any(
-            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIAIOSFODNN7EXAMPLE" for f in query
+            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIATESTKEYFORUNITTEST" for f in query
         )
         # Beacon payload.
         payload = by_location["beacon:" + base + "/telemetry/payload"]
@@ -908,7 +908,7 @@ class TestUrlQueryScan:
         track = by_location[base + "/track?api_key"]
         assert any(
             f["finding_type"] == "url_secret"
-            and f["value_preview"] == "AKIAIOSFODNN7EXAMPLE"
+            and f["value_preview"] == "AKIATESTKEYFORUNITTEST"
             and f["severity"] == "high"
             for f in track
         )

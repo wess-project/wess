@@ -347,9 +347,12 @@ def audit_cookies(
         location = f"cookie:{name}"
 
         for match in matcher.match(name, value):
+            # A placeholder keeps its own type (the token_analysis rule):
+            # the demotion is the finding's semantics, not the channel.
+            ftype = "storage_secret" if match.finding_type != "secret_placeholder" else match.finding_type
             findings.append(
                 _finding(
-                    finding_type="storage_secret",
+                    finding_type=ftype,
                     severity=match.severity,
                     confidence=match.confidence,
                     location=location,

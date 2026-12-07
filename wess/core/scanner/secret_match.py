@@ -68,6 +68,7 @@ def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
     return {
         "keyPatterns": list(secrets.key_patterns),
         "valuePatterns": list(secrets.value_patterns),
+        "placeholderPatterns": list(secrets.placeholder_patterns),
         "exclusions": list(secrets.exclusions),
         "entropyThreshold": secrets.entropy_threshold,
         "entropyMinLength": secrets.entropy_min_length,
@@ -245,12 +246,12 @@ def _compile(patterns: list[str]) -> list[_Compiled]:
 class SecretMatch:
     """One tier hit for a key/value pair; mirrors a ``matchRecord`` finding."""
 
-    finding_type: str  # "secret_key" | "secret_value" | "token_analysis"
+    finding_type: str  # "secret_key" | "secret_value" | "token_analysis" | "secret_placeholder"
     severity: str
     confidence: float
     detail: str
     value_preview: str  # <= PREVIEW_LIMIT chars, never the full secret
-    matched_pattern: str  # pattern source, "entropy", or "entropy_opaque"
+    matched_pattern: str  # pattern source, "entropy", "entropy_opaque", or a placeholder pattern
 
 
 class SecretMatcher:
@@ -259,6 +260,7 @@ class SecretMatcher:
     def __init__(self, secrets: SecretPatterns) -> None:
         self._key_re = _compile(secrets.key_patterns)
         self._value_re = _compile(secrets.value_patterns)
+        self._placeholder_re = _compile(secrets.placeholder_patterns)
         self._exclusion_re = _compile(secrets.exclusions)
         self._entropy_threshold = secrets.entropy_threshold
         self._entropy_min_length = secrets.entropy_min_length
@@ -286,11 +288,14 @@ class SecretMatcher:
         """Match one key/value pair; mirrors ``matchRecord`` in ``secret_matcher.js``.
 
         Exclusions win first (raw key and value); then the key-name tier
-        (medium, 0.5), the value-format tier (high, 0.9) over the raw value
-        and its decoded views, and the entropy tiers: high-entropy under a
-        credential-like key (high, 0.7), or an opaque token-shaped
-        high-entropy value under any other key (medium, 0.5).  A pair can
-        hit several tiers, like in the browser.
+        (medium, 0.5), the placeholder guard, the value-format tier (high,
+        0.9) over the raw value and its decoded views, and the entropy tiers:
+        high-entropy under a credential-like key (high, 0.7), or an opaque
+        token-shaped high-entropy value under any other key (medium, 0.5).  A
+        view matching a ``placeholder_patterns`` entry — a vendor-documented
+        dummy — is demoted to ``secret_placeholder`` (info, 0.3) and never
+        feeds the value or entropy tiers.  A pair can hit several tiers, like
+        in the browser.
         """
         if any(compiled.regex.search(key) or compiled.regex.search(value) for compiled in self._exclusion_re):
             return []
@@ -308,8 +313,28 @@ class SecretMatcher:
                     )
                 )
         views = _normalized_views(value)
+        # Placeholder guard: a view that exactly matches a vendor-documented
+        # dummy (placeholder_patterns) is demoted to an info-level finding and
+        # never feeds the value or entropy tiers — the string stays visible
+        # for review instead of firing at full confidence.
+        real_views: list[str] = []
+        for view in views:
+            placeholder = next((p for p in self._placeholder_re if p.regex.search(view)), None)
+            if placeholder is not None:
+                matches.append(
+                    SecretMatch(
+                        finding_type="secret_placeholder",
+                        severity="info",
+                        confidence=0.3,
+                        detail="Value matches a known placeholder pattern — verify it is not a real credential",
+                        value_preview=view[:PREVIEW_LIMIT],
+                        matched_pattern=placeholder.source,
+                    )
+                )
+                continue
+            real_views.append(view)
         for compiled in self._value_re:
-            for view in views:
+            for view in real_views:
                 if compiled.regex.search(view):
                     matches.append(
                         SecretMatch(
@@ -323,7 +348,7 @@ class SecretMatcher:
                     )
                     break
         key_is_secret = self.key_matches(key)
-        for view in views:
+        for view in real_views:
             entropy = self.entropy(view, self._entropy_min_length)
             if entropy < self._entropy_threshold:
                 continue

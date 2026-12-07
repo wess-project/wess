@@ -1,4 +1,4 @@
-const FIXTURE_API_KEY = 'AKIAIOSFODNN7EXAMPLE'; // value-tier canary
+const FIXTURE_API_KEY = 'AKIATESTKEYFORUNITTEST'; // value-tier canary
 // Fixture service worker for the SW probe integration test: claims
 // control of the page that registers it (skipWaiting + clients.claim,
 // no reload needed) and carries the canary above — first line so the

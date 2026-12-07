@@ -15,6 +15,7 @@ const defaultPatterns = {
         'ghp_[A-Za-z0-9]{36}',
         'AKIA[A-Z0-9]{16}',
     ],
+    placeholderPatterns: ['^AKIAIOSFODNN7EXAMPLE$', '^wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY$'],
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
@@ -47,11 +48,47 @@ test('key pattern match produces secret_key finding', () => {
 
 test('value pattern match produces secret_value finding', () => {
     const m = buildMatcher(defaultPatterns);
-    const findings = m.matchRecord('foo', 'AKIAIOSFODNN7EXAMPLE', 'string', 0);
+    const findings = m.matchRecord('foo', 'AKIATESTKEYFORUNITTEST', 'string', 0);
     const valueFindings = findings.filter((f) => f.finding_type === 'secret_value' && f.matched_pattern !== 'entropy');
     assert.strictEqual(valueFindings.length, 1);
     assert.strictEqual(valueFindings[0].severity, 'high');
     assert.strictEqual(valueFindings[0].confidence, 0.9);
+});
+
+test('placeholder value is demoted and the key tier still fires', () => {
+    const m = buildMatcher(defaultPatterns);
+    const findings = m.matchRecord('apiKey', 'AKIAIOSFODNN7EXAMPLE', 'string', 0);
+    const placeholder = findings.find((f) => f.finding_type === 'secret_placeholder');
+    assert.ok(placeholder, 'expected a demoted placeholder finding');
+    assert.strictEqual(placeholder.severity, 'info');
+    assert.strictEqual(placeholder.confidence, 0.3);
+    assert.strictEqual(placeholder.matched_pattern, '^AKIAIOSFODNN7EXAMPLE$');
+    assert.ok(!findings.some((f) => f.finding_type === 'secret_value'), 'value tier must not fire on a placeholder');
+    assert.ok(
+        findings.some((f) => f.finding_type === 'secret_key'),
+        'key tier still fires'
+    );
+});
+
+test('placeholder skips the entropy tiers', () => {
+    const m = buildMatcher(defaultPatterns);
+    // The 40-char AWS example secret: high entropy (~4.66) under a
+    // credential-like key — the gated tier would fire without the guard.
+    const value = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+    assert.ok(m.entropy(value) >= 4.0);
+    const findings = m.matchRecord('password', value, 'string', m.entropy(value));
+    assert.ok(!findings.some((f) => f.matched_pattern === 'entropy'), 'gated tier must skip placeholder views');
+    assert.ok(findings.some((f) => f.finding_type === 'secret_placeholder'));
+});
+
+test('placeholder patterns are exact: a longer value still fires the value tier', () => {
+    const m = buildMatcher(defaultPatterns);
+    const findings = m.matchRecord('foo', 'prefix-AKIAIOSFODNN7EXAMPLE', 'string', 0);
+    assert.ok(
+        findings.some((f) => f.finding_type === 'secret_value' && f.confidence === 0.9),
+        'the value tier must fire on a longer value containing the example'
+    );
+    assert.ok(!findings.some((f) => f.finding_type === 'secret_placeholder'));
 });
 
 test('entropy match fires for high-entropy value under secret key', () => {
@@ -160,6 +197,7 @@ test('(?i) prefix is translated to case-insensitive flag', () => {
     const m = buildMatcher({
         keyPatterns: ['(?i)PASSWORD'],
         valuePatterns: [],
+        placeholderPatterns: [],
         exclusions: [],
         entropyThreshold: 4.0,
         entropyMinLength: 16,
@@ -172,6 +210,7 @@ test('invalid pattern is skipped without crashing', () => {
     const m = buildMatcher({
         keyPatterns: ['(unclosed'],
         valuePatterns: [],
+        placeholderPatterns: [],
         exclusions: [],
         entropyThreshold: 4.0,
         entropyMinLength: 16,
@@ -221,6 +260,10 @@ test('buildMatcher requires every config field', () => {
     assert.throws(() => buildMatcher(undefined), TypeError);
     const missing = Object.fromEntries(Object.entries(defaultPatterns).filter(([key]) => key !== 'entropyThreshold'));
     assert.throws(() => buildMatcher(missing), /entropyThreshold/);
+    const missingPlaceholders = Object.fromEntries(
+        Object.entries(defaultPatterns).filter(([key]) => key !== 'placeholderPatterns')
+    );
+    assert.throws(() => buildMatcher(missingPlaceholders), /placeholderPatterns/);
 });
 
 console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);

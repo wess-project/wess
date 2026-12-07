@@ -27,7 +27,8 @@ cookie, the same token riding an Authorization header).  This module folds
 - :func:`scan_url_query_params` — every captured http(s) record URL's query
   parameters run through the same matcher tiers as the in-browser probes'
   query matching: the key/value/opaque tiers are rewritten to ``url_secret``
-  (a secret riding a URL is not storage), a JWT keeps ``token_analysis``.
+  (a secret riding a URL is not storage), a JWT keeps ``token_analysis``, and
+  a demoted placeholder keeps ``secret_placeholder``.
 - :func:`mark_third_party_findings` — sets each finding's ``third_party``
   flag from its location: a finding located at another domain's URL (the
   network findings) or carrying a cross-origin frame's ``@<origin>`` suffix
@@ -240,7 +241,11 @@ def scan_url_query_params(
         for name, value in parse_qsl(parsed.query, keep_blank_values=True):
             location = base + "?" + name
             for match in matcher.match(name, value):
-                emit(match, location, "url_secret")
+                # A placeholder keeps its own type (the token_analysis
+                # rule): the demotion is the finding's semantics, not the
+                # channel it rode.
+                keep = match.finding_type == "secret_placeholder"
+                emit(match, location, None if keep else "url_secret")
             for match in matcher.analyze_jwt(value, now):
                 emit(match, location)
     return findings
