@@ -379,6 +379,16 @@ from a response header, the scan resolves it against the cache:
    versions only) yield an informational `cve_match` (confidence 0.4) so
    the user knows the version is close to a known-vulnerable range.
 
+The same cache backs the JS library inventory pass: every identified
+library is resolved as the npm package the OSV and GitHub feeds key
+their advisories by (`npm/<name>`) and range-checked exactly like a
+header fingerprint.  The fingerprinter only ever produces npm names,
+so advisories for other ecosystems never enter this lookup.  Library
+versions are exact (CDN path, license banner, runtime global), so
+only in-range hits are reported — no adjacent-version heuristic.  The
+inventory itself is always reported; the pass adds `cve_match`
+findings only when the cache DB exists.
+
 The lookup is fully offline: the scan never contacts NVD, GitHub Advisory or OSV.
 
 ### Cache row provenance
@@ -404,7 +414,9 @@ two kinds: report layers omit the NVD link for advisory-keyed rows and
 attach the `osv.dev` page when an advisory id is present. Rejected NVD
 entries (`vulnStatus: Rejected`) and withdrawn advisories (GitHub
 `withdrawn_at`, OSV `withdrawn`) are skipped at sync time and never
-stored.
+stored.  OSV affected entries whose ranges carry no version events —
+discrete `versions`-only entries or commit-only `GIT` ranges, which the
+version-bounds model cannot represent — are dropped at sync time too.
 
 The NVD detail URL, the GitHub advisory URL and the OSV page URL are not
 stored: they are derived from `cve_id` and `ghsa_id` at the application

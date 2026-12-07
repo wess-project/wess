@@ -289,8 +289,9 @@ def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Li
     findings), ``postureFindings`` (the posture observations, reported
     as a separate set so they never mix with vulnerabilities and exposed
     secrets), and ``libraries`` — the JS library inventory (``name``,
-    ``version``, ``source_url`` per entry), the input for the later OSV
-    lookup pass.  Regular finding objects exclude ``matched_pattern`` and
+    ``version``, ``source_url`` per entry), reported as its own set; a
+    library's CVE matches ride in ``findings`` as regular ``cve_match``
+    objects.  Regular finding objects exclude ``matched_pattern`` and
     ``source``; every finding carries ``third_party`` (``true`` when its
     location points at a domain other than the scan target's); ``cve_match``
     findings carry a nested ``cve`` object with the full CVE cache detail
@@ -473,7 +474,7 @@ def _reference_label(url: str) -> str:
     """Link text for one reference URL: its identifier, prefixed by source feed.
 
     Known feed hosts carry a bracketed prefix — ``[NVD]`` for NVD detail
-    pages, ``[OSV]`` for osv.dev pages, ``[GHA]`` for GitHub Advisory
+    pages, ``[OSV]`` for osv.dev pages, ``[GHSA]`` for GitHub Advisory
     pages (``github.com/advisories/…`` and a repository's
     ``security/advisories/…`` page).  Every other reference keeps its
     bare identifier (the URL's last path segment).
@@ -491,7 +492,7 @@ def _reference_label(url: str) -> str:
     elif host in ("github.com", "www.github.com") and (
         parts.path.startswith("/advisories/") or "/security/advisories/" in parts.path
     ):
-        prefix = "[GHA]"
+        prefix = "[GHSA]"
     else:
         return identifier
     return f"{prefix} {identifier}"

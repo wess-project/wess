@@ -1,7 +1,9 @@
 """JS library fingerprinting: a name + version inventory from captured records.
 
-Not a vulnerability check — the inventory is the input for a later
-OSV (open-source vulnerabilities) lookup pass.  Four detection
+The fingerprinting itself is not a vulnerability check: the inventory
+feeds the OSV (open-source vulnerabilities) CVE lookup pass
+(:meth:`wess.core.scanner.vuln.VulnMatcher.match_libraries`), which
+resolves every entry against the local cache as ``npm/<name>``.  Four detection
 sources, the first three over records the network interceptor already
 captured:
 

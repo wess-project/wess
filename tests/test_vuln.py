@@ -14,6 +14,7 @@ import pytest
 
 from wess.config.models import NetworkConfig, RiskMapping
 from wess.core.network import NetworkRecord
+from wess.core.scanner.libraries import Library
 from wess.core.scanner.vuln import VulnMatcher, fingerprint_header, open_cve_db
 from wess.db.models import CveDatabase, CveRow
 
@@ -718,6 +719,140 @@ class TestCveEnrichment:
         path_findings = [f for f in findings if f.finding_type == "vuln_path"]
         assert path_findings
         assert all(f.cve is None for f in path_findings)
+
+
+class TestLibraryCveMatch:
+    """The JS library inventory resolved against the local CVE cache."""
+
+    @staticmethod
+    def _npm_row(cve_id: str = "CVE-2020-11022", product: str = "npm/jquery", **overrides: Any) -> CveRow:
+        """One npm-package CVE row (the product spelling both feeds store)."""
+        fields: dict[str, Any] = {
+            "version_min": "",
+            "version_max": "3.5.0",
+            "cvss_score": 6.1,
+            "description": "XSS via htmlPrefilter",
+            "published_date": "2020-04-29",
+            "source": "nvd",
+            "ecosystem": "npm",
+            "package_name": "jquery",
+            "severity_label": "MODERATE",
+        }
+        fields.update(overrides)
+        return CveRow(cve_id, product, **fields)
+
+    async def test_vulnerable_library_yields_cve_finding(self, db: CveDatabase) -> None:
+        db.upsert_cves([self._npm_row()])
+        matcher = make_matcher(make_config(), db=db)
+        source = "https://code.jquery.com/jquery-3.4.1.min.js"
+
+        findings = matcher.match_libraries([Library(name="jquery", version="3.4.1", source_url=source)])
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.finding_type == "cve_match"
+        assert f.severity == "medium"  # MODERATE normalised onto the canonical scale
+        assert f.confidence == 0.9
+        assert f.location == source
+        assert f.detail == "jquery@3.4.1 is affected by CVE-2020-11022 | CVSS 6.1 | MODERATE | XSS via htmlPrefilter"
+        assert f.matched_pattern == "npm/jquery"
+        assert f.source == "library"
+        assert f.references == ("https://nvd.nist.gov/vuln/detail/CVE-2020-11022",)
+        assert f.cve is not None and f.cve.cve_id == "CVE-2020-11022"
+
+    async def test_safe_version_yields_nothing(self, db: CveDatabase) -> None:
+        # 3.5.0 is the exclusive max bound: outside the range.
+        db.upsert_cves([self._npm_row()])
+        matcher = make_matcher(make_config(), db=db)
+        libs = [Library(name="jquery", version="3.5.0", source_url="https://code.jquery.com/jquery-3.5.0.min.js")]
+        assert matcher.match_libraries(libs) == []
+
+    async def test_no_db_yields_no_findings(self) -> None:
+        matcher = make_matcher(make_config(), db=None)
+        libs = [Library(name="jquery", version="3.4.1", source_url="https://code.jquery.com/jquery-3.4.1.min.js")]
+        assert matcher.match_libraries(libs) == []
+
+    async def test_osv_row_keyed_by_ghsa_links_advisory_pages(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                self._npm_row(
+                    cve_id="GHSA-9999-8888-7777",
+                    ghsa_id="GHSA-9999-8888-7777",
+                    source="osv",
+                    cvss_score=None,
+                    severity_label=None,
+                )
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+        libs = [Library(name="jquery", version="3.4.1", source_url="https://code.jquery.com/jquery-3.4.1.min.js")]
+
+        findings = matcher.match_libraries(libs)
+        assert len(findings) == 1
+        assert findings[0].references == (
+            "https://github.com/advisories/GHSA-9999-8888-7777",
+            "https://osv.dev/vulnerability/GHSA-9999-8888-7777",
+        )
+        assert findings[0].cve is not None and findings[0].cve.source == "osv"
+        assert findings[0].severity == "medium"  # no label, no CVSS score → the fallback band
+
+    async def test_scoped_package_matches(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                self._npm_row(
+                    cve_id="CVE-2024-7777",
+                    product="npm/@popperjs/core",
+                    version_max="2.12.0",
+                    package_name="@popperjs/core",
+                )
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+        libs = [
+            Library(
+                name="@popperjs/core",
+                version="2.11.8",
+                source_url="https://cdn.jsdelivr.net/npm/@popperjs/core@2.11.8/dist/umd/popper.min.js",
+            )
+        ]
+        findings = matcher.match_libraries(libs)
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "npm/@popperjs/core"
+        assert findings[0].detail.startswith("@popperjs/core@2.11.8 is affected by CVE-2024-7777")
+
+    async def test_multiple_cves_sort_by_severity(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                self._npm_row(cve_id="CVE-2020-0002", severity_label="LOW", cvss_score=3.3),
+                self._npm_row(cve_id="CVE-2020-0001", severity_label="CRITICAL", cvss_score=9.8),
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+        libs = [Library(name="jquery", version="3.4.1", source_url="https://code.jquery.com/jquery-3.4.1.min.js")]
+
+        findings = matcher.match_libraries(libs)
+        assert [f.cve.cve_id for f in findings] == ["CVE-2020-0001", "CVE-2020-0002"]
+        assert [f.severity for f in findings] == ["critical", "low"]
+
+    async def test_lookup_error_skips_only_that_library(self, db: CveDatabase) -> None:
+        """A DB error on one product degrades that library; the rest still match."""
+
+        class _HalfBrokenDB:
+            def __init__(self, real: CveDatabase) -> None:
+                self._real = real
+
+            def lookup_cves(self, product: str, version: str) -> list[CveRow]:
+                if product == "npm/broken":
+                    raise OSError("database disk image is malformed")
+                return self._real.lookup_cves(product, version)
+
+        db.upsert_cves([self._npm_row(product="npm/good", package_name="good", cve_id="CVE-2021-0001")])
+        matcher = VulnMatcher(make_config(), _HalfBrokenDB(db), risk_mapping=RiskMapping._from_default_config())
+        libs = [
+            Library(name="broken", version="1.0.0", source_url="https://cdn.example/broken.js"),
+            Library(name="good", version="1.0.0", source_url="https://cdn.example/good.js"),
+        ]
+        findings = matcher.match_libraries(libs)
+        assert [f.matched_pattern for f in findings] == ["npm/good"]
 
 
 class TestSuspiciousPaths:

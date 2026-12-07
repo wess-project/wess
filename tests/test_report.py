@@ -552,7 +552,7 @@ class TestRenderHtml:
         assert "<th>References</th>" in html
         # Known feed sources carry their bracketed prefix …
         assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2024-0001">[NVD] CVE-2024-0001</a>' in html
-        assert '<a href="https://github.com/advisories/GHSA-aaaa-bbbb-cccc">[GHA] GHSA-aaaa-bbbb-cccc</a>' in html
+        assert '<a href="https://github.com/advisories/GHSA-aaaa-bbbb-cccc">[GHSA] GHSA-aaaa-bbbb-cccc</a>' in html
         assert '<a href="https://osv.dev/vulnerability/CVE-2024-0001">[OSV] CVE-2024-0001</a>' in html
         # … every other link keeps its bare identifier.
         assert '<a href="https://sec.example/details/CVE-2020-1234">CVE-2020-1234</a>' in html

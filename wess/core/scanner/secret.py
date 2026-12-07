@@ -42,7 +42,7 @@ class Finding:
     detail: str  # human-readable description
     value_preview: str  # truncated (<=80 chars), never full secret
     matched_pattern: str  # which pattern fired
-    source: str  # "js_walk" | "network" | "storage" | "interaction"
+    source: str  # "js_walk" | "network" | "storage" | "interaction" | "library"
     risk: str  # what the risk related to this finding is (from the injected RiskMapping)
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
     cve: CveDetail | None = None  # structured CVE cache data backing a cve_match finding

@@ -1,5 +1,5 @@
 """Vulnerability matcher (v0.2): header fingerprinting, suspicious-path
-matching, and offline CVE lookup.
+matching, offline CVE lookup, and JS library CVE matching.
 
 Three independent checks run over the captured :class:`~wess.core.network.NetworkRecord`
 list:
@@ -19,6 +19,12 @@ list:
    configured ``suspicious_paths`` regex list; a hit yields a
    ``vuln_path`` finding.
 
+A fourth pass, :meth:`VulnMatcher.match_libraries`, runs over the JS
+library inventory instead of network records: every entry is resolved
+against the same cache as the npm package the OSV and GitHub feeds key
+their advisories by (``npm/<name>``), and in-range versions yield
+``cve_match`` findings.
+
 All lookups are offline (SQLite only). A missing or corrupt CVE database
 degrades gracefully: header and path findings still emit, CVE lookups
 return nothing (PLAN §3.4).
@@ -27,6 +33,7 @@ return nothing (PLAN §3.4).
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -34,6 +41,7 @@ from urllib.parse import urlsplit
 from wess.config.models import NetworkConfig, RiskMapping
 from wess.core.cve import CveDetail
 from wess.core.network import NetworkRecord
+from wess.core.scanner.libraries import Library
 from wess.core.scanner.secret import Finding, normalize_severity, severity_rank
 from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import get_logger
@@ -350,6 +358,56 @@ class VulnMatcher:
             for row in rows
             if _is_adjacent(row, fp.version)
         ]
+
+    # -- JS library CVE matching ----------------------------------------------
+
+    def match_libraries(self, libraries: Sequence[Library]) -> list[Finding]:
+        """CVE-match the JS library inventory against the local cache.
+
+        Every entry is looked up as the npm package the OSV and GitHub
+        feeds key their advisories by (``npm/<name>`` — the product
+        spelling both stores for npm packages).  The fingerprinter
+        only ever produces npm names, so advisories for other
+        ecosystems never enter this lookup.  A version inside a
+        cached range yields a ``cve_match`` finding located at the
+        library's source URL, with the same severity normalisation,
+        references and structured CVE detail the header pass uses.
+        Library versions are exact (CDN path, license banner, runtime
+        global), so only in-range hits are reported — the
+        adjacent-version heuristic of the header pass does not apply.
+        Without a cache DB (the normal pre-sync state) the pass returns
+        nothing: the inventory is still reported on its own.
+        """
+        if self._db is None:
+            return []
+        findings: list[Finding] = []
+        for lib in libraries:
+            product = f"npm/{lib.name}"
+            try:
+                rows = self._db.lookup_cves(product, lib.version)
+            except Exception as e:  # corrupt/locked DB: degrade to no CVE findings
+                log.warning("CVE lookup failed for %s/%s: %s", product, lib.version, e)
+                continue
+            if not rows:
+                continue
+            rows.sort(key=lambda r: (severity_rank(_severity_for(r)), -(r.cvss_score or 0)))
+            findings.extend(
+                Finding(
+                    finding_type="cve_match",
+                    severity=_severity_for(row),
+                    confidence=_CONF_CVE,
+                    location=lib.source_url,
+                    detail=f"{lib.name}@{lib.version} is affected by {_cve_brief(row)}",
+                    value_preview=f"{lib.name}@{lib.version}"[:80],
+                    matched_pattern=product,
+                    source="library",
+                    risk=self._risk_mapping.describe("cve_match"),
+                    references=_cve_references(row),
+                    cve=CveDetail.from_row(row, product),
+                )
+                for row in rows
+            )
+        return findings
 
     # -- suspicious path matching --------------------------------------------
 

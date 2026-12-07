@@ -46,7 +46,7 @@ wess/
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
 │   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
-│   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup (v0.2)
+│   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup, JS library CVE matching (v0.2)
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
 │   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance)
@@ -110,7 +110,7 @@ wess/
     ├── test_libraries.py   # JS library fingerprinting tests (CDN URLs, banners, dedup, inventory)
     ├── test_library_signatures.py # Curated signature table + runtime-global probe tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
-    ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
+    ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup, library matching)
     ├── test_walker.py      # Walker bridge tests (mocked page)
     └── test_integration.py # Real Chromium tests (@pytest.mark.integration)
 ```
@@ -256,8 +256,13 @@ separate named set in every format, never mixed into the findings:
 `console` and `html` render a `JavaScript Libraries` section below the
 posture section, `csv` appends a labelled section with its own
 `name,version,source_url` header, and `json` reports a top-level
-`libraries` array.  It is an inventory, not a finding set: the list is
-the input for a later OSV (open-source vulnerabilities) lookup pass.
+`libraries` array.  The inventory is not itself a finding set, but every
+entry goes through the offline CVE lookup: each library is resolved as
+the npm package the OSV and GitHub feeds key their advisories by
+(`npm/<name>`), and a version inside a cached range adds a `cve_match`
+finding to the regular set — located at the library's source URL, with
+the same references and structured CVE detail as header matches.
+Without a synced cache DB the inventory is reported unsearched.
 
 Severity labels are canonical (`critical`, `high`, `medium`, `low`, `info`)
 in every report. Labels cached from the CVE feeds are normalised onto that
@@ -308,7 +313,7 @@ prints a `refs:` line per finding, CSV a `; `-separated `references`
 column, JSON a `references` array, and HTML a `References` column of
 clickable links labelled by their identifier (`CVE-…`, `GHSA-…`,
 `PYSEC-…`, …) with a source prefix where it is known — `[NVD]`, `[OSV]`
-or `[GHA]`. Findings without CVE provenance (secrets, `vuln_header`,
+or `[GHSA]`. Findings without CVE provenance (secrets, `vuln_header`,
 `vuln_path`) carry no references.
 
 `cve_match` findings additionally carry the full structured CVE record
@@ -700,10 +705,16 @@ Constraints enforced per field:
    onto canonical npm package names (`Vue.js` → `vue`, `Popper.js` →
    `@popperjs/core`); names the table does not know pass through
    lowercased.  The result is a deduplicated, sorted name + version list
-   carrying each detection's source URL — an inventory, not a finding: it
-   is reported as a separate `JavaScript Libraries` section in every
-   format and is the input for a later OSV (open-source vulnerabilities)
-   lookup pass.
+   carrying each detection's source URL, reported as a separate
+   `JavaScript Libraries` section in every format.  The inventory then
+   goes through the offline CVE lookup: each entry is resolved as the
+   npm package the OSV and GitHub feeds key their advisories by
+   (`npm/<name>`) and a version inside a cached range yields a
+   `cve_match` finding (confidence 0.9, located at the library's source
+   URL — a CDN host counts as third-party).  Library versions are exact
+   (CDN path, license banner, runtime global), so — unlike the header
+   pass — there is no adjacent-version heuristic.  Without a cache DB
+   the inventory is still reported, unsearched.
 7. **Storage audit** — After the page has populated its storage, the scan
    probes it surface by surface. **Web Storage** first: a read-only probe
    asset with the JS matcher spliced in is evaluated in every frame's own

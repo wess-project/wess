@@ -4,8 +4,8 @@ secret + vulnerability matching → report.
 v0.2 adds passive network capture: the interceptor attaches before
 navigation, and after the walk the captured records are matched for
 server fingerprints, suspicious paths, and offline CVE lookups, and
-fingerprinted for JS libraries (the name + version inventory that a
-later OSV lookup pass consumes).
+fingerprinted for JS libraries (the name + version inventory the
+library CVE pass resolves against the same cache).
 
 The client-side storage audit (Phase 7) adds the posture probe and the
 post-processing passes — network-side JWT analysis, request-URL query-parameter
@@ -165,17 +165,19 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             first_pass_raw: list[dict[str, Any]] = []
 
             # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
-            vuln_findings = VulnMatcher(config.network, db=cve_db, risk_mapping=config.risk_mapping).match(
-                interceptor.records
-            )
-            findings.extend(vuln_findings)
+            vuln_matcher = VulnMatcher(config.network, db=cve_db, risk_mapping=config.risk_mapping)
+            findings.extend(vuln_matcher.match(interceptor.records))
 
             # JS library inventory: name + version from the captured script
-            # URLs, license banners, and runtime globals — the input for the
-            # later OSV lookup pass.  Not a finding: an inventory list,
-            # reported alongside findings.
+            # URLs, license banners, and runtime globals.  The inventory is
+            # reported alongside findings as its own set; its CVE pass
+            # resolves every entry against the local cache (the npm/<name>
+            # rows the OSV and GitHub feeds key their advisories by) and
+            # turns in-range hits into cve_match findings.  Without a cache
+            # DB the inventory is still reported, unsearched.
             probed = await evaluate_library_probe(ctrl.page)
             libraries = identify_libraries(interceptor.records, probed=probed, page_url=url)
+            findings.extend(vuln_matcher.match_libraries(libraries))
 
             # Web Storage probe (in-browser, per frame): localStorage and
             # sessionStorage in every frame's own execution context, matched
