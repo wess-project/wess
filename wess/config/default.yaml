@@ -233,16 +233,23 @@ cache:
     github_page_size: 100         # advisories per GitHub request; must be > 0
 
     # Sleep between pages, in seconds; must be >= 0.
-    # NVD allows 5 requests / 5 s unauthenticated, 50 / 5 s with an API key.
-    nvd_sleep_no_key_seconds: 2.5
-    nvd_sleep_with_key_seconds: 0.15
-    github_sleep_seconds: 3.1     # secondary-rate-limit safe pace (1 req / 3 s)
+    # NVD allows 5 requests per rolling 30 s unauthenticated and 50 per 30 s
+    # with an API key, and recommends sleeping six seconds between requests;
+    # the defaults below sit exactly at those paces.
+    nvd_sleep_no_key_seconds: 6.0
+    nvd_sleep_with_key_seconds: 0.6
+    # GitHub serves unauthenticated requests at 60 requests per hour (per IP),
+    # so the default pace is one page per minute; a faster pace exhausts the
+    # hourly quota and later pages 403 until the window resets.
+    github_sleep_seconds: 60.0
     # Sleep between OSV ecosystem-dump downloads; must be >= 0.  Each dump is
     # a large file (the public bucket is unthrottled — the pause keeps the
     # bulk transfer polite).
     osv_sleep_seconds: 1.0
 
-    # HTTP 429 and 5xx: delay starts here and doubles per attempt; must be >= 0.
+    # Rate-limit/server-side responses (429, 5xx, GitHub's quota-signal 403):
+    # the delay starts here and doubles per attempt (must be >= 0) — unless
+    # the feed indicates its own wait (Retry-After / x-ratelimit-reset), which wins.
     backoff_base_seconds: 6.0
     backoff_max_retries: 5        # attempts per page = backoff_max_retries + 1
 

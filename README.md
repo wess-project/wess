@@ -429,11 +429,16 @@ results)`), so the console always shows whether the current page is still
 in flight or already done. For OSV a page is one ecosystem dump, counted
 in ecosystems (`osv: downloading page 1 (…48 ecosystems)`).
 
-**Retry and resume.** Transient failures — HTTP 5xx responses, connection
-errors, and timeouts — are retried automatically with exponential backoff
-(2 s, 4 s, 8 s; up to 3 retries per page). Rate-limit responses (HTTP 429)
-are retried with a longer backoff (6 s, 12 s, …; up to 5 retries). When the
-retries are exhausted the source is aborted with a descriptive error in the
+**Retry and resume.** Connection errors and timeouts are retried on a
+gentle exponential schedule (2 s, 4 s, 8 s; up to 3 retries per page).
+Rate-limit and server-side responses — HTTP 429, any 5xx, and GitHub's 403
+that carries an exhausted-quota signal (`x-ratelimit-remaining: 0` or
+`Retry-After`) — use a longer backoff (6 s, 12 s, …; up to 5 retries); when
+the feed indicates the wait itself, that wait replaces the schedule for the
+attempt.  Each wait is announced on the console before the retry sleeps —
+``backing off 6.0s``, ``server-indicated wait 30.0s (Retry-After)``, or
+``quota resets at 15:42 UTC — next attempt in 45.7m``.  When the retries
+are exhausted the source is aborted with a descriptive error in the
 Sync Result table and a `WARNING` log line that names the failing page,
 the HTTP status (if any), and the underlying exception. Because progress is
 checkpointed per page, re-running `sync-cache` resumes from the last
@@ -448,12 +453,12 @@ configuration, under `cache.sync` (full field list:
 ```yaml
 # feed-tuning.yaml — everything omitted keeps its shipped default
 cache:
-  nvd_api_key: "..."          # raises the NVD rate limit 5→50 req/5s
+  nvd_api_key: "..."          # raises the NVD rate limit 5→50 req per 30 s
   sync:
     nvd_page_size: 500        # more, smaller requests → finer resume points
-    nvd_sleep_no_key_seconds: 2.5
-    nvd_sleep_with_key_seconds: 0.15
-    github_sleep_seconds: 3.1
+    nvd_sleep_no_key_seconds: 6.0
+    nvd_sleep_with_key_seconds: 0.6
+    github_sleep_seconds: 60.0
     osv_sleep_seconds: 1.0
     backoff_base_seconds: 6.0
     backoff_max_retries: 5

@@ -376,8 +376,9 @@ class SyncFeedSettings(SectionModel):
     layers a ``--config`` file and CLI overrides onto the same section, and
     library callers take the merged view from the loaded tree).
 
-    ``backoff_*`` covers HTTP 429/5xx; ``retry_*`` covers connection errors
-    and timeouts.  Ranges are enforced here so a bad value from any source
+    ``backoff_*`` covers rate-limit and server-side responses (429, 5xx and
+    GitHub's quota-signal 403); ``retry_*`` covers connection errors and
+    timeouts.  Ranges are enforced here so a bad value from any source
     (YAML, CLI override, direct construction) is rejected before a request is
     sent — a page size of 0 would spin forever.
     """
@@ -393,7 +394,7 @@ class SyncFeedSettings(SectionModel):
     nvd_page_size: int = Field(gt=0)
     github_page_size: int = Field(gt=0)
 
-    # Sleep between pages (seconds).  NVD: 5 req/5 s unauthenticated, 50/5 s with key.
+    # Sleep between pages (seconds).  NVD: 5 req / rolling 30 s unauthenticated, 50 / 30 s with key.
     nvd_sleep_no_key_seconds: float = Field(ge=0)
     nvd_sleep_with_key_seconds: float = Field(ge=0)
     github_sleep_seconds: float = Field(ge=0)

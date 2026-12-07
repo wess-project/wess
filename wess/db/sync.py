@@ -6,10 +6,15 @@ retry schedules are configuration, not code: they are declared by
 :class:`wess.config.models.SyncFeedSettings` and their shipped values are
 written down only in ``wess/config/default.yaml`` under ``cache.sync``.
 
-Rate limits are enforced client-side by the configured inter-page delays; a
-429 (or any 5xx) triggers exponential backoff
-(``backoff_base_seconds`` doubling, up to ``backoff_max_retries`` retries)
-before the source is aborted with an error in :class:`SyncResult`.
+Rate limits are enforced client-side by the configured inter-page delays;
+rate-limit and server-side responses (429, any 5xx, and GitHub's 403 that
+carries an exhausted-quota signal) trigger exponential backoff
+(``backoff_base_seconds`` doubling, up to ``backoff_max_retries`` retries),
+yielding to a server-indicated wait (``Retry-After`` / ``x-ratelimit-reset``)
+when the feed sends one.  Each wait — the schedule value, a server-indicated
+one, or a quota-reset wall-clock time — is announced on the console before
+the retry sleeps; when the retries are exhausted the source is aborted with
+an error in :class:`SyncResult`.
 
 NVD and GitHub Advisory are paged REST APIs; OSV distributes per-ecosystem
 ZIP dumps on a public bucket — one dump is one sync page.
@@ -26,6 +31,7 @@ from the last successfully written page.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -46,6 +52,64 @@ from wess.db.models import CveDatabase, CveRow
 log = logging.getLogger("wess.db.sync")
 
 _RETRYABLE_STATUS = frozenset(range(500, 600))
+
+
+def _is_rate_limited(resp: httpx.Response) -> bool:
+    """Whether *resp* signals a rate limit worth retrying.
+
+    429 and any 5xx always are.  GitHub additionally signals an exhausted
+    primary rate limit with a 403 carrying ``x-ratelimit-remaining: 0``
+    (and secondary limits may carry ``Retry-After``); a 403 without such
+    a signal is a ban or block, which stays fatal — hammering it risks
+    deepening the ban.
+    """
+    if resp.status_code == 429 or resp.status_code in _RETRYABLE_STATUS:
+        return True
+    return resp.status_code == 403 and (
+        resp.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in resp.headers
+    )
+
+
+def _indicated_wait(resp: httpx.Response) -> tuple[float, str] | None:
+    """The wait the feed itself prescribes before the next attempt.
+
+    Returns ``(seconds, log_clause)`` or None when no usable header is
+    present.  GitHub: on an exhausted quota (``x-ratelimit-remaining: 0``)
+    do not retry before ``x-ratelimit-reset`` (UTC epoch seconds); on a
+    secondary limit do not retry before ``Retry-After`` (delta seconds).
+    When both are present the later of the two wins; the clause renders the
+    wait for the console (quota-reset wall-clock time, or the header name).
+    Unparseable headers fall through to the caller's exponential schedule.
+    """
+    candidates: list[tuple[float, str, float | None]] = []
+    if resp.headers.get("x-ratelimit-remaining") == "0":
+        reset = resp.headers.get("x-ratelimit-reset")
+        if reset is not None:
+            with contextlib.suppress(ValueError):
+                reset_epoch = float(reset)
+                delta = max(0.0, reset_epoch - datetime.now(UTC).timestamp())
+                candidates.append((delta, "x-ratelimit-reset", reset_epoch))
+    retry_after = resp.headers.get("retry-after")
+    if retry_after is not None:
+        with contextlib.suppress(ValueError):
+            candidates.append((max(0.0, float(retry_after)), "Retry-After", None))
+    if not candidates:
+        return None
+    seconds, header, reset_at = max(candidates, key=lambda c: c[0])
+    if reset_at is not None:
+        at = datetime.fromtimestamp(reset_at, UTC)
+        return seconds, f"quota resets at {at:%H:%M} UTC — next attempt in {_humanize_wait(seconds)}"
+    return seconds, f"server-indicated wait {_humanize_wait(seconds)} ({header})"
+
+
+def _humanize_wait(seconds: float) -> str:
+    """Render a wait for the console: seconds under 90, minutes under 90 min, hours beyond."""
+    if seconds < 90:
+        return f"{seconds:.1f}s"
+    if seconds < 5400:
+        return f"{seconds / 60:.1f}m"
+    return f"{seconds / 3600:.1f}h"
+
 
 SyncSource = Literal["nvd", "github-advisory", "osv", "all"]
 
@@ -815,17 +879,20 @@ class CveSync:
         params: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
-        """GET *url* with exponential backoff on 429 and 5xx.
+        """GET *url* with exponential backoff on rate-limit and 5xx responses.
 
         Returns the successful :class:`httpx.Response` (the caller parses
         the JSON body and reads headers, e.g. GitHub's ``Link`` pagination
         header).
 
-        429 (rate limit) and 5xx (server-side) responses are retried with
-        exponential backoff (base ``backoff_base_seconds`` seconds, up to
-        ``backoff_max_retries`` retries).  Connection errors and timeouts
-        are retried with a gentler schedule (base
-        ``retry_base_delay_seconds`` seconds, up to ``retry_max`` retries).
+        Rate-limit and server-side responses (429, any 5xx, and GitHub's
+        403 carrying an exhausted-quota signal) are retried with exponential
+        backoff (base ``backoff_base_seconds`` seconds, up to
+        ``backoff_max_retries`` retries), yielding to a server-indicated
+        wait (``Retry-After`` / ``x-ratelimit-reset``) when present.
+        Connection errors and timeouts are retried with a gentler schedule
+        (base ``retry_base_delay_seconds`` seconds, up to ``retry_max``
+        retries).
         When the retries are exhausted the last error is re-raised; the
         caller logs it with full context (URL, status, exception).
         """
@@ -851,20 +918,26 @@ class CveSync:
                 await _sleep(retry_delay)
                 retry_delay *= 2
                 continue
-            if resp.status_code in (429, *_RETRYABLE_STATUS):
+            if _is_rate_limited(resp):
                 last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
                 if attempt >= feed.backoff_max_retries:
                     break
+                indicated = _indicated_wait(resp)
+                if indicated is None:
+                    wait = backoff_delay
+                    backoff_delay *= 2
+                    note = f"backing off {_humanize_wait(wait)}"
+                else:
+                    wait, note = indicated
                 log.warning(
-                    "HTTP %d from %s (attempt %d/%d); backing off %.1fs",
+                    "HTTP %d from %s (attempt %d/%d); %s",
                     resp.status_code,
                     url,
                     attempt + 1,
                     feed.backoff_max_retries,
-                    backoff_delay,
+                    note,
                 )
-                await _sleep(backoff_delay)
-                backoff_delay *= 2
+                await _sleep(wait)
                 continue
             resp.raise_for_status()
             return resp
@@ -876,9 +949,10 @@ class CveSync:
         """GET *url* and stream the response body into the file *dest*.
 
         Mirrors :meth:`_get_with_backoff` statement for statement — same
-        retry schedule (429/5xx: ``backoff_base_seconds`` doubling up to
-        ``backoff_max_retries``; connection errors:
-        ``retry_base_delay_seconds`` doubling up to ``retry_max``) — but
+        retry schedule (rate-limit/5xx: ``backoff_base_seconds`` doubling up
+        to ``backoff_max_retries``, yielding to a server-indicated wait when
+        present; connection errors: ``retry_base_delay_seconds`` doubling up
+        to ``retry_max``) — but
         the body is streamed to disk instead of buffered in memory, which
         the OSV dump sizes (hundreds of megabytes) require.  Each attempt
         truncates *dest*; on exhaustion the last error is re-raised and
@@ -891,22 +965,28 @@ class CveSync:
         for attempt in range(feed.backoff_max_retries + 1):
             try:
                 async with client.stream("GET", url) as resp:
-                    if resp.status_code in (429, *_RETRYABLE_STATUS):
+                    if _is_rate_limited(resp):
                         last_error = httpx.HTTPStatusError(
                             f"HTTP {resp.status_code}", request=resp.request, response=resp
                         )
                         if attempt >= feed.backoff_max_retries:
                             break
+                        indicated = _indicated_wait(resp)
+                        if indicated is None:
+                            wait = backoff_delay
+                            backoff_delay *= 2
+                            note = f"backing off {_humanize_wait(wait)}"
+                        else:
+                            wait, note = indicated
                         log.warning(
-                            "HTTP %d from %s (attempt %d/%d); backing off %.1fs",
+                            "HTTP %d from %s (attempt %d/%d); %s",
                             resp.status_code,
                             url,
                             attempt + 1,
                             feed.backoff_max_retries,
-                            backoff_delay,
+                            note,
                         )
-                        await _sleep(backoff_delay)
-                        backoff_delay *= 2
+                        await _sleep(wait)
                         continue
                     resp.raise_for_status()
                     with dest.open("wb") as fh:

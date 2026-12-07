@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,30 @@ def db(tmp_path: Path) -> CveDatabase:
     d = CveDatabase(tmp_path / "sync_test.db")
     yield d
     d.close()
+
+
+@pytest.fixture
+def sync_logs() -> list[str]:
+    """Capture ``wess.db.sync`` log records regardless of root logging config.
+
+    ``setup_logging`` (called by CLI tests) leaves the ``wess`` logger with
+    ``propagate=False``, so pytest's ``caplog`` (root-attached) can miss
+    these records depending on test order; a handler on the logger itself
+    always sees them.
+    """
+    records: list[str] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("wess.db.sync")
+    handler = _Collector()
+    logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
 
 
 def make_sync(
@@ -1493,6 +1519,199 @@ class TestBackoff:
         assert "connection refused" in result.error
         # 1 initial + 3 retries = 4 attempts
         assert calls["n"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Rate-limit 403 and server-indicated waits
+# ---------------------------------------------------------------------------
+
+
+class TestRateLimitWaits:
+    """GitHub's 403 quota signal is retried; server-indicated waits win."""
+
+    async def test_403_quota_signal_retried_then_succeeds(self, db: CveDatabase) -> None:
+        """GitHub's primary rate limit: 403 + x-ratelimit-remaining: 0 is retried."""
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+        reset = int(datetime.now(UTC).timestamp()) + 120
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    403,
+                    text="rate limited",
+                    headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
+                )
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert calls["n"] == 2
+
+    async def test_plain_403_stays_fatal(self, db: CveDatabase) -> None:
+        """A 403 without a rate-limit signal (a ban or block) is not retried."""
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(403, text="Forbidden")
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        assert "HTTP 403" in result.error
+        assert calls["n"] == 1
+
+    async def test_403_quota_signal_exhausted_retries(self, db: CveDatabase) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(403, text="rate limited", headers={"x-ratelimit-remaining": "0"})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        # 1 initial + 5 retries = 6 calls
+        assert calls["n"] == 6
+
+    async def test_403_with_retry_after_retried(self, db: CveDatabase) -> None:
+        """A secondary-limit 403 carrying Retry-After (no quota signal) is retried."""
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(403, text="secondary limit", headers={"retry-after": "5"})
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert calls["n"] == 2
+
+    async def test_retry_after_replaces_schedule(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        waits: list[float] = []
+
+        async def _record(seconds: float) -> None:
+            waits.append(seconds)
+
+        monkeypatch.setattr("wess.db.sync._sleep", _record)
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, text="rate limited", headers={"retry-after": "30"})
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert calls["n"] == 2
+        # The server-indicated wait wins over the 6 s exponential schedule.
+        assert waits[0] == 30.0
+
+    async def test_quota_reset_replaces_schedule(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+        waits: list[float] = []
+
+        async def _record(seconds: float) -> None:
+            waits.append(seconds)
+
+        monkeypatch.setattr("wess.db.sync._sleep", _record)
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+        reset = int(datetime.now(UTC).timestamp()) + 90
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    429,
+                    text="rate limited",
+                    headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
+                )
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert calls["n"] == 2
+        # Waiting out the reset (≈90 s) beats the 6 s exponential schedule.
+        assert 85.0 <= waits[0] <= 90.0
+
+    async def test_schedule_wait_announced(self, db: CveDatabase, sync_logs: list[str]) -> None:
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, text="rate limited")
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert any("backing off 6.0s" in msg for msg in sync_logs)
+
+    async def test_retry_after_wait_announced(self, db: CveDatabase, sync_logs: list[str]) -> None:
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, text="rate limited", headers={"retry-after": "30"})
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert any("server-indicated wait 30.0s (Retry-After)" in msg for msg in sync_logs)
+
+    async def test_quota_reset_announced_with_wall_clock(self, db: CveDatabase, sync_logs: list[str]) -> None:
+        calls = {"n": 0}
+        page = _nvd_page([], total=0)
+        reset = int(datetime.now(UTC).timestamp()) + 2700
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    429,
+                    text="rate limited",
+                    headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
+                )
+            return httpx.Response(200, json=page)
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        sync = make_sync(db, client)
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        at = datetime.fromtimestamp(reset, UTC).strftime("%H:%M")
+        assert any(f"quota resets at {at} UTC — next attempt in 45.0m" in msg for msg in sync_logs)
 
 
 # ---------------------------------------------------------------------------

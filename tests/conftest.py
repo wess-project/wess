@@ -108,7 +108,7 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Zero out the CVE-sync rate-limit and backoff sleeps.
 
     Every sync test mocks the network via ``httpx.MockTransport``, so the
-    production rate-limit sleeps (NVD 2.5 s / GitHub 3.1 s per page, plus the
+    production rate-limit sleeps (NVD 6 s / GitHub 60 s per page, plus the
     2 s / 6 s backoff bases) are pure test overhead. All of those delays go
     through the single ``wess.db.sync._sleep`` await point, so no-oping it
     keeps multi-page sync tests fast without touching any assertion.
