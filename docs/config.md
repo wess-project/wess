@@ -49,6 +49,23 @@ tiers (gated is `high`, opaque `medium`).
 Posture findings carry no severity or confidence: they are deterministic
 API state, not inferences.
 
+Two refinements to this rubric were considered and are deliberate
+non-goals, with reasons:
+
+- **Location-context scoring** (secrets in a minified bundle vs an HTML
+  comment vs a documentation page) — confidence is not modulated by where
+  a value was found.  The substrate does not exist: comments and response
+  bodies are not secret-scanned surfaces, and walker locations track no
+  script provenance, so bundle and inline are indistinguishable.  And the
+  signal is fuzzy — no defensible calibration exists for how much a
+  location should shift certainty.
+- **Multi-tier pair folding** — a pair that hits both the key-name tier
+  and the value-format tier emits two findings (medium/0.5 and high/0.9)
+  and is deliberately not folded into one: the two findings are separate
+  claims (the name suggests a credential; the value proves the format),
+  and the key-name claim stays independently useful when the value
+  matches no known format.
+
 ## Top-level (`ScanConfig`)
 
 | Field | Type | Default | Impact |
