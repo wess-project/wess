@@ -1,4 +1,4 @@
-"""Unit tests for the CLI: exit codes, show-config output, authorization gate.
+"""Unit tests for the CLI: exit codes, show-config output, flag wiring.
 
 Uses Typer's CliRunner; the scan path is mocked so no browser launches.
 """
@@ -58,68 +58,15 @@ class TestShowConfig:
         assert "Default config file not found" in result.output
 
 
-class TestScanAuthorization:
-    def test_missing_flag_exits_2(self) -> None:
-        result = runner.invoke(app, ["scan", "https://example.com"])
-        assert result.exit_code == 2
-        assert "--confirm-authorization is required" in result.output
-
-    def test_empty_inline_text_exits_2(self) -> None:
-        result = runner.invoke(app, ["scan", "https://example.com", "--confirm-authorization", "   "])
-        assert result.exit_code == 2
-        assert "empty" in result.output
-
-    def test_empty_file_exits_2(self, tmp_path: Path) -> None:
-        p = tmp_path / "auth.txt"
-        p.write_text("")
-        result = runner.invoke(app, ["scan", "https://example.com", "--confirm-authorization", str(p)])
-        assert result.exit_code == 2
-
-    def test_nonexistent_file_treated_as_inline_text(self) -> None:
-        # A path that doesn't exist is interpreted as inline text (non-empty),
-        # so the authorization gate passes and the scan proceeds.
-        with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
-            result = runner.invoke(
-                app,
-                [
-                    "scan",
-                    "https://example.com",
-                    "--confirm-authorization",
-                    "/no/such/file.txt",
-                ],
-            )
-        assert result.exit_code == 0
-        mock_scan.assert_awaited_once()
-
-    def test_file_with_content_passes(self, tmp_path: Path) -> None:
-        p = tmp_path / "auth.txt"
-        p.write_text("I have written permission from the owner of example.com")
-        with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
-            result = runner.invoke(
-                app,
-                [
-                    "scan",
-                    "https://example.com",
-                    "--confirm-authorization",
-                    str(p),
-                ],
-            )
-        assert result.exit_code == 0
-        mock_scan.assert_awaited_once()
-
-
 class TestScanFlagWiring:
     def _scan(self, *extra: str) -> Any:
         with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
-            result = runner.invoke(
-                app,
-                ["scan", "https://example.com", "--confirm-authorization", "ok", *extra],
-            )
+            result = runner.invoke(app, ["scan", "https://example.com", *extra])
         return result, mock_scan
 
     def test_exit_code_propagates(self) -> None:
         with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=2)):
-            result = runner.invoke(app, ["scan", "https://example.com", "--confirm-authorization", "ok"])
+            result = runner.invoke(app, ["scan", "https://example.com"])
         assert result.exit_code == 2
 
     def test_incomplete_risk_mapping_exits_2(self, write_default_config: Any) -> None:
@@ -127,7 +74,7 @@ class TestScanFlagWiring:
         data["risk_mapping"] = {"secret_key": "only one key"}  # every key is required, non-empty
         write_default_config(data)
         with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
-            result = runner.invoke(app, ["scan", "https://example.com", "--confirm-authorization", "ok"])
+            result = runner.invoke(app, ["scan", "https://example.com"])
         assert result.exit_code == 2
         assert "risk_mapping" in result.output
         mock_scan.assert_not_awaited()
@@ -172,17 +119,7 @@ class TestScanFlagWiring:
     def test_bad_config_file_exits_2(self, tmp_path: Path) -> None:
         p = tmp_path / "bad.yaml"
         p.write_text("secrets:\n  entropy_threshold: -1\n", encoding="utf-8")
-        result = runner.invoke(
-            app,
-            [
-                "scan",
-                "https://example.com",
-                "--confirm-authorization",
-                "ok",
-                "--config",
-                str(p),
-            ],
-        )
+        result = runner.invoke(app, ["scan", "https://example.com", "--config", str(p)])
         assert result.exit_code == 2
         assert "config validation failed" in result.output
         assert "entropy_threshold" in result.output
@@ -194,17 +131,7 @@ class TestScanFlagWiring:
             encoding="utf-8",
         )
         with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
-            result = runner.invoke(
-                app,
-                [
-                    "scan",
-                    "https://example.com",
-                    "--confirm-authorization",
-                    "ok",
-                    "--config",
-                    str(p),
-                ],
-            )
+            result = runner.invoke(app, ["scan", "https://example.com", "--config", str(p)])
         assert result.exit_code == 2
         assert "3 violation(s)" in result.output
         assert "timeout_seconds" in result.output
@@ -215,17 +142,7 @@ class TestScanFlagWiring:
 
     def test_max_depth_flag_out_of_range_exits_2(self) -> None:
         with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
-            result = runner.invoke(
-                app,
-                [
-                    "scan",
-                    "https://example.com",
-                    "--confirm-authorization",
-                    "ok",
-                    "--max-depth",
-                    "33",
-                ],
-            )
+            result = runner.invoke(app, ["scan", "https://example.com", "--max-depth", "33"])
         assert result.exit_code == 2
         assert "max_depth" in result.output
         mock_scan.assert_not_awaited()
@@ -234,10 +151,7 @@ class TestScanFlagWiring:
         # The empty default.yaml value means "not set"; the scan command is
         # where that becomes an error, before any config or browser work.
         with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
-            result = runner.invoke(
-                app,
-                ["scan", "", "--confirm-authorization", "ok"],
-            )
+            result = runner.invoke(app, ["scan", ""])
         assert result.exit_code == 2
         assert "target_url must not be empty" in result.output
         mock_scan.assert_not_awaited()

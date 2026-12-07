@@ -4,7 +4,7 @@ Commands:
     wess scan <url> [--config PATH] [--output DIR] [--headless/--no-headless]
                 [--active/--no-active] [--timeout SECS] [--request-delay MS]
                 [--max-depth N] [--output-format console|csv|json|html]
-                [--confirm-authorization TEXT_OR_FILE] [-v] [-vv]
+                [-v] [-vv]
     wess show-config [--config PATH]
     wess sync-cache [--source nvd|github-advisory|osv|all] [--db-path PATH]
                 [--config PATH] [--fresh/--no-fresh]
@@ -12,8 +12,7 @@ Commands:
 Every option below declares the single configuration key it overrides in its
 ``Annotated`` metadata (:class:`ConfigKey`), and ``wess show-config`` prints
 them all; an option the user does not give leaves the key to ``--config`` or
-to ``wess/config/default.yaml``.  Only ``--verbose`` and
-``--confirm-authorization`` stay per-run.
+to ``wess/config/default.yaml``.  Only ``--verbose`` stays per-run.
 
 Exit codes: 0 = ok, 2 = error (bad config, unreachable target, internal).
 """
@@ -73,8 +72,7 @@ def _config_overrides(command: Callable[..., object], values: Mapping[str, objec
     drift: an option the user did not give is ``None`` and is dropped,
     letting a ``--config`` file or the shipped default win (see
     :func:`wess.config.loading.load_config`).  Parameters without a
-    :class:`ConfigKey` (``--config``, ``--verbose``,
-    ``--confirm-authorization``) are not configuration and are skipped.
+    :class:`ConfigKey` (``--config``, ``--verbose``) are not configuration and are skipped.
     """
     overrides: dict[str, object] = {}
     for name, param in inspect.signature(command, eval_str=True).parameters.items():
@@ -118,22 +116,6 @@ def _load_or_exit(
 def config_to_yaml(config: ScanConfig) -> str:
     """Serialize a ScanConfig back to YAML (for ``wess show-config``)."""
     return yaml.safe_dump(config.model_dump(mode="json"), sort_keys=False, default_flow_style=False)
-
-
-def _read_authorization(text_or_file: str, console: Console) -> None:
-    """Enforce the --confirm-authorization requirement.
-
-    Accepts inline text or a path to an authorization document. Missing or
-    empty authorization is a hard error (exit 2).
-    """
-    candidate = Path(text_or_file)
-    content = candidate.read_text(encoding="utf-8").strip() if candidate.is_file() else text_or_file.strip()
-    if not content:
-        console.print(
-            "[bold red]error:[/bold red] --confirm-authorization is empty. "
-            "Provide inline text or a path to a signed authorization document."
-        )
-        raise typer.Exit(code=2)
 
 
 @app.command()
@@ -197,25 +179,10 @@ def scan(
         ),
         ConfigKey("cli.scan.output_format"),
     ] = None,
-    confirm_authorization: Annotated[
-        str | None,
-        typer.Option(
-            "--confirm-authorization",
-            help="Inline authorization text or path to a signed authorization document.",
-            show_default=False,
-        ),
-    ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
     """Scan a single page (plus its iframes/shadow roots)."""
     console = setup_logging(verbose)
-    if confirm_authorization is None:
-        console.print(
-            "[bold red]error:[/bold red] --confirm-authorization is required. "
-            "Provide inline text or a path to a signed authorization document."
-        )
-        raise typer.Exit(code=2)
-    _read_authorization(confirm_authorization, console)
 
     # The shipped default target_url is empty by design; a scan always needs
     # a real target, enforced here (not by config synthesis).

@@ -25,7 +25,7 @@ boundary.
 Exit codes:
     0 = scan completed (no findings, or findings below --fail-on threshold)
     1 = findings above --fail-on threshold (v0.5)
-    2 = error (missing auth, bad config, unreachable host, timeout)
+    2 = error (bad config, unreachable host, timeout)
 """
 
 from __future__ import annotations

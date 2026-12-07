@@ -311,9 +311,8 @@ option you left out.
 | `source` | str | `all` | Feed(s) to sync: `nvd`, `github-advisory`, `osv` or `all`. Flag: `sync-cache --source`. |
 | `fresh` | bool | `false` | `true` ignores the stored resume checkpoint and starts the sync from page 1. Flag: `sync-cache --fresh`. |
 
-`--verbose` (a count) and `--confirm-authorization` (a one-time
-acknowledgement of the written authorisation) stay per-run: they are not
-configuration, so they appear in no config file and not in `wess show-config`.
+`--verbose` (a count) stays per-run: it is not configuration, so it appears
+in no config file and not in `wess show-config`.
 
 ## `cache` (`CacheConfig`)
 

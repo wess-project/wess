@@ -166,8 +166,7 @@ settle delay, catching storage written after first paint (lazy SPA writes
 and mutations).
 
 ```bash
-uv run wess scan https://example.com \
-  --confirm-authorization "I have written permission from the owner of example.com"
+uv run wess scan https://example.com
 ```
 
 Example output:
@@ -202,7 +201,6 @@ Scan complete — 1 high, 1 medium
 | `--storage` / `--no-storage` | Run the client-side storage audit (default: on) |
 | `--storage-surface SURFACE` | Storage surface to probe; repeatable, replaces the configured `storage.surfaces` list |
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
-| `--confirm-authorization TEXT_OR_FILE` | **Required.** Inline text or path to a signed authorization file |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
@@ -210,8 +208,8 @@ for `--output-format`, `walker.max_depth` for `--max-depth`,
 `storage.enabled` / `storage.surfaces` for the storage flags, and the
 top-level keys for the rest — so `--config` can change any of them and
 `wess show-config` prints all of them (see [docs/config.md](docs/config.md)).
-Only `-v` and `--confirm-authorization` are per-run: they appear in no config
-file. A flag that is not given lets the config file win, so
+Only `-v` is per-run: it appears in no config file. A flag that is not
+given lets the config file win, so
 `wess scan --config my.yaml https://example.com` uses `my.yaml`'s timeout even
 though `--timeout` has a value in `--help`.
 
@@ -372,13 +370,12 @@ Example: `2026-11-25-14-30-05-scan-report.html`
 
 ```bash
 uv run wess scan https://example.com \
-  --confirm-authorization "I have written permission" \
   --output-format html \
   --output ./reports
 # → ./reports/2026-11-25-14-30-05-scan-report.html
 ```
 
-Exit codes: `0` = ok, `2` = error (missing auth, bad config, unreachable target, timeout, browser start failure).
+Exit codes: `0` = ok, `2` = error (bad config, unreachable target, timeout, browser start failure).
 
 ### `wess show-config`
 
@@ -942,4 +939,4 @@ make format-js  # prettier --write
 | Code | Meaning |
 |---|---|
 | `0` | Scan completed (page loaded, findings printed or clean) |
-| `2` | Error: missing/empty `--confirm-authorization`, bad config, unreachable host, timeout, browser start failure, unknown `sync-cache` source |
+| `2` | Error: bad config, unreachable host, timeout, browser start failure, unknown `sync-cache` source |
