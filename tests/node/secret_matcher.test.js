@@ -100,7 +100,7 @@ test('entropy match fires for high-entropy value under secret key', () => {
     const findings = m.matchRecord('password', value, 'string', ent);
     const entFindings = findings.filter((f) => f.matched_pattern === 'entropy');
     assert.strictEqual(entFindings.length, 1);
-    assert.strictEqual(entFindings[0].confidence, 0.7);
+    assert.strictEqual(entFindings[0].confidence, 0.6);
 });
 
 test('high-entropy value under non-secret key produces opaque finding', () => {
@@ -112,9 +112,25 @@ test('high-entropy value under non-secret key produces opaque finding', () => {
     assert.strictEqual(findings.length, 1);
     assert.strictEqual(findings[0].finding_type, 'secret_value');
     assert.strictEqual(findings[0].severity, 'medium');
-    assert.strictEqual(findings[0].confidence, 0.5);
+    assert.strictEqual(findings[0].confidence, 0.4);
     assert.strictEqual(findings[0].matched_pattern, 'entropy_opaque');
     assert.ok(findings[0].detail.includes('Opaque high-entropy value'));
+});
+
+test('entropy confidence scales with H: the strong bucket takes the tier ceiling', () => {
+    const m = buildMatcher(defaultPatterns);
+    // 50 distinct characters: H ≈ 5.64, at or above threshold + 1.5.
+    const strong = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345';
+    const ent = m.entropy(strong);
+    assert.ok(ent >= 4.0 + 1.5, `expected entropy >= 5.5, got ${ent}`);
+    const gated = m.matchRecord('password', strong, 'string', ent);
+    const gatedHit = gated.find((f) => f.matched_pattern === 'entropy');
+    assert.ok(gatedHit, 'expected a gated entropy finding');
+    assert.strictEqual(gatedHit.confidence, 0.8);
+    const opaque = m.matchRecord('buildId', strong, 'string', ent);
+    const opaqueHit = opaque.find((f) => f.matched_pattern === 'entropy_opaque');
+    assert.ok(opaqueHit, 'expected an opaque entropy finding');
+    assert.strictEqual(opaqueHit.confidence, 0.6);
 });
 
 const ENCODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';

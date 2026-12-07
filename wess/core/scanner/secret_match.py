@@ -59,6 +59,25 @@ _BAD_PERCENT_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _B64_STANDARD = re.compile(r"([A-Za-z0-9+/]+)={0,2}")
 _B64_URLSAFE = re.compile(r"([A-Za-z0-9_-]+)={0,2}")
 
+#: Entropy confidence buckets — engine constants, not config knobs; mirrors
+#: ``secret_matcher.js``.  An entropy finding at or above
+#: ``entropy_threshold + _ENTROPY_STRONG_MARGIN`` carries its tier's ceiling
+#: confidence; below the margin, the floor.  Gated (credential-shaped key)
+#: buckets sit at or above the opaque (any key) ones at equal H, and the
+#: severity-dominant ordering keeps cross-tier ranking intact regardless.
+#: Two coarse buckets keep the numbers ordinal — the detail already prints
+#: H, so the score reads as a function of the evidence.
+_ENTROPY_STRONG_MARGIN = 1.5
+_GATED_CONFIDENCE = (0.6, 0.8)
+_OPAQUE_CONFIDENCE = (0.4, 0.6)
+
+
+def _entropy_confidence(entropy: float, threshold: float, *, gated: bool) -> float:
+    """The confidence bucket for an entropy finding: the tier ceiling at or
+    above ``threshold + _ENTROPY_STRONG_MARGIN``, the floor below."""
+    floor, ceiling = _GATED_CONFIDENCE if gated else _OPAQUE_CONFIDENCE
+    return ceiling if entropy >= threshold + _ENTROPY_STRONG_MARGIN else floor
+
 
 def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
     """The browser-IPC wire format ``buildMatcher()`` in ``secret_matcher.js``
@@ -290,8 +309,10 @@ class SecretMatcher:
         Exclusions win first (raw key and value); then the key-name tier
         (medium, 0.5), the placeholder guard, the value-format tier (high,
         0.9) over the raw value and its decoded views, and the entropy tiers:
-        high-entropy under a credential-like key (high, 0.7), or an opaque
-        token-shaped high-entropy value under any other key (medium, 0.5).  A
+        high-entropy under a credential-like key (high), or an opaque
+        token-shaped high-entropy value under any other key (medium) — each
+        tier's confidence scales with the measured entropy in two coarse
+        buckets around ``entropy_threshold + 1.5``.  A
         view matching a ``placeholder_patterns`` entry — a vendor-documented
         dummy — is demoted to ``secret_placeholder`` (info, 0.3) and never
         feeds the value or entropy tiers.  A pair can hit several tiers, like
@@ -347,6 +368,10 @@ class SecretMatcher:
                         )
                     )
                     break
+        # Entropy tiers (threshold + min length from config).  The key match
+        # gates the tier; the measured entropy picks the confidence bucket
+        # within it — a barely-qualified value and a screaming-random one
+        # are not equally certain.  At most one entropy finding per pair.
         key_is_secret = self.key_matches(key)
         for view in real_views:
             entropy = self.entropy(view, self._entropy_min_length)
@@ -357,7 +382,7 @@ class SecretMatcher:
                     SecretMatch(
                         finding_type="secret_value",
                         severity="high",
-                        confidence=0.7,
+                        confidence=_entropy_confidence(entropy, self._entropy_threshold, gated=True),
                         detail=f"High-entropy value (H={entropy:.2f}) under key '{key}'",
                         value_preview=view[:PREVIEW_LIMIT],
                         matched_pattern="entropy",
@@ -369,7 +394,7 @@ class SecretMatcher:
                     SecretMatch(
                         finding_type="secret_value",
                         severity="medium",
-                        confidence=0.5,
+                        confidence=_entropy_confidence(entropy, self._entropy_threshold, gated=False),
                         detail=f"Opaque high-entropy value (H={entropy:.2f}) under key '{key}'",
                         value_preview=view[:PREVIEW_LIMIT],
                         matched_pattern="entropy_opaque",

@@ -131,7 +131,7 @@ async function main() {
         );
         assert.ok(hit, 'expected the entropy tier to fire under the token parameter');
         assert.strictEqual(hit.severity, 'high');
-        assert.strictEqual(hit.confidence, 0.7);
+        assert.strictEqual(hit.confidence, 0.6);
     });
 
     await test('credential header: key tier + entropy at the header location', async () => {

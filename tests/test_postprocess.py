@@ -73,7 +73,7 @@ def make_record(request_headers: dict[str, str], url: str = "http://example.com/
 
 
 class TestDedupFindings:
-    """Same value on several surfaces collapses to its most severe member."""
+    """Same value on several surfaces collapses to its best-evidenced member."""
 
     def test_same_preview_merges_most_severe_kept(self) -> None:
         low = make_finding(finding_type="storage_secret", severity="low", location="localStorage:a")
@@ -159,6 +159,30 @@ class TestDedupFindings:
         out = dedup_findings([keeper, other])
         assert len(out) == 1
         assert out[0].third_party is False
+
+    def test_confidence_tiebreak_picks_the_better_evidenced_member(self) -> None:
+        # Equal severity: the higher-confidence member is the keeper — a
+        # format-tier hit (0.9) must not lose to an entropy-tier hit (0.7)
+        # just because the entropy one was captured first.
+        weak = make_finding(finding_type="storage_secret", severity="high", confidence=0.7, location="a:first")
+        strong = make_finding(finding_type="storage_secret", severity="high", confidence=0.9, location="cookie:b")
+        out = dedup_findings([weak, strong])
+        assert len(out) == 1
+        assert out[0].location == "cookie:b"
+        assert out[0].confidence == 0.9
+        assert out[0].detail.endswith("(also reported at: a:first)")
+
+    def test_folded_confidence_is_the_group_max(self) -> None:
+        # The keeper is the most severe member, but the folded confidence is
+        # the group's highest: every member describes the same value, so the
+        # strongest single observation stands for all of them.
+        critical = make_finding(finding_type="storage_secret", severity="critical", confidence=0.5, location="a:first")
+        high = make_finding(finding_type="storage_secret", severity="high", confidence=0.9, location="cookie:b")
+        out = dedup_findings([critical, high])
+        assert len(out) == 1
+        assert out[0].severity == "critical"
+        assert out[0].location == "a:first"
+        assert out[0].confidence == 0.9
 
 
 class TestCorrelateFindings:

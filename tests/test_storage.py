@@ -163,16 +163,16 @@ class TestSecretMatcher:
     def test_entropy_tier_needs_secret_key(self) -> None:
         matcher = SecretMatcher(make_secrets())
         hits = [m for m in matcher.match("auth_token", HIGH_ENTROPY) if m.matched_pattern == "entropy"]
-        assert [(m.severity, m.confidence) for m in hits] == [("high", 0.7)]
+        assert [(m.severity, m.confidence) for m in hits] == [("high", 0.6)]
         assert "H=4.82" in hits[0].detail
 
     def test_opaque_entropy_tier_for_non_secret_key(self) -> None:
         # High entropy under a non-credential key: the opaque tier reports
-        # it at medium/0.5 instead of staying silent (the old gated-only
+        # it at medium/0.4 instead of staying silent (the old gated-only
         # behavior missed opaque tokens like session ids).
         matches = SecretMatcher(make_secrets()).match("buildId", HIGH_ENTROPY)
         assert [(m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches] == [
-            ("secret_value", "medium", 0.5, "entropy_opaque")
+            ("secret_value", "medium", 0.4, "entropy_opaque")
         ]
         assert "Opaque high-entropy value" in matches[0].detail
         assert "H=4.82" in matches[0].detail
@@ -183,6 +183,17 @@ class TestSecretMatcher:
         url = "https://" + "aB3xK9mP2qR7" * 3
         assert SecretMatcher(make_secrets()).match("buildId", url) == []
 
+    def test_entropy_confidence_scales_with_h(self) -> None:
+        # 50 distinct characters: H ≈ 5.64 — at or above threshold + 1.5,
+        # the strong bucket.  The gated tier takes its ceiling; the opaque
+        # tier takes its own ceiling.
+        strong = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345"
+        matcher = SecretMatcher(make_secrets())
+        gated = [m for m in matcher.match("auth_token", strong) if m.matched_pattern == "entropy"]
+        assert [(m.severity, m.confidence) for m in gated] == [("high", 0.8)]
+        opaque = [m for m in matcher.match("buildId", strong) if m.matched_pattern == "entropy_opaque"]
+        assert [(m.severity, m.confidence) for m in opaque] == [("medium", 0.6)]
+
     def test_encoded_secret_found_via_base64_view(self) -> None:
         blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
         matches = SecretMatcher(make_secrets()).match("data", blob)
@@ -190,7 +201,7 @@ class TestSecretMatcher:
         sk = [m for m in matches if m.matched_pattern == "sk-[A-Za-z0-9]{32,}"]
         assert sk[0].value_preview == ENCODED_SECRET  # the decoded view, not the blob
         # The raw blob is itself opaque high entropy: a second, medium finding.
-        assert ("secret_value", "medium", 0.5, "entropy_opaque") in [
+        assert ("secret_value", "medium", 0.4, "entropy_opaque") in [
             (m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches
         ]
 
@@ -319,7 +330,7 @@ class TestAuditCookiesSecrets:
         findings = audit([cookie("auth_token", HIGH_ENTROPY)])
         secrets = [f for f in findings if f["finding_type"] == "storage_secret"]
         # Credential-like name: key tier plus entropy tier, flags after.
-        assert [(f["severity"], f["confidence"]) for f in secrets] == [("medium", 0.5), ("high", 0.7)]
+        assert [(f["severity"], f["confidence"]) for f in secrets] == [("medium", 0.5), ("high", 0.6)]
         assert [f["matched_pattern"] for f in findings if f["finding_type"] == "cookie_flags"] == ["missing_httponly"]
         secret = secrets[1]
         assert secret["location"] == "cookie:auth_token"
@@ -331,7 +342,7 @@ class TestAuditCookiesSecrets:
         # reports it; no cookie_flags (the name is not credential-like).
         findings = audit([cookie("session_id", HIGH_ENTROPY)])
         assert [(f["finding_type"], f["severity"], f["confidence"], f["matched_pattern"]) for f in findings] == [
-            ("storage_secret", "medium", 0.5, "entropy_opaque")
+            ("storage_secret", "medium", 0.4, "entropy_opaque")
         ]
         assert findings[0]["location"] == "cookie:session_id"
         assert findings[0]["value_preview"] == HIGH_ENTROPY
@@ -357,7 +368,7 @@ class TestAuditCookiesSecrets:
         findings = [f for f in audit([cookie("session_ref", blob)]) if f["finding_type"] == "storage_secret"]
         assert [(f["severity"], f["confidence"], f["matched_pattern"]) for f in findings] == [
             ("high", 0.9, "sk-[A-Za-z0-9]{32,}"),
-            ("medium", 0.5, "entropy_opaque"),
+            ("medium", 0.4, "entropy_opaque"),
         ]
         assert findings[0]["value_preview"] == ENCODED_SECRET
         assert findings[0]["location"] == "cookie:session_ref"

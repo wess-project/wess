@@ -94,6 +94,20 @@ function buildMatcher(config) {
         return e;
     }
 
+    // Entropy confidence buckets: at or above threshold + margin the tier
+    // carries its ceiling confidence, below it the floor.  Gated (key
+    // matches a key pattern) buckets sit at or above the opaque (any key)
+    // ones at equal H; the severity-dominant ordering keeps cross-tier
+    // ranking intact regardless.  Two coarse buckets keep the numbers
+    // ordinal — the detail already prints H, so the score reads as a
+    // function of the evidence.  Mirrors ``_entropy_confidence`` in
+    // secret_match.py.
+    const ENTROPY_STRONG_MARGIN = 1.5;
+    function entropyConfidence(e, gated) {
+        const [floor, ceiling] = gated ? [0.6, 0.8] : [0.4, 0.6];
+        return e >= entropyThreshold + ENTROPY_STRONG_MARGIN ? ceiling : floor;
+    }
+
     // --- normalization -------------------------------------------------
 
     // Percent-decode one view, or null.  Mirrors the JS throw semantics:
@@ -296,11 +310,13 @@ function buildMatcher(config) {
         }
 
         // Entropy tiers, string values only.  A high-entropy value under a
-        // credential-like key is the strong signal (high, 0.7).  The same
-        // entropy under any other key is an opaque token — session ids,
-        // refresh tokens — reported at medium/0.5, but only when the value
-        // is token-shaped, so URLs, user agents, and prose stay quiet.
-        // At most one entropy finding per record.
+        // credential-like key is the strong signal (high).  The same entropy
+        // under any other key is an opaque token — session ids, refresh
+        // tokens — reported at medium, but only when the value is
+        // token-shaped, so URLs, user agents, and prose stay quiet.  Each
+        // tier's confidence scales with the measured entropy in two coarse
+        // buckets (entropyConfidence).  At most one entropy finding per
+        // record.
         if (type === 'string') {
             const keyIsSecret = keyRe.some((p) => p.re.test(key));
             for (let i = 0; i < realViews.length; i++) {
@@ -314,7 +330,7 @@ function buildMatcher(config) {
                     findings.push({
                         finding_type: 'secret_value',
                         severity: 'high',
-                        confidence: 0.7,
+                        confidence: entropyConfidence(e, true),
                         location: '',
                         detail: `High-entropy value (H=${e.toFixed(2)}) under key '${key}'`,
                         value_preview: view.slice(0, 80),
@@ -327,7 +343,7 @@ function buildMatcher(config) {
                     findings.push({
                         finding_type: 'secret_value',
                         severity: 'medium',
-                        confidence: 0.5,
+                        confidence: entropyConfidence(e, false),
                         location: '',
                         detail: `Opaque high-entropy value (H=${e.toFixed(2)}) under key '${key}'`,
                         value_preview: view.slice(0, 80),

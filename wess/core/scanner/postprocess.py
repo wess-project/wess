@@ -9,9 +9,11 @@ cookie, the same token riding an Authorization header).  This module folds
 
 - :func:`dedup_findings` — findings of the value-carrying types
   (``storage_secret``, ``token_analysis``, and the escape types) whose value previews are equal are
-  the same value on several surfaces: the group collapses to its most severe
-  member, and the other members are named in the keeper's detail as
-  cross-references.  The preview IS the fingerprint — the ≤ 80-char value
+  the same value on several surfaces: the group collapses to its
+  best-evidenced member (most severe, ties to higher confidence), the
+  folded finding carries the group's highest confidence, and the other
+  members are named in the keeper's detail as cross-references.  The
+  preview IS the fingerprint — the ≤ 80-char value
   prefix the privacy policy already allows to cross the IPC boundary — so
   dedup needs no hash of the full value and nothing extra leaves the browser.
 - :func:`correlate_findings` — a stored value's preview that also appears in
@@ -75,10 +77,14 @@ def dedup_findings(findings: Iterable[Finding]) -> list[Finding]:
     """Collapse same-value findings across surfaces; return the folded list.
 
     Findings whose ``(finding_type, value_preview)`` keys match are the same
-    value reported from several locations.  Each group keeps its most severe
-    member (severity rank, ties to the first seen), and every other member is
-    appended to the keeper's detail as ``" (also reported at: ...)"``, their
-    locations sorted and deduplicated.  The keeper also inherits the
+    value reported from several locations.  Each group keeps its
+    best-evidenced member — the most severe, ties broken by higher
+    confidence, then by first seen — and the folded finding carries the
+    group's highest confidence: every member describes the same value, so
+    the strongest single observation stands for all of them.  Every other
+    member is appended to the keeper's detail as ``" (also reported at:
+    ...)"``, their locations sorted and deduplicated.  The keeper also
+    inherits the
     ``third_party`` flag when any group member carries it: the merged finding
     represents the same value on every surface in the group, so a third-party
     surface makes the finding involve a third-party domain.  A group is
@@ -102,11 +108,14 @@ def dedup_findings(findings: Iterable[Finding]) -> list[Finding]:
             continue
         emitted.add(key)
         group = groups[key]
-        keeper = min(group, key=lambda f: severity_rank(f.severity))
+        keeper = min(group, key=lambda f: (severity_rank(f.severity), -f.confidence))
         others = sorted({f.location for f in group if f is not keeper})
         changes: dict[str, Any] = {}
         if others:
             changes["detail"] = keeper.detail + " (also reported at: " + ", ".join(others) + ")"
+        best = max(f.confidence for f in group)
+        if best != keeper.confidence:
+            changes["confidence"] = best
         if any(f.third_party for f in group):
             changes["third_party"] = True
         if changes:

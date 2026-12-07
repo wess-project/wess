@@ -123,17 +123,17 @@ test('base64-wrapped secret in sessionStorage: value tier on decoded view', () =
     const opaque = result.findings.find((f) => f.matched_pattern === 'entropy_opaque');
     assert.ok(opaque, 'opaque finding on raw blob missing');
     assert.strictEqual(opaque.severity, 'medium');
-    assert.strictEqual(opaque.confidence, 0.5);
+    assert.strictEqual(opaque.confidence, 0.4);
     assert.strictEqual(opaque.location, 'sessionStorage:ref');
 });
 
-test('opaque high-entropy under non-credential key: medium/0.5', () => {
+test('opaque high-entropy under non-credential key: medium/0.4', () => {
     setWindow({ localStorage: fakeStore({ buildId: HIGH_ENTROPY }), sessionStorage: fakeStore({}) });
     const result = probe({ maxKeysPerStore: 256, patterns });
     assert.strictEqual(result.findings.length, 1);
     assert.strictEqual(result.findings[0].matched_pattern, 'entropy_opaque');
     assert.strictEqual(result.findings[0].severity, 'medium');
-    assert.strictEqual(result.findings[0].confidence, 0.5);
+    assert.strictEqual(result.findings[0].confidence, 0.4);
     assert.strictEqual(result.findings[0].location, 'localStorage:buildId');
 });
 
