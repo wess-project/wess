@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Library Inventory Fixture</title></head>
+<body>
+  <p>Library fixture: CDN-path script, versioned-filename script, local banner script, fake runtime globals.</p>
+  <script src="/ajax/libs/fakelib/1.2.3/fakelib.js"></script>
+  <script src="/static/js/jquery-3.7.1.js"></script>
+  <script src="/assets/mylib.js"></script>
+  <script>
+    // Stand-ins for real library installations: the runtime-global probe
+    // reads window globals, so these exercise the probe channel.
+    window.React = { version: "18.2.0" };
+    window._ = { VERSION: "4.17.21" };
+  </script>
+</body>
+</html>

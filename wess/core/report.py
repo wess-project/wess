@@ -8,6 +8,10 @@ string.  The orchestrator selects the renderer via ``render_report``.
 structured CVE cache fields (affected version range, CVSS score + vector,
 CWE, EPSS score + percentile, fixed version, published date, feed
 provenance, package identifiers); all four formats surface them.
+
+The JS library inventory (:class:`~wess.core.scanner.libraries.Library`)
+is reported alongside the findings as a separate ``libraries`` set in
+every format — an inventory, not a finding set.
 """
 
 from __future__ import annotations
@@ -16,11 +20,13 @@ import csv
 import html as _html
 import io
 import json
+from collections.abc import Sequence
 from dataclasses import asdict
 
 from rich.console import Console
 
 from wess.core.cve import CveDetail
+from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding, severity_rank
 
@@ -125,12 +131,15 @@ def _print_posture_finding(f: PostureFinding, console: Console) -> None:
     console.print(f"      {f.detail}")
 
 
-def render_console(findings: list[Finding | PostureFinding], console: Console) -> None:
+def render_console(
+    findings: list[Finding | PostureFinding], console: Console, libraries: Sequence[Library] = ()
+) -> None:
     """Print findings to a Rich console (current default behaviour).
 
     Posture findings are reported as a separate ``Posture Findings`` set
     below the regular findings, so security-posture observations never
-    mix with vulnerabilities and exposed secrets.
+    mix with vulnerabilities and exposed secrets.  The JS library
+    inventory (``libraries``) is printed as a separate set below them.
     """
     rest, posture = _split_posture(findings)
     if rest:
@@ -141,6 +150,10 @@ def render_console(findings: list[Finding | PostureFinding], console: Console) -
         console.print(f"\n[bold]Posture Findings[/bold] [dim]({len(posture)})[/dim]")
         for pf in posture:
             _print_posture_finding(pf, console)
+    if libraries:
+        console.print(f"\n[bold]JavaScript Libraries[/bold] [dim]({len(libraries)})[/dim]")
+        for lib in libraries:
+            console.print(f"  {lib.name} [bold]{lib.version}[/bold]  [dim]{lib.source_url}[/dim]")
     if not rest and not posture:
         console.print("\n  [green]✓[/green] No secrets detected in JS object graph")
 
@@ -191,6 +204,9 @@ _CSV_FIELDS = (
 #: Slim CSV columns for posture findings: the PostureFinding model in full.
 _POSTURE_CSV_FIELDS = ("finding_type", "location", "detail")
 
+#: Slim CSV columns for the JS library inventory: the Library model in full.
+_LIBRARY_CSV_FIELDS = ("name", "version", "source_url")
+
 
 def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
     """Flatten a :class:`CveDetail` into the CVE CSV columns (all empty when absent)."""
@@ -220,7 +236,7 @@ def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
     }
 
 
-def render_csv(findings: list[Finding | PostureFinding]) -> str:
+def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Library] = ()) -> str:
     """Render findings as a CSV string (header + one row per finding, excludes matched_pattern).
 
     ``references`` is a ``; ``-joined list of source URLs (empty when the
@@ -231,7 +247,9 @@ def render_csv(findings: list[Finding | PostureFinding]) -> str:
     Posture findings are reported as a separate section with their own
     slim header (``finding_type,location,detail``): after a blank
     line and a ``Posture Findings`` label row.  The label row is omitted
-    when there are no posture findings.
+    when there are no posture findings.  The JS library inventory is
+    appended the same way — a ``JavaScript Libraries`` label row with a
+    ``name,version,source_url`` header — when it is non-empty.
     """
     rest, posture = _split_posture(findings)
     buf = io.StringIO()
@@ -249,6 +267,12 @@ def render_csv(findings: list[Finding | PostureFinding]) -> str:
         posture_writer.writeheader()
         for pf in posture:
             posture_writer.writerow(asdict(pf))
+    if libraries:
+        buf.write("\nJavaScript Libraries\n")
+        library_writer = csv.DictWriter(buf, fieldnames=_LIBRARY_CSV_FIELDS, lineterminator="\n")
+        library_writer.writeheader()
+        for lib in libraries:
+            library_writer.writerow(asdict(lib))
     return buf.getvalue()
 
 
@@ -257,13 +281,15 @@ def render_csv(findings: list[Finding | PostureFinding]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def render_json(findings: list[Finding | PostureFinding]) -> str:
+def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Library] = ()) -> str:
     """Render findings as pretty-printed JSON (excludes matched_pattern, source).
 
-    The top level is an object with two arrays: ``findings`` (the regular
-    findings) and ``postureFindings`` (the posture observations, reported
+    The top level is an object with three arrays: ``findings`` (the regular
+    findings), ``postureFindings`` (the posture observations, reported
     as a separate set so they never mix with vulnerabilities and exposed
-    secrets).  Regular finding objects exclude ``matched_pattern`` and
+    secrets), and ``libraries`` — the JS library inventory (``name``,
+    ``version``, ``source_url`` per entry), the input for the later OSV
+    lookup pass.  Regular finding objects exclude ``matched_pattern`` and
     ``source``; every finding carries ``third_party`` (``true`` when its
     location points at a domain other than the scan target's); ``cve_match``
     findings carry a nested ``cve`` object with the full CVE cache detail
@@ -278,7 +304,11 @@ def render_json(findings: list[Finding | PostureFinding]) -> str:
     def serialize(items: list[Finding] | list[PostureFinding]) -> list[dict[str, object]]:
         return [{k: v for k, v in asdict(f).items() if k not in _EXCLUDED} for f in items]
 
-    data = {"findings": serialize(rest), "postureFindings": serialize(posture)}
+    data = {
+        "findings": serialize(rest),
+        "postureFindings": serialize(posture),
+        "libraries": [asdict(lib) for lib in libraries],
+    }
     return json.dumps(data, indent=2)
 
 
@@ -541,7 +571,26 @@ def _posture_table_html(findings: list[PostureFinding]) -> str:
     )
 
 
-def render_html(findings: list[Finding | PostureFinding], url: str) -> str:
+def _libraries_table_html(libraries: Sequence[Library]) -> str:
+    """Render the JS library inventory table: static Name/Version/Source rows."""
+    esc = _html.escape
+    rows = []
+    for lib in libraries:
+        rows.append(
+            "<tr>"
+            f"<td>{esc(lib.name)}</td>"
+            f"<td>{esc(lib.version)}</td>"
+            f'<td style="word-wrap: anywhere;"><a href="{esc(lib.source_url)}">{esc(lib.source_url)}</a></td>'
+            "</tr>"
+        )
+    return (
+        "<table>\n<thead><tr><th>Name</th><th>Version</th><th>Source</th></tr></thead>\n<tbody>\n"
+        + "\n".join(rows)
+        + "\n</tbody>\n</table>"
+    )
+
+
+def render_html(findings: list[Finding | PostureFinding], url: str, libraries: Sequence[Library] = ()) -> str:
     """Render findings as a self-contained HTML document.
 
     The regular findings table is sortable (click or keyboard-activate a
@@ -549,10 +598,12 @@ def render_html(findings: list[Finding | PostureFinding], url: str) -> str:
     visible text).  Posture findings are reported as a separate
     ``Posture Findings`` section below it — a slim Type/Location/Detail
     table, not sortable or searchable — so security-posture observations
-    never mix with vulnerabilities and exposed secrets.
-    Both run on the rendered DOM from inline JavaScript, so the page
-    stays a single file with no external resources and no finding data
-    is duplicated into the script.
+    never mix with vulnerabilities and exposed secrets.  The JS library
+    inventory is reported as a separate ``JavaScript Libraries`` section
+    (a static Name/Version/Source table) below the posture section.
+    The findings table runs on the rendered DOM from inline JavaScript,
+    so the page stays a single file with no external resources and no
+    finding data is duplicated into the script.
     """
     rest, posture = _split_posture(findings)
     sections: list[str] = []
@@ -569,6 +620,8 @@ def render_html(findings: list[Finding | PostureFinding], url: str) -> str:
         )
     if posture:
         sections.append("<h2>Posture Findings</h2>\n" + _posture_table_html(posture))
+    if libraries:
+        sections.append("<h2>JavaScript Libraries</h2>\n" + _libraries_table_html(libraries))
     if sections:
         body = "\n".join(sections)
         count = len(rest)
@@ -598,6 +651,7 @@ def render_report(
     format: str,
     console: Console,
     url: str,
+    libraries: Sequence[Library] = (),
 ) -> str | None:
     """Render findings in the requested format.
 
@@ -606,16 +660,20 @@ def render_report(
 
     ``console`` prints to the Rich console and returns ``None``.
     All other formats return the rendered string for the caller to write.
+
+    ``libraries`` is the JS library inventory (see
+    :func:`wess.core.scanner.libraries.identify_libraries`) — reported
+    alongside the findings in every format, never mixed into them.
     """
     if format == "console":
-        render_console(findings, console)
+        render_console(findings, console, libraries)
         return None
     if format == "csv":
-        return render_csv(findings)
+        return render_csv(findings, libraries)
     if format == "json":
-        return render_json(findings)
+        return render_json(findings, libraries)
     if format == "html":
-        return render_html(findings, url)
+        return render_html(findings, url, libraries)
     raise ValueError(f"unknown output format: {format!r}")
 
 

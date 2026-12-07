@@ -13,6 +13,7 @@ from rich.console import Console
 from wess.config.models import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
 from wess.core.report import render_console, render_csv, render_html, render_json, render_report
+from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding
 
@@ -56,6 +57,14 @@ def make_posture_finding(
         location=location,
         detail=detail,
     )
+
+
+def make_library(
+    name: str = "jquery",
+    version: str = "3.6.0",
+    source_url: str = "https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js",
+) -> Library:
+    return Library(name=name, version=version, source_url=source_url)
 
 
 def make_cve(**overrides: Any) -> CveDetail:
@@ -199,6 +208,24 @@ class TestRenderConsole:
         assert "confidence" not in text
         assert "risk" not in text
 
+    def test_libraries_section(self) -> None:
+        console = make_console()
+        render_console([make_finding()], console, libraries=[make_library()])
+        text = console.export_text()
+        assert "JavaScript Libraries (1)" in text
+        # The inventory renders below the findings, never mixed into them.
+        assert text.index("JavaScript Libraries") > text.index("secret_value")
+        assert "jquery" in text
+        assert "3.6.0" in text
+        assert "cdnjs.cloudflare.com" in text
+
+    def test_libraries_without_findings(self) -> None:
+        console = make_console()
+        render_console([], console, libraries=[make_library()])
+        text = console.export_text()
+        assert "JavaScript Libraries (1)" in text
+        assert "1 finding(s)" not in text
+
 
 class TestRenderCsv:
     def test_header_and_row(self) -> None:
@@ -320,6 +347,19 @@ class TestRenderCsv:
         assert "Posture Findings" not in text
         assert len(text.splitlines()) == 2
 
+    def test_libraries_section_labeled(self) -> None:
+        lines = render_csv([make_finding()], libraries=[make_library()]).splitlines()
+        # Blank line, label row, slim header, library rows — after the findings.
+        assert lines[2] == ""
+        assert lines[3] == "JavaScript Libraries"
+        assert lines[4] == "name,version,source_url"
+        assert lines[5].startswith("jquery,3.6.0,https://cdnjs.cloudflare.com")
+
+    def test_no_libraries_section_without_libraries(self) -> None:
+        text = render_csv([make_finding()])
+        assert "JavaScript Libraries" not in text
+        assert len(text.splitlines()) == 2
+
 
 class TestRenderJson:
     def test_structure(self) -> None:
@@ -333,7 +373,7 @@ class TestRenderJson:
         assert data[0]["risk"] == "A live secret value was exposed in the page's JS object graph."
 
     def test_empty(self) -> None:
-        assert json.loads(render_json([])) == {"findings": [], "postureFindings": []}
+        assert json.loads(render_json([])) == {"findings": [], "postureFindings": [], "libraries": []}
 
     def test_all_fields_present(self) -> None:
         data = json.loads(render_json([make_finding()]))["findings"]
@@ -400,7 +440,7 @@ class TestRenderJson:
         assert cve["package_name"] == "apache/httpd"
 
     def test_top_level_keys(self) -> None:
-        assert set(json.loads(render_json([make_finding()])).keys()) == {"findings", "postureFindings"}
+        assert set(json.loads(render_json([make_finding()])).keys()) == {"findings", "postureFindings", "libraries"}
 
     def test_posture_findings_separated(self) -> None:
         posture = make_posture_finding()
@@ -409,6 +449,15 @@ class TestRenderJson:
         assert [f["finding_type"] for f in data["postureFindings"]] == ["permission_posture"]
         # Slim model: posture objects carry exactly the three model fields.
         assert set(data["postureFindings"][0].keys()) == {"finding_type", "location", "detail"}
+
+    def test_libraries_array(self) -> None:
+        lib = make_library()
+        data = json.loads(render_json([make_finding()], libraries=[lib]))
+        assert data["libraries"] == [{"name": "jquery", "version": "3.6.0", "source_url": lib.source_url}]
+
+    def test_libraries_empty_array_without_libraries(self) -> None:
+        data = json.loads(render_json([make_finding()]))
+        assert data["libraries"] == []
 
 
 class TestRenderHtml:
@@ -569,6 +618,15 @@ class TestRenderHtml:
         assert 'id="wess-search"' not in html
         assert "<script>" not in html
 
+    def test_libraries_section_separate_table(self) -> None:
+        html = render_html([make_finding()], "https://example.com", libraries=[make_library()])
+        assert "<h2>JavaScript Libraries</h2>" in html
+        assert "<th>Name</th><th>Version</th><th>Source</th>" in html
+        assert "jquery" in html
+        assert "cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" in html
+        # The inventory table stays static: no sort ranks leak into it.
+        assert html.count("<td data-sort=") == 2
+
 
 class TestRenderReport:
     def test_console_returns_none(self) -> None:
@@ -600,6 +658,16 @@ class TestRenderReport:
 
     def test_output_formats_tuple(self) -> None:
         assert OUTPUT_FORMATS == ("console", "csv", "json", "html")
+
+    def test_libraries_reach_every_renderer(self) -> None:
+        libs = [make_library()]
+        console = make_console()
+        render_report([], format="console", console=console, url="https://x.com", libraries=libs)
+        assert "JavaScript Libraries (1)" in console.export_text()
+        for fmt in ("csv", "json", "html"):
+            result = render_report([], format=fmt, console=console, url="https://x.com", libraries=libs)
+            assert result is not None
+            assert "jquery" in result
 
 
 class TestSeveritySummary:

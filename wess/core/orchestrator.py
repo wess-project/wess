@@ -3,7 +3,9 @@ secret + vulnerability matching → report.
 
 v0.2 adds passive network capture: the interceptor attaches before
 navigation, and after the walk the captured records are matched for
-server fingerprints, suspicious paths, and offline CVE lookups.
+server fingerprints, suspicious paths, and offline CVE lookups, and
+fingerprinted for JS libraries (the name + version inventory that a
+later OSV lookup pass consumes).
 
 The client-side storage audit (Phase 7) adds the posture probe and the
 post-processing passes — network-side JWT analysis, request-URL query-parameter
@@ -38,6 +40,8 @@ from wess.config.models import ScanConfig
 from wess.core.browser import BrowserController
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
+from wess.core.scanner.libraries import identify_libraries
+from wess.core.scanner.library_signatures import evaluate_library_probe
 from wess.core.scanner.postprocess import (
     analyze_network_tokens,
     correlate_findings,
@@ -165,6 +169,13 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                 interceptor.records
             )
             findings.extend(vuln_findings)
+
+            # JS library inventory: name + version from the captured script
+            # URLs, license banners, and runtime globals — the input for the
+            # later OSV lookup pass.  Not a finding: an inventory list,
+            # reported alongside findings.
+            probed = await evaluate_library_probe(ctrl.page)
+            libraries = identify_libraries(interceptor.records, probed=probed, page_url=url)
 
             # Web Storage probe (in-browser, per frame): localStorage and
             # sessionStorage in every frame's own execution context, matched
@@ -337,9 +348,13 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             sort_findings(findings)
 
             if output_format == "console":
-                render_report([*findings, *posture_findings], format="console", console=console, url=url)
+                render_report(
+                    [*findings, *posture_findings], format="console", console=console, url=url, libraries=libraries
+                )
             else:
-                rendered = render_report([*findings, *posture_findings], format=output_format, console=console, url=url)
+                rendered = render_report(
+                    [*findings, *posture_findings], format=output_format, console=console, url=url, libraries=libraries
+                )
                 if rendered is not None:
                     filename = _report_filename(output_format, datetime.now())
                     _write_report(config.output_dir, filename, rendered, console)

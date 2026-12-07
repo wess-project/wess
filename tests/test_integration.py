@@ -267,7 +267,7 @@ class TestReportFileOutput:
 
         data = json.loads(files[0].read_text())
         assert isinstance(data, dict)
-        assert set(data.keys()) == {"findings", "postureFindings"}
+        assert set(data.keys()) == {"findings", "postureFindings", "libraries"}
         assert len(data["findings"]) > 0
         assert "finding_type" in data["findings"][0]
         assert "risk" in data["findings"][0]
@@ -915,3 +915,35 @@ class TestUrlQueryScan:
         # The fetch: a JWT in a query parameter keeps token_analysis.
         session = by_location[base + "/api/session?jwt"]
         assert any(f["finding_type"] == "token_analysis" and f["severity"] == "high" for f in session)
+
+
+class TestLibraryInventory:
+    """The JS library inventory: names + versions from records and runtime globals."""
+
+    async def test_library_inventory(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/libraries.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        # The CDN-path-shaped script (the URL is the fingerprint), the
+        # versioned-filename script, the served license banner, and the
+        # probed runtime globals are all identified.
+        libs = {(lib["name"], lib["version"]): lib["source_url"] for lib in data["libraries"]}
+        assert ("fakelib", "1.2.3") in libs
+        assert libs[("fakelib", "1.2.3")].endswith("/ajax/libs/fakelib/1.2.3/fakelib.js")
+        assert ("mylib", "1.2.3") in libs
+        assert libs[("mylib", "1.2.3")].endswith("/assets/mylib.js")
+        assert ("react", "18.2.0") in libs
+        assert libs[("react", "18.2.0")] == f"{fixture_server.base_url}/libraries.html"
+        assert ("lodash", "4.17.21") in libs
+        assert ("jquery", "3.7.1") in libs
+        assert libs[("jquery", "3.7.1")].endswith("/static/js/jquery-3.7.1.js")

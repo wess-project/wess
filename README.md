@@ -34,11 +34,13 @@ wess/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/cookies/stop)
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
-│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → storage audit → report
+│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → JS library inventory → storage audit → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
+│   │       ├── library_signatures.py # Curated signatures: name aliases + probe specs + versioned filenames
+│   │       ├── libraries.py  # JS library fingerprinting: name + version inventory (CDN URLs, filenames, banners, globals)
 │   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, persistence severity elevation
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
@@ -76,6 +78,11 @@ wess/
     │       ├── lazy_storage.html # Lazy/SPA writes after the initial snapshot (second-probe pass)
     │       ├── escapes.html      # sendBeacon / BroadcastChannel / wildcard postMessage canaries (escape surfaces)
     │       ├── tokens.html       # JWT canaries: storage + cookie + network (token analysis)
+    │       ├── libraries.html    # CDN-path script + banner script + fake globals (library inventory)
+    │       ├── ajax/libs/fakelib/1.2.3/  # CDN-path-shaped script (URL is the fingerprint)
+    │       │   └── fakelib.js    # served as JS so the request finishes and is recorded
+    │       ├── assets/           # Library-inventory fixture scripts
+    │       │   └── mylib.js      # License banner: MyLib v1.2.3
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
     │       └── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
     ├── node/
@@ -100,6 +107,8 @@ wess/
     ├── test_secret.py      # SecretScanner adapter tests
     ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + Python matcher mirror + JWT tests
     ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, persistence elevation tests
+    ├── test_libraries.py   # JS library fingerprinting tests (CDN URLs, banners, dedup, inventory)
+    ├── test_library_signatures.py # Curated signature table + runtime-global probe tests
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup)
     ├── test_walker.py      # Walker bridge tests (mocked page)
@@ -212,10 +221,10 @@ though `--timeout` has a value in `--help`.
 
 | Format | Description |
 |---|---|
-| `console` (default) | Rich terminal output with severity colors; posture findings get their own `Posture Findings` section |
-| `csv` | CSV table with one row per finding (header + data); posture findings are appended as a labelled second section |
-| `json` | Pretty-printed JSON object with `findings` and `postureFindings` arrays |
-| `html` | Self-contained single-file HTML report with a color-coded, sortable and searchable findings table; posture findings get their own `Posture Findings` section |
+| `console` (default) | Rich terminal output with severity colors; posture findings and the JS library inventory get their own sections |
+| `csv` | CSV table with one row per finding (header + data); posture findings and the library inventory are appended as labelled sections |
+| `json` | Pretty-printed JSON object with `findings`, `postureFindings`, and `libraries` arrays |
+| `html` | Self-contained single-file HTML report with a color-coded, sortable and searchable findings table; posture findings and the library inventory get their own sections |
 
 
 Findings are ranked by descending `(severity, confidence)`: `critical`
@@ -238,6 +247,17 @@ Findings` section with its own slim header after a blank line, and `json`
 reports a top-level object with a `findings` array and a `postureFindings`
 array. The regular set keeps the `(severity, confidence)` ranking above;
 the posture set keeps probe order.
+
+The JS library inventory — name + version pairs fingerprinted from the
+captured script URLs (CDN path conventions, self-hosted versioned
+filenames), license banners, and runtime globals (curated per-library
+signatures) — is likewise reported as a
+separate named set in every format, never mixed into the findings:
+`console` and `html` render a `JavaScript Libraries` section below the
+posture section, `csv` appends a labelled section with its own
+`name,version,source_url` header, and `json` reports a top-level
+`libraries` array.  It is an inventory, not a finding set: the list is
+the input for a later OSV (open-source vulnerabilities) lookup pass.
 
 Severity labels are canonical (`critical`, `high`, `medium`, `low`, `info`)
 in every report. Labels cached from the CVE feeds are normalised onto that
@@ -650,7 +670,25 @@ Constraints enforced per field:
      affected range, fixed version, package identifiers); both are shown
      in every report format. Without a cache DB the scan still emits header and
      path findings.
-6. **Storage audit** — After the page has populated its storage, the scan
+6. **JS library inventory** — The captured records and the live page are
+   fingerprinted for JavaScript libraries: script URLs against the CDN path
+   conventions (`/ajax/libs/<name>/<version>/` — cdnjs, Google Hosted
+   Libraries, BootstrapCDN — and `<name>@<version>` — jsDelivr on any of
+   its multi-CDN hosts, unpkg, esm.sh, esm.run, Skypack — plus Microsoft's
+   `/ajax/<name>/<version>/` on aspnetcdn), self-hosted versioned
+   filenames (curated names only: `jquery-3.6.0.min.js`), JS bodies
+   against their license banners (`/*! <name> vX.Y.Z */`), and runtime
+   globals against the curated per-library signature table
+   (`jQuery.fn.jquery`, `React.version`, Angular 2+'s `ng-version`
+   attribute, ... — probed in every frame).  Detected names are folded
+   onto canonical npm package names (`Vue.js` → `vue`, `Popper.js` →
+   `@popperjs/core`); names the table does not know pass through
+   lowercased.  The result is a deduplicated, sorted name + version list
+   carrying each detection's source URL — an inventory, not a finding: it
+   is reported as a separate `JavaScript Libraries` section in every
+   format and is the input for a later OSV (open-source vulnerabilities)
+   lookup pass.
+7. **Storage audit** — After the page has populated its storage, the scan
    probes it surface by surface. **Web Storage** first: a read-only probe
    asset with the JS matcher spliced in is evaluated in every frame's own
    context — including cross-origin iframes, each matched against its own
@@ -788,7 +826,7 @@ Constraints enforced per field:
    respectively, `storage.posture_enabled` and `storage.quota_enabled`
    (each also needing its surface in `storage.surfaces`); the elevation and
    token and URL-query passes run under the master switch alone.
-7. **Report** — Findings are printed to the console with severity, type,
+8. **Report** — Findings are printed to the console with severity, type,
    location, confidence, a truncated value preview (≤ 80 chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.
    Findings are ranked by descending `(severity, confidence)`: the most
