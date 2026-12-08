@@ -11,10 +11,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import yaml
 from rich.console import Console
 
+from wess.config.defaults import load_engine_default_data
+from wess.config.loading import load_engine_config
+from wess.config.models import AppConfig, ScanConfig
 from wess.core.browser import BrowserController
-from wess.core.orchestrator import run_scan
+from wess.core.orchestrator import run_scan as _run_scan_impl
 from wess.core.scanner.storage import (
     _LAZY_MUTATION_NOTE,
     _LAZY_WRITE_NOTE,
@@ -22,6 +26,21 @@ from wess.core.scanner.storage import (
     probe_lazy_storage,
     probe_web_storage,
 )
+
+#: Shipped engine config snapshot for tests that read engine values directly
+#: (the lazy-storage probe below). The run_scan wrapper loads fresh instead.
+_ENGINE = load_engine_config()
+
+
+async def run_scan(cfg: ScanConfig, console: Console) -> int:
+    """Wrap a ``ScanConfig`` with the shipped engine config for ``run_scan``.
+
+    The orchestrator now takes an ``AppConfig`` container; integration tests
+    build a ``ScanConfig`` via ``make_cfg``, so this shim keeps their call
+    sites unchanged.
+    """
+    return await _run_scan_impl(AppConfig(scan=cfg, engine=load_engine_config()), console)
+
 
 pytestmark = pytest.mark.integration
 
@@ -190,12 +209,18 @@ class TestSecretDetection:
         output = console.export_text()
         assert "secret_value" in output
 
-    async def test_exclusion_pattern_suppresses_finding(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_exclusion_pattern_suppresses_finding(
+        self, fixture_server: Any, make_cfg: Any, redirect_engine_config: Any, tmp_path: Any
+    ) -> None:
         """Acceptance #4: exclusion pattern suppresses the apiKey finding."""
-        cfg = make_cfg(
-            f"{fixture_server.base_url}/exclusions.html",
-            secrets={"exclusions": ["placeholder"]},
-        )
+        # exclusions are engine data: a user config cannot name ``secrets``,
+        # so the override goes through a redirected engine.yaml instead.
+        data = load_engine_default_data()
+        data["secrets"]["exclusions"] = ["placeholder"]
+        p = tmp_path / "engine.yaml"
+        p.write_text(yaml.safe_dump(data))
+        redirect_engine_config(p)
+        cfg = make_cfg(f"{fixture_server.base_url}/exclusions.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -322,7 +347,9 @@ class TestReportFileOutput:
 class TestVulnScan:
     """v0.2: passive network capture yields header, path, and CVE findings."""
 
-    async def test_apache_header_and_wp_admin_path(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_apache_header_and_wp_admin_path(
+        self, fixture_server: Any, tmp_path: Any, make_cfg: Any, redirect_engine_config: Any
+    ) -> None:
         """The /apache fixture serves an Apache Server header and references
         /wp-admin; a scan must yield vuln_header, vuln_path, and cve_match
         findings against the seeded CVE database."""
@@ -349,7 +376,15 @@ class TestVulnScan:
         )
         database.close()
 
-        cfg = make_cfg(f"{fixture_server.base_url}/apache.html", cache={"db_path": str(db_path)})
+        # The cache location is engine-managed: point the engine config at the
+        # seeded DB so the scan's offline CVE lookup finds it.
+        engine_data = load_engine_default_data()
+        engine_data["cache"]["db_path"] = str(db_path)
+        engine_path = tmp_path / "engine.yaml"
+        engine_path.write_text(yaml.safe_dump(engine_data))
+        redirect_engine_config(engine_path)
+
+        cfg = make_cfg(f"{fixture_server.base_url}/apache.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
@@ -733,7 +768,7 @@ class TestLazyStorageProbe:
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
-            first = await probe_web_storage(ctrl.page, cfg.secrets)
+            first = await probe_web_storage(ctrl.page, _ENGINE.secrets, _ENGINE.probe_limits)
             assert first, "the fixture's canaries must give the snapshot something to diff against"
             # The SPA writes after the snapshot: a new key and a rotated value.
             await ctrl.page.evaluate(
@@ -742,7 +777,9 @@ class TestLazyStorageProbe:
                 " localStorage.setItem('apiKey', 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B');"
                 " }"
             )
-            second = await probe_lazy_storage(ctrl.page, cfg.secrets, cfg.network, cfg.storage)
+            second = await probe_lazy_storage(
+                ctrl.page, _ENGINE.secrets, _ENGINE.network, cfg.storage, _ENGINE.probe_limits
+            )
             lazy = diff_lazy_findings(first, second)
             writes = [f for f in lazy if f["detail"].endswith(_LAZY_WRITE_NOTE)]
             mutations = [f for f in lazy if f["detail"].endswith(_LAZY_MUTATION_NOTE)]

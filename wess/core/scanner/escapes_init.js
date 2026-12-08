@@ -27,18 +27,20 @@
 // the probe (escapes_probe.js) matches them in-browser and only matched
 // findings cross the IPC boundary.
 //
-// The init script takes no arguments and is read straight (no matcher
-// splice: it matches nothing), so its caps are constants of this asset.
+// The init script takes no call arguments (Playwright evaluates it as script
+// source) and is read straight (no matcher splice: it matches nothing), so
+// the engine recording caps are substituted into the placeholders below.
 
 (() => {
     if (typeof window === 'undefined' || window.__wessEscapes) return;
 
     // Recording caps: per-kind record count, per-payload text length, and
-    // FormData form-entry count. Engine constants, not config knobs (same
-    // discipline as the probe caps in wess/core/scanner/storage.py).
-    const MAX_RECORDS = 64;
-    const MAX_TEXT = 4096;
-    const MAX_FORM_ENTRIES = 32;
+    // FormData form-entry count.  Injected from the engine config
+    // (``probe_limits``) by ``build_escapes_init_script`` — the placeholder
+    // tokens are replaced with the engine values before the page runs.
+    const MAX_RECORDS = __MAX_ESCAPE_RECORDS__;
+    const MAX_TEXT = __MAX_ESCAPE_TEXT__;
+    const MAX_FORM_ENTRIES = __MAX_ESCAPE_FORM_ENTRIES__;
 
     const recording = {
         beacons: [],

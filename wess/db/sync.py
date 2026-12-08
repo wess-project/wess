@@ -4,7 +4,7 @@ All network access goes through ``httpx.AsyncClient`` so tests can substitute
 a ``MockTransport``.  Endpoints, page sizes, inter-page delays and the two
 retry schedules are configuration, not code: they are declared by
 :class:`wess.config.models.SyncFeedSettings` and their shipped values are
-written down only in ``wess/config/default.yaml`` under ``cache.sync``.
+written down only in ``wess/config/engine.yaml`` under ``cache.sync``.
 
 Rate limits are enforced client-side by the configured inter-page delays;
 rate-limit and server-side responses (429, any 5xx, and GitHub's 403 that
@@ -51,7 +51,7 @@ from urllib.parse import quote
 
 import httpx
 
-from wess.config.models import SyncFeedSettings
+from wess.config.models import SyncEngine, SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
 
 log = logging.getLogger("wess.db.sync")
@@ -158,19 +158,22 @@ class CveSync:
         api_key: str | None,
         timeout: float,
         feed: SyncFeedSettings,
+        sync_engine: SyncEngine,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         """Every knob is explicit; there is no silent read of the default config.
 
         ``wess sync-cache`` hands over the values from its
-        :class:`wess.config.models.ScanConfig` (``cfg.cache.*``); library
-        callers get the same merged values the same way — load the tree once
-        (``wess.config.loading.load_config``) and pass ``cfg.cache`` /
-        :meth:`cfg.section <wess.config.models.ScanConfig.section>` through.
+        :class:`wess.config.models.EngineConfig`: the cache location and feed
+        settings (``engine.cache.*``) and the reference cap (``engine.sync``);
+        library callers get the same values the same way — load the tree once
+        (:func:`wess.config.loading.load_engine_config`) and pass the sections
+        through.
         """
         self._db = db
         self._external_client = client
         self._feed = feed
+        self._max_feed_references = sync_engine.max_feed_references
         self._api_key = api_key
         self._timeout = timeout
 
@@ -290,7 +293,7 @@ class CveSync:
 
                 rows: list[CveRow] = []
                 for v in vulns:
-                    rows.extend(self._map_nvd_vuln(v))
+                    rows.extend(self._map_nvd_vuln(v, self._max_feed_references))
                     mod = v.get("lastModified", "")
                     if mod and mod > max_last_modified:
                         max_last_modified = mod
@@ -332,7 +335,7 @@ class CveSync:
             return result
 
     @staticmethod
-    def _map_nvd_vuln(vuln: dict[str, Any]) -> list[CveRow]:
+    def _map_nvd_vuln(vuln: dict[str, Any], max_references: int) -> list[CveRow]:
         """Map one NVD 2.0 ``vulnerabilities[]`` entry to :class:`CveRow` rows.
 
         The API wraps each CVE's fields in a ``"cve"`` object; this method
@@ -363,7 +366,7 @@ class CveSync:
 
         cvss_score, severity_label, cvss_vector = _pick_nvd_cvss(cve.get("metrics", {}))
         cwe_id = _first_nvd_cwe(cve.get("weaknesses", []))
-        references = _ranked_reference_urls(cve.get("references", []))
+        references = _ranked_reference_urls(cve.get("references", []), max_references)
 
         published = cve.get("published", "")
 
@@ -780,13 +783,13 @@ class CveSync:
                     if not isinstance(rec, dict):
                         continue
                     fetched += 1
-                    rows.extend(self._map_osv_vuln(rec))
+                    rows.extend(self._map_osv_vuln(rec, self._max_feed_references))
             return fetched, rows
         finally:
             tmp_path.unlink(missing_ok=True)
 
     @staticmethod
-    def _map_osv_vuln(rec: dict[str, Any]) -> list[CveRow]:
+    def _map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
         """Map one OSV record (a ``.json`` member of an ecosystem dump) to rows.
 
         One row per ``affected`` entry whose package name and version-shaped
@@ -851,7 +854,7 @@ class CveSync:
         cvss_score = _severity_to_score(severity_label or "")
 
         cwe_id = _first_osv_cwe(db_specific)
-        references = _osv_reference_urls(rec.get("references") or [])
+        references = _osv_reference_urls(rec.get("references") or [], max_references)
         description = rec.get("summary") or rec.get("details") or ""
         published = rec.get("published") or rec.get("modified") or ""
 
@@ -1226,15 +1229,15 @@ def _first_osv_cwe(database_specific: dict[str, Any]) -> str | None:
     return None
 
 
-#: Reference URLs kept per cached CVE.  NVD lists every submitting
-#: source's copy of a URL (dozens for some CVEs); exploit / patch /
-#: vendor-advisory links are ranked first and the rest trimmed to this
-#: cap so the cache stays compact.
-_MAX_FEED_REFERENCES = 10
+#: Reference URLs kept per cached CVE are capped by the engine config
+#: (``sync.max_feed_references``), injected by :class:`CveSync`.  NVD lists
+#: every submitting source's copy of a URL (dozens for some CVEs); exploit /
+#: patch / vendor-advisory links are ranked first and the rest trimmed to
+#: the cap so the cache stays compact.
 _RANKED_REFERENCE_TAGS = frozenset({"Exploit", "Patch", "Vendor Advisory"})
 
 
-def _ranked_reference_urls(references: list[dict[str, Any]]) -> tuple[str, ...]:
+def _ranked_reference_urls(references: list[dict[str, Any]], max_references: int) -> tuple[str, ...]:
     """Dedupe NVD reference URLs (first occurrence wins), ranked URLs first, capped."""
     ranked: list[str] = []
     plain: list[str] = []
@@ -1248,7 +1251,7 @@ def _ranked_reference_urls(references: list[dict[str, Any]]) -> tuple[str, ...]:
             ranked.append(url)
         else:
             plain.append(url)
-    return tuple((ranked + plain)[:_MAX_FEED_REFERENCES])
+    return tuple((ranked + plain)[:max_references])
 
 
 #: Reference types ranked ahead of the rest for OSV records (patch and
@@ -1257,11 +1260,11 @@ def _ranked_reference_urls(references: list[dict[str, Any]]) -> tuple[str, ...]:
 _RANKED_OSV_REFERENCE_TYPES = frozenset({"FIX", "ADVISORY"})
 
 
-def _osv_reference_urls(references: list[Any]) -> tuple[str, ...]:
+def _osv_reference_urls(references: list[Any], max_references: int) -> tuple[str, ...]:
     """Dedupe OSV reference URLs (first occurrence wins), FIX/ADVISORY first, capped.
 
-    Mirrors :func:`_ranked_reference_urls`: same cap
-    (:data:`_MAX_FEED_REFERENCES`), ranked links first, the rest in
+    Mirrors :func:`_ranked_reference_urls`: the same *max_references* cap,
+    ranked links first, the rest in
     feed order.
     """
     ranked: list[str] = []
@@ -1278,4 +1281,4 @@ def _osv_reference_urls(references: list[Any]) -> tuple[str, ...]:
             ranked.append(url)
         else:
             plain.append(url)
-    return tuple((ranked + plain)[:_MAX_FEED_REFERENCES])
+    return tuple((ranked + plain)[:max_references])

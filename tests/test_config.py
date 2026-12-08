@@ -11,26 +11,20 @@ from wess.cli.app import config_to_yaml
 from wess.config.defaults import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
+    engine_section_model,
     load_default_config_data,
     set_dotted,
     validate_data,
 )
 from wess.config.loading import load_config
 from wess.config.models import (
-    CacheConfig,
     CliScanSettings,
     CliSettings,
     CliSyncCacheSettings,
-    GithubFeedSettings,
-    NetworkConfig,
-    NvdFeedSettings,
-    OsvFeedSettings,
-    RiskMapping,
     ScanConfig,
     SecretPatterns,
     SectionModel,
     StorageConfig,
-    SyncFeedSettings,
     WalkerConfig,
     validate_js_pattern,
 )
@@ -47,146 +41,11 @@ class TestDefaults:
         assert cfg.active is False
         assert cfg.output_dir == Path("./reports")
         assert cfg.user_agent == "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
-        assert cfg.secrets.entropy_threshold == 4.0
-        assert cfg.secrets.entropy_min_length == 16
-        assert cfg.network.capture_body_preview_bytes == 4096
         assert cfg.walker.max_depth == 8
         assert cfg.walker.max_properties_per_level == 500
         assert cfg.walker.skip_prototypes is True
         assert cfg.walker.follow_iframes is True
         assert cfg.walker.follow_shadow_dom is True
-        assert cfg.network.fingerprint_headers == [
-            "Server",
-            "X-Powered-By",
-            "X-AspNet-Version",
-            "X-AspNetMvc-Version",
-            "X-Php-Version",
-            "X-OWA-Version",
-            "X-Generator",
-            "X-Jenkins",
-            "MicrosoftSharePointTeamServices",
-            "Liferay-Portal",
-            "X-CF-Powered-By",
-            "X-Turbo-Powered-By",
-        ]
-        assert cfg.network.suspicious_paths == [
-            "/\\.env",
-            "/\\.git",
-            "/\\.svn",
-            "/\\.hg",
-            "/admin",
-            "/wp-admin",
-            "/wp-login",
-            "/wp-content",
-            "/xmlrpc\\.php",
-            "/administrator",
-            "/phpmyadmin",
-            "/phpinfo",
-            "/config\\.php",
-            "/actuator",
-            "/swagger",
-            "/debug",
-            "/server-status",
-            "/server-info",
-            "/\\.ssh",
-            "/\\.aws",
-            "/\\.npmrc",
-            "/\\.git-credentials",
-            "/\\.netrc",
-            "/\\.htpasswd",
-            "/\\.dockerenv",
-            "/secrets\\.(yml|yaml|json)",
-            "/credentials\\.json",
-            "/key\\.pem",
-            "/server\\.key",
-            "/private\\.key",
-            "/\\.env\\.(bak|old|local|production|development|dist)",
-            "/manager/html",
-            "/host-manager",
-            "/web-console",
-            "/invoker",
-            "/solr",
-            "/jolokia",
-            "/h2-console",
-            "/nacos",
-            "/otrs",
-            "/nagios",
-            "/zabbix",
-            "/jenkins",
-            "/hudson",
-            "/teamcity",
-            "/glpi",
-            "/moodle",
-            "/wiki/",
-            "/dokuwiki",
-            "/typo3",
-            "/index\\.php/admin",
-            "/owa",
-            "/autodiscover",
-            "/cpanel",
-            "/webmail",
-            "/webmin",
-            "/pma",
-            "/adminer",
-            "/mysql",
-            "/kibana",
-            "/grafana",
-            "/jira",
-            "/confluence",
-            "/axis2",
-            "/druid",
-            "/cgi-bin",
-            "/graphql",
-            "/metrics",
-            "/_cat/",
-            "/heapdump",
-            "/api-docs",
-            "/_profiler",
-            "/telescope",
-            "/login\\.action",
-            "/php\\.ini",
-            "/install\\.php",
-            "/wp-json",
-            "/configuration\\.php",
-            "/WEB-INF",
-            "/composer\\.json",
-            "/package\\.json",
-            "/web\\.config",
-            "/vendor/composer",
-            "/phpunit\\.phar",
-            "/\\.bash_history",
-            "/\\.mysql_history",
-            "/\\.kube",
-            "/\\.terraform\\.tfstate",
-            "/\\.DS_Store",
-            "/\\.vscode",
-            "/\\.htaccess",
-            "/\\.docker/config",
-            "/id_rsa",
-            "/database\\.sqlite",
-            "/backup\\.(sql|tar\\.gz|tar\\.bz2|zip|7z)",
-            "/dump\\.sql",
-        ]
-        assert cfg.secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
-        assert cfg.secrets.value_patterns == [
-            "-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",
-            "(?i)aws_access_key_id\\s*[:=]\\s*['\"]?[A-Z0-9]{20}",
-            "(?i)aws_secret_access_key\\s*[:=]\\s*['\"]?[A-Za-z0-9/+=]{40}",
-            "sk-[A-Za-z0-9]{32,}",
-            "ghp_[A-Za-z0-9]{36}",
-            "AKIA[A-Z0-9]{16}",
-        ]
-        assert cfg.secrets.exclusions == []
-        assert cfg.secrets.placeholder_patterns == [
-            "^AKIAIOSFODNN7EXAMPLE$",
-            "^wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY$",
-        ]
-
-    def test_default_patterns_are_js_valid(self) -> None:
-        secrets = load_config(None, {"target_url": "https://example.com"}).secrets
-        for field in ("key_patterns", "value_patterns", "placeholder_patterns", "exclusions"):
-            for pattern in getattr(secrets, field):
-                validate_js_pattern(pattern, field)  # must not raise
 
 
 class TestValidation:
@@ -267,31 +126,31 @@ class TestValidation:
 
     def test_python_named_group_rejected(self) -> None:
         with pytest.raises(ConfigError, match=r"Python-only named groups"):
-            SecretPatterns._from_default_config({"key_patterns": [r"(?P<name>x)"]})
+            engine_section_model("secrets", SecretPatterns, overrides={"key_patterns": [r"(?P<name>x)"]})
 
     def test_python_flag_ms_rejected(self) -> None:
         with pytest.raises(ConfigError, match=r"\(\?m\)"):
-            SecretPatterns._from_default_config({"value_patterns": [r"(?m)foo"]})
+            engine_section_model("secrets", SecretPatterns, overrides={"value_patterns": [r"(?m)foo"]})
 
     def test_python_flag_s_rejected(self) -> None:
         with pytest.raises(ConfigError, match=r"\(\?s\)"):
-            SecretPatterns._from_default_config({"value_patterns": [r"(?s)foo"]})
+            engine_section_model("secrets", SecretPatterns, overrides={"value_patterns": [r"(?s)foo"]})
 
     def test_python_flag_x_rejected(self) -> None:
         with pytest.raises(ConfigError, match=r"\(\?x\)"):
-            SecretPatterns._from_default_config({"exclusions": [r"(?x)foo"]})
+            engine_section_model("secrets", SecretPatterns, overrides={"exclusions": [r"(?x)foo"]})
 
     def test_case_insensitive_flag_allowed(self) -> None:
-        pats = SecretPatterns._from_default_config({"key_patterns": [r"(?i)password"]})
+        pats = engine_section_model("secrets", SecretPatterns, overrides={"key_patterns": [r"(?i)password"]})
         assert pats.key_patterns == [r"(?i)password"]
 
     def test_js_named_group_allowed(self) -> None:
-        pats = SecretPatterns._from_default_config({"key_patterns": [r"(?<name>x)"]})
+        pats = engine_section_model("secrets", SecretPatterns, overrides={"key_patterns": [r"(?<name>x)"]})
         assert pats.key_patterns == [r"(?<name>x)"]
 
     def test_invalid_regex_rejected(self) -> None:
         with pytest.raises(ConfigError):
-            SecretPatterns._from_default_config({"key_patterns": [r"(unclosed"]})
+            engine_section_model("secrets", SecretPatterns, overrides={"key_patterns": [r"(unclosed"]})
 
     def test_validate_js_pattern_error_names_field(self) -> None:
         with pytest.raises(ValueError, match="my_field"):
@@ -307,7 +166,6 @@ class TestLoadConfig:
         cfg = load_config(None, {"target_url": "https://example.com"})
         assert cfg.target_url == "https://example.com"
         assert cfg.timeout_seconds == 30
-        assert len(cfg.secrets.value_patterns) == 6
 
     def test_empty_file_ok_with_override(self, tmp_path: Path) -> None:
         p = tmp_path / "empty.yaml"
@@ -336,10 +194,12 @@ class TestLoadConfig:
         assert cfg.target_url == ""
         assert cfg.timeout_seconds == 5
 
-    def test_bad_pattern_in_file_fails_fast(self, tmp_path: Path) -> None:
-        p = tmp_path / "bad-pattern.yaml"
-        p.write_text("target_url: https://example.com\nsecrets:\n  key_patterns:\n    - '(?P<name>x)'\n")
-        with pytest.raises(ConfigError, match=r"Python-only named groups"):
+    def test_secrets_key_in_user_file_is_rejected(self, tmp_path: Path) -> None:
+        # ``secrets`` is engine data: a user file naming it hits the
+        # extra="forbid" wall — unknown field, hard error, not a pattern check.
+        p = tmp_path / "secrets.yaml"
+        p.write_text("target_url: https://example.com\nsecrets:\n  key_patterns:\n    - 'token'\n")
+        with pytest.raises(ConfigError, match="unknown fields: secrets"):
             load_config(p)
 
     def test_cli_overrides_win(self, tmp_path: Path) -> None:
@@ -376,16 +236,16 @@ class TestLoadConfig:
 
     def test_default_yaml_missing_nested_field_raises(self, write_default_config) -> None:
         data = load_default_config_data()
-        del data["secrets"]["entropy_threshold"]
+        del data["walker"]["max_depth"]
         write_default_config(data)
-        with pytest.raises(ConfigError, match="entropy_threshold"):
+        with pytest.raises(ConfigError, match="max_depth"):
             load_config(None, {"target_url": "https://example.com"})
 
     def test_default_yaml_missing_section_raises(self, write_default_config) -> None:
         data = load_default_config_data()
-        del data["network"]
+        del data["storage"]
         write_default_config(data)
-        with pytest.raises(ConfigError, match="network"):
+        with pytest.raises(ConfigError, match="storage"):
             load_config(None, {"target_url": "https://example.com"})
 
     def test_default_yaml_unknown_field_raises(self, write_default_config) -> None:
@@ -405,7 +265,7 @@ class TestLoadConfig:
     def test_load_config_lists_all_violations(self, tmp_path: Path) -> None:
         p = tmp_path / "bad.yaml"
         p.write_text(
-            "timeout_seconds: -1\nwalker:\n  max_depth: 99\nsecrets:\n  entropy_threshold: 12\n",
+            "timeout_seconds: -1\nwalker:\n  max_depth: 99\nstorage:\n  quota_usage_threshold: 1.5\n",
             encoding="utf-8",
         )
         with pytest.raises(ConfigError) as exc:
@@ -414,7 +274,7 @@ class TestLoadConfig:
         assert "Config failed validation" in msg
         assert "timeout_seconds" in msg
         assert "max_depth" in msg
-        assert "entropy_threshold" in msg
+        assert "quota_usage_threshold" in msg
 
 
 class TestSectionMergeSemantics:
@@ -422,7 +282,7 @@ class TestSectionMergeSemantics:
 
     Every source starts from ``wess/config/default.yaml`` and is merged on top
     of it field by field, so ``--max-depth 5`` cannot quietly restore the rest
-    of ``walker:`` or drop the whole ``secrets:`` pattern list.
+    of ``walker:`` or drop the whole ``storage:`` surfaces list.
     """
 
     def test_walker_override_keeps_sibling_fields(self) -> None:
@@ -432,39 +292,21 @@ class TestSectionMergeSemantics:
         assert cfg.walker.skip_prototypes is True
         assert cfg.walker.follow_shadow_dom is True
 
-    def test_cache_override_keeps_sibling_fields(self, tmp_path: Path) -> None:
-        db = tmp_path / "cache.db"
-        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"db_path": str(db)}})
-        assert cfg.cache.db_path == db
-        assert cfg.cache.sync_timeout_seconds == 60
-        assert cfg.cache.sync.nvd.page_size == 2000
-
-    def test_nested_override_keeps_parent_siblings(self) -> None:
-        overrides = {
-            "target_url": "https://example.com",
-            "cache": {"sync": {"nvd": {"page_size": 500}}},
-        }
-        cfg = load_config(None, overrides)
-        assert cfg.cache.sync.nvd.page_size == 500
-        assert cfg.cache.sync.github.page_size == 100
-        assert cfg.cache.sync_timeout_seconds == 60
-        assert cfg.cache.db_path == Path("~/.wess/cve_cache.db").expanduser()
-
     def test_config_file_section_keeps_sibling_fields(self, tmp_path: Path) -> None:
         p = tmp_path / "cfg.yaml"
-        p.write_text("target_url: https://x.com\nsecrets:\n  entropy_threshold: 4.5\n")
+        p.write_text("target_url: https://x.com\nstorage:\n  quota_usage_threshold: 0.25\n")
         cfg = load_config(p)
-        assert cfg.secrets.entropy_threshold == 4.5
-        assert len(cfg.secrets.value_patterns) == 6  # shipped lists survive
-        assert cfg.secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
+        assert cfg.storage.quota_usage_threshold == 0.25
+        assert cfg.storage.enabled is True  # shipped siblings survive
+        assert len(cfg.storage.surfaces) == 12
         assert cfg.walker.max_depth == 8
 
     def test_lists_replace_rather_than_merge(self, tmp_path: Path) -> None:
         # Merging lists would make a config file unable to shrink a list.
         p = tmp_path / "cfg.yaml"
-        p.write_text("target_url: https://x.com\nsecrets:\n  key_patterns:\n    - 'token'\n")
+        p.write_text("target_url: https://x.com\nstorage:\n  surfaces:\n    - cookies\n")
         cfg = load_config(p)
-        assert cfg.secrets.key_patterns == ["token"]
+        assert cfg.storage.surfaces == ["cookies"]
 
 
 class TestValidateData:
@@ -491,15 +333,15 @@ class TestValidateData:
         data = self._data()
         data["timeout_seconds"] = -1
         data["walker"]["max_depth"] = 99
-        data["secrets"]["entropy_threshold"] = 12
-        data["secrets"]["key_patterns"] = [r"(?P<name>x)"]
+        data["storage"]["quota_usage_threshold"] = 1.5
+        data["storage"]["cookie_max_lifetime_days"] = 0
         violations = self._violations(data)
         assert len(violations) == 4
         joined = "\n".join(violations)
         assert "timeout_seconds" in joined
         assert "max_depth" in joined
-        assert "entropy_threshold" in joined
-        assert "key_patterns" in joined
+        assert "quota_usage_threshold" in joined
+        assert "cookie_max_lifetime_days" in joined
 
     def test_unknown_field_is_named(self) -> None:
         data = self._data()
@@ -509,8 +351,8 @@ class TestValidateData:
 
     def test_missing_field_is_named(self) -> None:
         data = self._data()
-        del data["secrets"]
-        with pytest.raises(ConfigError, match="missing mandatory fields: secrets"):
+        del data["storage"]
+        with pytest.raises(ConfigError, match="missing mandatory fields: storage"):
             validate_data(data, ScanConfig, label="Config")
 
     def test_target_url_must_be_http_absolute(self) -> None:
@@ -582,28 +424,14 @@ class TestConfigToYaml:
         assert data["target_url"] == "https://example.com"
         assert data["walker"]["max_depth"] == 8
 
-    def test_network_section_serialized(self) -> None:
-        cfg = load_config(None, {"target_url": "https://example.com"})
-        text = config_to_yaml(cfg)
-        assert "fingerprint_headers" in text
-        assert "capture_body_preview_bytes: 4096" in text
-
 
 #: Every section model reachable from ScanConfig, keyed by its dotted path.
 SECTION_ACCESSORS = {
-    "secrets": SecretPatterns,
-    "network": NetworkConfig,
     "walker": WalkerConfig,
     "storage": StorageConfig,
-    "cache": CacheConfig,
-    "cache.sync": SyncFeedSettings,
-    "cache.sync.nvd": NvdFeedSettings,
-    "cache.sync.github": GithubFeedSettings,
-    "cache.sync.osv": OsvFeedSettings,
     "cli": CliSettings,
     "cli.scan": CliScanSettings,
     "cli.sync_cache": CliSyncCacheSettings,
-    "risk_mapping": RiskMapping,
 }
 
 
@@ -632,21 +460,21 @@ class TestSectionLoadingStrategies:
     def test_section_view_equals_accessor_with_same_overrides(self) -> None:
         # A tree loaded through a --config-style override equals the accessor
         # fed the identical override: one merge semantics for both strategies.
-        cfg = load_config(None, {"target_url": "https://example.com", "cache": {"sync": {"nvd": {"page_size": 7}}}})
-        feed = cfg.section("cache.sync", SyncFeedSettings)
-        assert feed == SyncFeedSettings._from_default_config({"nvd": {"page_size": 7}})
+        cfg = load_config(None, {"target_url": "https://example.com", "cli": {"sync_cache": {"source": "nvd"}}})
+        sync_cache = cfg.section("cli.sync_cache", CliSyncCacheSettings)
+        assert sync_cache == CliSyncCacheSettings._from_default_config({"source": "nvd"})
 
     def test_section_rejects_unmodelled_path(self) -> None:
         cfg = load_config(None, {"target_url": "https://example.com"})
         with pytest.raises(ConfigError, match="no model field 'bogus'"):
             cfg.section("bogus", WalkerConfig)
         with pytest.raises(ConfigError, match="no model field 'bogus'"):
-            cfg.section("cache.bogus", SyncFeedSettings)
+            cfg.section("cli.bogus", CliSettings)
 
     def test_section_rejects_wrong_model_class(self) -> None:
         cfg = load_config(None, {"target_url": "https://example.com"})
-        with pytest.raises(ConfigError, match="is a SyncFeedSettings, not a CacheConfig"):
-            cfg.section("cache.sync", CacheConfig)
+        with pytest.raises(ConfigError, match="is a WalkerConfig, not a StorageConfig"):
+            cfg.section("walker", StorageConfig)
 
     def test_every_section_model_reachable_from_tree(self) -> None:
         # The guard table covers exactly the SectionModel subclasses.

@@ -18,9 +18,11 @@ hosts the helpers the configuration layers share:
   ``--config`` file.  :func:`read_text` is its sibling for a shipped text asset
   (``secret_matcher.js``).
 * :func:`validate_data` -- the single "data must carry exactly the model's
-  fields, then validate" check.  :func:`default_section_model` applies it to
-  one section of the shipped file; :func:`wess.config.loading.load_config`
-  applies it to the whole merged tree.
+  fields, then validate."  :func:`default_section_model` applies it to
+  one section of the shipped file.  :func:`engine_section_model` does the
+  same for one section of the shipped ``engine.yaml`` (tests only).
+  :func:`wess.config.loading.load_config` applies it to the whole merged
+  tree.
 * :func:`deep_merge` / :func:`set_dotted` -- layering a partial override onto
   a section, and placing a single CLI flag value at a dotted path.
 * :func:`format_violations` -- one message per validation error.
@@ -43,6 +45,12 @@ CONFIG_DIR = Path(__file__).parent
 #: Shipped default configuration; this file is the single source of truth for
 #: default values.
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "default.yaml"
+
+#: Shipped engine configuration; the single source of truth for the
+#: engine-only values (operational bounds, name lists, curated knowledge)
+#: that are NOT user-facing knobs.  Loaded separately from DEFAULT_CONFIG_PATH
+#: and never merged with it (see :mod:`wess.config.loading`).
+ENGINE_CONFIG_PATH = CONFIG_DIR / "engine.yaml"
 
 
 class ConfigError(Exception):
@@ -156,6 +164,18 @@ def load_default_config_data() -> dict[str, Any]:
     return copy.deepcopy(read_mapping(DEFAULT_CONFIG_PATH, label="Default config", cached=True))
 
 
+def load_engine_default_data() -> dict[str, Any]:
+    """Return the raw engine config mapping.
+
+    The engine-only counterpart of :func:`load_default_config_data`: it reads
+    ``ENGINE_CONFIG_PATH`` (``wess/config/engine.yaml``) at call time so tests
+    can redirect it, caches the parsed file per path, and returns a deep copy
+    callers may mutate.  This data is never merged with the user default
+    config — it is the maintainer-managed engine surface.
+    """
+    return copy.deepcopy(read_mapping(ENGINE_CONFIG_PATH, label="Engine config", cached=True))
+
+
 def deep_merge(base: dict[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
     """Return *base* with *overlay* applied, recursing into nested mappings.
 
@@ -237,15 +257,8 @@ def validate_data[T: BaseModel](data: Mapping[str, Any], model_cls: type[T], *, 
         ) from None
 
 
-def default_section(dotted: str, *, label: str = "Default config") -> dict[str, Any]:
-    """Return the mapping addressed by *dotted* (e.g. ``"cache.sync"``).
-
-    An empty *dotted* addresses the whole root mapping.  The shipped-file
-    read is copy-on-return, so callers may mutate the result.  *label* names
-    the data source in error messages.  Raises :class:`ConfigError` if the
-    section is absent or not a mapping.
-    """
-    node: Any = load_default_config_data()
+def _section_node(node: Any, dotted: str, *, label: str) -> dict[str, Any]:
+    """Walk the dotted *path* through mapping *node*; drift is a ConfigError."""
     for part in dotted.split(".") if dotted else []:
         if not isinstance(node, dict) or part not in node:
             raise ConfigError(f"{label} is missing mandatory section '{dotted}' (no '{part}' key)")
@@ -255,6 +268,17 @@ def default_section(dotted: str, *, label: str = "Default config") -> dict[str, 
     return node
 
 
+def default_section(dotted: str, *, label: str = "Default config") -> dict[str, Any]:
+    """Return the mapping addressed by *dotted* (e.g. ``"cli.scan"``).
+
+    An empty *dotted* addresses the whole root mapping.  The shipped-file
+    read is copy-on-return, so callers may mutate the result.  *label* names
+    the data source in error messages.  Raises :class:`ConfigError` if the
+    section is absent or not a mapping.
+    """
+    return _section_node(load_default_config_data(), dotted, label=label)
+
+
 def default_section_model[T: BaseModel](
     dotted: str,
     model_cls: type[T],
@@ -262,7 +286,7 @@ def default_section_model[T: BaseModel](
     overrides: Mapping[str, Any] | None = None,
     label: str = "Default config",
 ) -> T:
-    """Build *model_cls* from the section *dotted* (e.g. ``"cache.sync"``) of the shipped config.
+    """Build *model_cls* from the section *dotted* (e.g. ``"cli.scan"``) of the shipped config.
 
     The data comes from the shipped default config (see
     :func:`default_section`); an already-loaded tree needs no rebuild --
@@ -276,6 +300,30 @@ def default_section_model[T: BaseModel](
     violation.
     """
     section = default_section(dotted, label=label)
+    if overrides:
+        section = deep_merge(section, overrides)
+    where = f"section '{dotted}'" if dotted else "root"
+    return validate_data(section, model_cls, label=f"{label} {where}")
+
+
+def engine_section_model[T: BaseModel](
+    dotted: str,
+    model_cls: type[T],
+    *,
+    overrides: Mapping[str, Any] | None = None,
+    label: str = "Engine config",
+) -> T:
+    """Build *model_cls* from the section *dotted* of the shipped ``engine.yaml``.
+
+    The engine counterpart of :func:`default_section_model`: the same
+    deep-merge and single-pass validation semantics, reading
+    ``wess/config/engine.yaml`` instead of ``default.yaml``.  Production code
+    never calls it — an engine section is consumed through the tree
+    :func:`wess.config.loading.load_engine_config` builds — so, like
+    ``SectionModel._from_default_config``, it exists for tests that need one
+    engine section in isolation: the shipped values plus *overrides*.
+    """
+    section = _section_node(load_engine_default_data(), dotted, label=label)
     if overrides:
         section = deep_merge(section, overrides)
     where = f"section '{dotted}'" if dotted else "root"

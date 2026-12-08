@@ -5,8 +5,9 @@ has to import configuration from another layer's package (``wess.core`` and
 ``wess.db`` never import from ``wess.cli``, and vice versa).
 
 The models declare fields, types and constraint ranges only — never values:
-all shipped default values live in ``wess/config/default.yaml`` (single
-source of truth, read through :mod:`wess.config.defaults`).  Every field is
+shipped values live in ``wess/config/default.yaml`` (user config) and
+``wess/config/engine.yaml`` (engine data) — each the single source of truth
+for its layer, read through :mod:`wess.config.defaults`.  Every field is
 required and ``extra="forbid"`` is set everywhere, so the YAML file must
 supply exactly the declared fields and the models' validators reject any
 value out of range, from whatever source (file, CLI flag, direct
@@ -144,44 +145,6 @@ class SectionModel(BaseModel):
         deep-merged) keeps the values of the fields it does not name.
         """
         return default_section_model(cls.SECTION, cls, overrides=overrides)
-
-
-class SecretPatterns(SectionModel):
-    """Secret detection patterns.
-
-    NOTE: All patterns are evaluated in-browser via JS RegExp.
-    They must be JS-compatible: use the `i` flag (not `(?i)`), avoid
-    Python-only syntax like `(?P<name>)`.
-
-    ``placeholder_patterns`` is the guard: a value (or decoded view) that
-    exactly matches one is a vendor-documented dummy — reported as
-    ``secret_placeholder`` (info, 0.3) instead of firing the value or
-    entropy tiers.
-    """
-
-    SECTION: ClassVar[str] = "secrets"
-
-    key_patterns: list[str]
-    value_patterns: list[str]
-    placeholder_patterns: list[str]
-    entropy_threshold: float = Field(gt=0.0, le=8.0)
-    entropy_min_length: int = Field(gt=0)
-    exclusions: list[str]
-
-    @field_validator("key_patterns", "value_patterns", "placeholder_patterns", "exclusions")
-    @classmethod
-    def _validate_patterns(cls, patterns: list[str], info: Any) -> list[str]:
-        for pattern in patterns:
-            validate_js_pattern(pattern, info.field_name)
-        return patterns
-
-
-class NetworkConfig(SectionModel):
-    SECTION: ClassVar[str] = "network"
-
-    fingerprint_headers: list[str]
-    suspicious_paths: list[str]
-    capture_body_preview_bytes: int = Field(gt=0)
 
 
 class WalkerConfig(SectionModel):
@@ -332,22 +295,15 @@ class ScanConfig(BaseModel):
     active: bool
     output_dir: Path
     user_agent: str = Field(min_length=1)
-    secrets: SecretPatterns
-    network: NetworkConfig
     walker: WalkerConfig
     storage: StorageConfig
-    cache: CacheConfig
 
     #: Command defaults (output format, sources, cache freshness), so
     #: ``show-config`` reveals them too.
     cli: CliSettings
 
-    #: Finding-type risk texts, a regular section so a ``--config`` file can
-    #: reword findings and ``show-config`` prints it.
-    risk_mapping: RiskMapping
-
     def section[T: BaseModel](self, dotted: str, model_cls: type[T]) -> T:
-        """Typed view of the already-loaded section *dotted* (e.g. ``"cache.sync"``).
+        """Typed view of the already-loaded section *dotted* (e.g. ``"cli.scan"``).
 
         Walks the validated model tree and returns the child model itself --
         the very instance :func:`wess.config.loading.load_config` built and
@@ -369,147 +325,173 @@ class ScanConfig(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# CVE cache / feed models
+# Engine configuration (engine.yaml — maintainer-managed, not user-facing)
 # ---------------------------------------------------------------------------
+#
+# These models describe the engine-only config: operational bounds, name
+# lists, secret-detection patterns and curated knowledge that live in
+# ``wess/config/engine.yaml`` rather than the user-facing ``default.yaml``.  They are deliberately NOT
+# ``SectionModel`` subclasses: a section model's shipped values are a section
+# of ``default.yaml`` (merged with user ``--config`` layers), whereas engine
+# values are loaded once from ``engine.yaml`` by
+# :func:`wess.config.loading.load_engine_config` and never merged with the
+# user config.  ``extra="forbid"`` still applies, and because ``engine`` is
+# not a ``ScanConfig`` field a user config naming an engine key is a hard
+# error rather than a silent override.
 
 
-class NvdFeedSettings(SectionModel):
-    """NVD feed endpoint and pacing (``cache.sync.nvd``).
+class SecretPatterns(BaseModel):
+    """Secret-detection patterns and entropy tuning (``secrets``).
 
-    Declares the fields and their ranges; the shipped values live only in
-    ``wess/config/default.yaml`` under ``cache.sync.nvd``.
+    Maintainer-managed engine data from ``wess/config/engine.yaml``: every
+    matcher — the JS object-graph walk, the storage surfaces, the cookie
+    audit, the network-token and URL-query passes — is built from these
+    values, and no user ``--config`` layer or CLI flag can reword them.
+
+    NOTE: All patterns are evaluated in-browser via JS RegExp.
+    They must be JS-compatible: use the `i` flag (not `(?i)`), avoid
+    Python-only syntax like `(?P<name>)`.
+
+    ``placeholder_patterns`` is the guard: a value (or decoded view) that
+    exactly matches one is a vendor-documented dummy — reported as
+    ``secret_placeholder`` (info, 0.3) instead of firing the value or
+    entropy tiers.
     """
 
-    SECTION: ClassVar[str] = "cache.sync.nvd"
+    model_config = ConfigDict(extra="forbid")
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    key_patterns: list[str]
+    value_patterns: list[str]
+    placeholder_patterns: list[str]
+    entropy_threshold: float = Field(gt=0.0, le=8.0)
+    entropy_min_length: int = Field(gt=0)
+    exclusions: list[str]
 
-    base_url: str = Field(min_length=1)
-    page_size: int = Field(gt=0)
-
-    # Sleep between pages (seconds).  NVD: 5 req / rolling 30 s unauthenticated, 50 / 30 s with key.
-    sleep_no_key_seconds: float = Field(ge=0)
-    sleep_with_key_seconds: float = Field(ge=0)
-
-
-class GithubFeedSettings(SectionModel):
-    """GitHub Advisory feed endpoint and pacing (``cache.sync.github``).
-
-    Declares the fields and their ranges; the shipped values live only in
-    ``wess/config/default.yaml`` under ``cache.sync.github``.
-    """
-
-    SECTION: ClassVar[str] = "cache.sync.github"
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    base_url: str = Field(min_length=1)
-    page_size: int = Field(gt=0)
-
-    # Sleep between pages (seconds): the unauthenticated quota is 60 req/h per IP.
-    sleep_seconds: float = Field(ge=0)
-
-
-class OsvFeedSettings(SectionModel):
-    """OSV dump-bucket endpoint and pacing (``cache.sync.osv``).
-
-    Declares the fields and their ranges; the shipped values live only in
-    ``wess/config/default.yaml`` under ``cache.sync.osv``.
-    """
-
-    SECTION: ClassVar[str] = "cache.sync.osv"
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    base_url: str = Field(min_length=1)
-
-    # Sleep between ecosystem-dump downloads (each dump is a large file).
-    sleep_seconds: float = Field(ge=0)
-
-
-class SyncFeedSettings(SectionModel):
-    """Feed endpoints and rate-limit/retry tuning for :class:`wess.db.sync.CveSync`.
-
-    Field names, types and ranges are declared here; the shipped *values*
-    live only in ``wess/config/default.yaml`` under ``cache.sync``.  Every
-    field is required, so the file must supply all of them, and they are read
-    through :func:`wess.config.loading.load_config` (``wess sync-cache``
-    layers a ``--config`` file and CLI overrides onto the same section, and
-    library callers take the merged view from the loaded tree).
-
-    Each feed's endpoint, page size and inter-page sleep live in its own
-    subsection (:class:`NvdFeedSettings`, :class:`GithubFeedSettings`,
-    :class:`OsvFeedSettings`); the retry schedules are shared.  ``backoff_*``
-    covers rate-limit and server-side responses (429, 5xx and GitHub's
-    quota-signal 403); ``retry_*`` covers connection errors and timeouts.
-    Ranges are enforced here so a bad value from any source (YAML, CLI
-    override, direct construction) is rejected before a request is sent — a
-    page size of 0 would spin forever.
-    """
-
-    SECTION: ClassVar[str] = "cache.sync"
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    #: Per-feed subsections: endpoint, page size and inter-page sleep.
-    nvd: NvdFeedSettings
-    github: GithubFeedSettings
-    osv: OsvFeedSettings
-
-    backoff_base_seconds: float = Field(ge=0)
-    backoff_max_retries: int = Field(ge=0)
-
-    # Retry policy for transient failures (connection errors, timeouts).
-    retry_max: int = Field(ge=0)
-    retry_base_delay_seconds: float = Field(ge=0)
-
-
-class CacheConfig(SectionModel):
-    """CVE cache settings (v0.2).
-
-    Values for the fields declared here come only from the ``cache`` section
-    of ``wess/config/default.yaml`` (every field is required).  ``wess
-    sync-cache`` reaches them through :class:`ScanConfig`;
-    :class:`wess.db.sync.CveSync` requires its settings to be handed to it
-    explicitly, so library code takes the merged values from the loaded tree
-    (attribute access or :meth:`ScanConfig.section`).
-    """
-
-    SECTION: ClassVar[str] = "cache"
-
-    db_path: Path
-    nvd_api_key: str
-    sync_timeout_seconds: int = Field(gt=0)
-
-    #: Nested section, same rule: :class:`SyncFeedSettings` declares the fields
-    #: and their ranges, the values come only from ``cache.sync``.
-    sync: SyncFeedSettings
-
-    @field_validator("db_path")
+    @field_validator("key_patterns", "value_patterns", "placeholder_patterns", "exclusions")
     @classmethod
-    def _expand_db_path(cls, value: Path) -> Path:
-        """Resolve ``~`` so scan and sync always open the same file."""
-        return value.expanduser()
+    def _validate_patterns(cls, patterns: list[str], info: Any) -> list[str]:
+        for pattern in patterns:
+            validate_js_pattern(pattern, info.field_name)
+        return patterns
 
 
-# ---------------------------------------------------------------------------
-# Risk descriptions
-# ---------------------------------------------------------------------------
+class ProbeLimits(BaseModel):
+    """Storage probe walk bounds and escape-instrumentation caps (``probe_limits``).
+
+    These bound per-page scan cost and memory: how much of each storage
+    surface the read-only probes walk before truncating, and how much the
+    escape instrumentation records.  Engine operational limits, not user
+    knobs — they are injected into the browser probes as options.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_keys_per_store: int = Field(gt=0)
+    max_records_per_store: int = Field(gt=0)
+    max_blob_bytes: int = Field(gt=0)
+    max_record_depth: int = Field(gt=0)
+    max_cache_entries: int = Field(gt=0)
+    max_body_bytes: int = Field(gt=0)
+    max_opfs_entries: int = Field(gt=0)
+    max_opfs_depth: int = Field(gt=0)
+    max_opfs_file_bytes: int = Field(gt=0)
+    max_sw_registrations: int = Field(gt=0)
+    max_sw_script_bytes: int = Field(gt=0)
+    max_escape_records: int = Field(gt=0)
+    max_escape_text: int = Field(gt=0)
+    max_escape_form_entries: int = Field(gt=0)
 
 
-class RiskMapping(SectionModel):
-    """Finding type -> human risk description, one field per known type.
+class PostureEngine(BaseModel):
+    """Posture probe name lists (``posture``).
+
+    The permissions queried via ``navigator.permissions.query()`` and the
+    features read from the document feature policy.  Arbitrary names: the
+    Permissions API accepts any registered name, so extending a list needs no
+    code change.  Injected into the posture probe as options.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    permissions: list[str] = Field(min_length=1)
+    features: list[str] = Field(min_length=1)
+
+
+class NetworkEngine(BaseModel):
+    """Network detection and body-capture config (``network``).
+
+    The passive network layer's engine data: the response header names
+    fingerprinted for product/version leaks (``vuln_header`` findings), the
+    sensitive-path regexes a request URL is matched against (``vuln_path``
+    findings), the body-preview byte cap, and the Content-Type gating that
+    records a captured response whose type matches as a binary placeholder
+    instead of decoding it as text (prefixes match the type before any ``;``
+    parameter; exact matches are the whole type).  Maintainer-managed data,
+    not user knobs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    fingerprint_headers: list[str]
+    suspicious_paths: list[str]
+    capture_body_preview_bytes: int = Field(gt=0)
+    binary_content_type_prefixes: list[str]
+    binary_content_type_exact: list[str]
+
+
+class SyncEngine(BaseModel):
+    """CVE feed reference tuning (``sync``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_feed_references: int = Field(gt=0)
+
+
+class GlobalSignatureSpec(BaseModel):
+    """One curated runtime-global library signature (``libraries.signatures``).
+
+    *name* is the canonical package name reported on a match; *global_path*
+    the dot-separated window-global chain to read (a segment ending in ``()``
+    is called before the walk continues); *version_parts* the accessors from
+    that global to the version — one part is the version string itself,
+    several compose as ``<part>.<part>...`` from numeric values.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    global_path: str = Field(min_length=1)
+    version_parts: list[str] = Field(min_length=1)
+
+
+class LibrariesEngine(BaseModel):
+    """Curated JS library fingerprint knowledge (``libraries``).
+
+    Maintainer-curated data: the name aliases folded onto canonical npm
+    packages, the runtime-global version signatures the in-browser probe
+    reads, and the high-value self-hosted filename names.  The generic
+    CDN/banner grammar stays in code (:mod:`wess.core.scanner.libraries`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    aliases: dict[str, str]
+    signatures: list[GlobalSignatureSpec] = Field(min_length=1)
+    filename_extra_names: list[str]
+
+
+class RiskMapping(BaseModel):
+    """Finding type -> human risk description, one field per known type (``risk_mapping``).
 
     Values come only from the ``risk_mapping`` section of
-    ``wess/config/default.yaml``; ``default`` is the wording for a finding
+    ``wess/config/engine.yaml``; ``default`` is the wording for a finding
     type the section does not name, so a new scanner never reports an empty
-    risk.  The section is validated with the whole tree by
-    :func:`wess.config.loading.load_config`, so renaming or dropping a key is
-    a :class:`wess.config.defaults.ConfigError` at config load rather than a
-    missing description in a report.
+    risk.  Maintainer-managed report wording, never merged with the user
+    config: a ``--config`` file cannot reword findings and ``show-config``
+    does not print it.
     """
 
-    SECTION: ClassVar[str] = "risk_mapping"
+    model_config = ConfigDict(extra="forbid")
 
     secret_key: str = Field(min_length=1)
     secret_value: str = Field(min_length=1)
@@ -532,3 +514,151 @@ class RiskMapping(SectionModel):
     def describe(self, finding_type: str) -> str:
         """Return the description for *finding_type*, or ``default`` if unknown."""
         return getattr(self, finding_type, self.default)
+
+
+class NvdFeedSettings(BaseModel):
+    """NVD feed endpoint and pacing (``cache.sync.nvd``).
+
+    Declares the fields and their ranges; the shipped values live only in
+    ``wess/config/engine.yaml`` under ``cache.sync.nvd``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = Field(min_length=1)
+    page_size: int = Field(gt=0)
+
+    # Sleep between pages (seconds).  NVD: 5 req / rolling 30 s unauthenticated, 50 / 30 s with key.
+    sleep_no_key_seconds: float = Field(ge=0)
+    sleep_with_key_seconds: float = Field(ge=0)
+
+
+class GithubFeedSettings(BaseModel):
+    """GitHub Advisory feed endpoint and pacing (``cache.sync.github``).
+
+    Declares the fields and their ranges; the shipped values live only in
+    ``wess/config/engine.yaml`` under ``cache.sync.github``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = Field(min_length=1)
+    page_size: int = Field(gt=0)
+
+    # Sleep between pages (seconds): the unauthenticated quota is 60 req/h per IP.
+    sleep_seconds: float = Field(ge=0)
+
+
+class OsvFeedSettings(BaseModel):
+    """OSV dump-bucket endpoint and pacing (``cache.sync.osv``).
+
+    Declares the fields and their ranges; the shipped values live only in
+    ``wess/config/engine.yaml`` under ``cache.sync.osv``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str = Field(min_length=1)
+
+    # Sleep between ecosystem-dump downloads (each dump is a large file).
+    sleep_seconds: float = Field(ge=0)
+
+
+class SyncFeedSettings(BaseModel):
+    """Feed endpoints and rate-limit/retry tuning for :class:`wess.db.sync.CveSync` (``cache.sync``).
+
+    Values come only from the ``cache.sync`` section of
+    ``wess/config/engine.yaml``; every field is required.  Maintainer-managed
+    feed data: no ``--config`` layer or CLI flag can reach it.
+
+    Each feed's endpoint, page size and inter-page sleep live in its own
+    subsection (:class:`NvdFeedSettings`, :class:`GithubFeedSettings`,
+    :class:`OsvFeedSettings`); the retry schedules are shared.  ``backoff_*``
+    covers rate-limit and server-side responses (429, 5xx and GitHub's
+    quota-signal 403); ``retry_*`` covers connection errors and timeouts.
+    Ranges are enforced here so a bad value is rejected when the engine config
+    loads — a page size of 0 would spin forever.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: Per-feed subsections: endpoint, page size and inter-page sleep.
+    nvd: NvdFeedSettings
+    github: GithubFeedSettings
+    osv: OsvFeedSettings
+
+    backoff_base_seconds: float = Field(ge=0)
+    backoff_max_retries: int = Field(ge=0)
+
+    # Retry policy for transient failures (connection errors, timeouts).
+    retry_max: int = Field(ge=0)
+    retry_base_delay_seconds: float = Field(ge=0)
+
+
+class CacheEngine(BaseModel):
+    """CVE cache location and feed tuning (``cache``).
+
+    Values come only from the ``cache`` section of ``wess/config/engine.yaml``
+    (every field is required).  Maintainer-managed engine data: a ``--config``
+    file or CLI flag cannot reach these values and ``wess show-config`` does
+    not print them.  ``wess sync-cache`` and the scan's offline CVE lookup
+    read them from the engine config.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    db_path: Path
+    nvd_api_key: str
+    sync_timeout_seconds: int = Field(gt=0)
+
+    #: Nested section: :class:`SyncFeedSettings` declares the fields and their
+    #: ranges, the values come only from ``cache.sync``.
+    sync: SyncFeedSettings
+
+    @field_validator("db_path")
+    @classmethod
+    def _expand_db_path(cls, value: Path) -> Path:
+        """Resolve ``~`` so scan and sync always open the same file."""
+        return value.expanduser()
+
+
+class EngineConfig(BaseModel):
+    """The engine-only config: bounds, name lists, secret-detection patterns and curated knowledge.
+
+    Values come only from ``wess/config/engine.yaml``, loaded by
+    :func:`wess.config.loading.load_engine_config`.  Never merged with the
+    user config: :attr:`AppConfig.engine` is not a ``ScanConfig`` field, so a
+    user ``--config`` file or CLI flag cannot reach these values, and
+    ``wess show-config`` does not print them.  Every field is required.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    secrets: SecretPatterns
+    probe_limits: ProbeLimits
+    posture: PostureEngine
+    network: NetworkEngine
+    sync: SyncEngine
+    cache: CacheEngine
+    libraries: LibrariesEngine
+    risk_mapping: RiskMapping
+
+
+class AppConfig(BaseModel):
+    """The one config object the application loads: user config + engine config.
+
+    Composed by the CLI (``wess.cli.app``) from
+    :func:`wess.config.loading.load_config` and
+    :func:`wess.config.loading.load_engine_config` — the layers load
+    separately so the CLI can render each one's errors its own way.
+    ``scan`` is the user-facing contract (``default.yaml`` < ``--config``
+    file < CLI overrides,
+    printed by ``show-config``); ``engine`` is maintainer-managed data from
+    ``engine.yaml``, isolated from the user layers.  Components receive the
+    section they need (``config.scan.storage`` / ``config.engine.probe_limits``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scan: ScanConfig
+    engine: EngineConfig

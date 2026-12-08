@@ -19,7 +19,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from wess.config.models import NetworkConfig, RiskMapping, SecretPatterns, StorageConfig
+from wess.config.defaults import engine_section_model
+from wess.config.loading import load_engine_config
+from wess.config.models import RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
 from wess.core.scanner import storage as storage_mod
 from wess.core.scanner.secret import Finding
@@ -56,6 +58,10 @@ from wess.core.scanner.storage import (
     script_cookie_names,
 )
 
+#: Shipped engine config; the probe-wiring tests inject its bounds and the
+#: posture probe its name lists (the pinned cap assertions match these).
+_ENGINE = load_engine_config()
+
 #: 40 distinct-ish chars: Shannon entropy ~4.82 > the shipped 4.0 threshold.
 HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
 #: Matches the shipped AKIA value pattern; entropy ~3.35 < 4.0 (no entropy
@@ -82,7 +88,7 @@ CLEAN_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123
 
 
 def make_secrets(**overrides: Any) -> SecretPatterns:
-    return SecretPatterns._from_default_config(overrides)
+    return engine_section_model("secrets", SecretPatterns, overrides=overrides)
 
 
 def make_storage(**overrides: Any) -> StorageConfig:
@@ -759,8 +765,8 @@ class TestCacheProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        network_cfg = NetworkConfig._from_default_config()
-        await probe_cache_api(page, make_secrets(), network_cfg)
+        network_cfg = _ENGINE.network
+        await probe_cache_api(page, make_secrets(), network_cfg, _ENGINE.probe_limits)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_cache_probe_script() + ")("
@@ -797,7 +803,7 @@ class TestOpfsProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_opfs(page, make_secrets())
+        await probe_opfs(page, make_secrets(), _ENGINE.probe_limits)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_opfs_probe_script() + ")("
@@ -891,7 +897,7 @@ class TestSwProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_service_worker(page, make_secrets())
+        await probe_service_worker(page, make_secrets(), _ENGINE.probe_limits)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_sw_probe_script() + ")("
@@ -911,7 +917,7 @@ class TestSwProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_push(page, make_secrets())
+        await probe_push(page, make_secrets(), _ENGINE.probe_limits)
         prefix = "(" + build_sw_probe_script() + ")("
         handed = frame.evaluate.await_args.args[0]
         assert handed.startswith(prefix)
@@ -1019,9 +1025,12 @@ class TestPostureProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_posture(page)
+        await probe_posture(page, _ENGINE.posture)
         handed = frame.evaluate.await_args.args[0]
-        assert handed == "(" + build_posture_probe_script() + ")({})"
+        expected = json.dumps(
+            {"permissions": list(_ENGINE.posture.permissions), "features": list(_ENGINE.posture.features)}
+        )
+        assert handed == "(" + build_posture_probe_script() + ")(" + expected + ")"
 
     async def test_posture_findings_pass_through_untouched(self) -> None:
         raw = {
@@ -1034,7 +1043,7 @@ class TestPostureProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        out = await probe_posture(page)
+        out = await probe_posture(page, _ENGINE.posture)
         assert out[0]["location"] == "permission:camera"
         assert out[0]["detail"] == "Permission 'camera' is granted to this origin"
 
@@ -1235,7 +1244,7 @@ class TestLazyProbe:
         monkeypatch.setattr(storage_mod, "probe_cache_api", cache)
         monkeypatch.setattr(storage_mod, "probe_opfs", opfs)
         cfg = make_storage(surfaces=["web_storage", "opfs"], lazy_probe_settle_ms=3000)
-        out = await probe_lazy_storage(AsyncMock(), make_secrets(), NetworkConfig._from_default_config(), cfg)
+        out = await probe_lazy_storage(AsyncMock(), make_secrets(), _ENGINE.network, cfg, _ENGINE.probe_limits)
         assert out == []
         # The settle delay is waited, then only the enabled surfaces re-probe.
         assert sleeps == [3.0]
@@ -1256,7 +1265,7 @@ class TestLazyProbe:
         monkeypatch.setattr(storage_mod, "probe_cache_api", AsyncMock(return_value=[]))
         monkeypatch.setattr(storage_mod, "probe_opfs", AsyncMock(return_value=[]))
         cfg = make_storage(lazy_probe_settle_ms=0)
-        await probe_lazy_storage(AsyncMock(), make_secrets(), NetworkConfig._from_default_config(), cfg)
+        await probe_lazy_storage(AsyncMock(), make_secrets(), _ENGINE.network, cfg, _ENGINE.probe_limits)
         assert sleeps == []
 
 
@@ -1279,7 +1288,7 @@ class TestEscapeSurfaces:
         assert escape_probe_enabled(make_storage(surfaces=[])) is False
 
     def test_build_escapes_init_script_is_read_straight(self) -> None:
-        script = build_escapes_init_script()
+        script = build_escapes_init_script(_ENGINE.probe_limits)
         # No matcher splice (it matches nothing) and no arrow-function
         # wrapping (Playwright evaluates it as a program): the asset is the
         # IIFE program as shipped, guard included.
@@ -1296,14 +1305,14 @@ class TestEscapeSurfaces:
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
         cfg = make_storage(surfaces=["beacon", "postmessage"])
-        await probe_escapes(page, make_secrets(), cfg)
+        await probe_escapes(page, make_secrets(), cfg, _ENGINE.probe_limits)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_escapes_probe_script() + ")("
         handed = frame.evaluate.await_args.args[0]
         assert handed.startswith(prefix)
         args = json.loads(handed[len(prefix) : -1])
-        assert args["maxBlobBytes"] == storage_mod._MAX_BLOB_BYTES
+        assert args["maxBlobBytes"] == _ENGINE.probe_limits.max_blob_bytes
         assert args["scanBeacon"] is True
         assert args["scanCrossTab"] is False
         assert args["scanPostMessage"] is True
@@ -1337,7 +1346,9 @@ class TestEscapeSurfaces:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [main_frame, child_frame]
-        findings = await probe_escapes(page, make_secrets(), make_storage(surfaces=list(ESCAPE_SURFACES)))
+        findings = await probe_escapes(
+            page, make_secrets(), make_storage(surfaces=list(ESCAPE_SURFACES)), _ENGINE.probe_limits
+        )
         assert [f["finding_type"] for f in findings] == ["beacon_exposure", "token_analysis", "storage_secret"]
         assert findings[2]["location"] == "broadcast:sync@https://cdn.example"
 

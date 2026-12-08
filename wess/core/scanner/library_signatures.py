@@ -31,10 +31,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.async_api import Page
 
+from wess.config.loading import load_engine_config
+from wess.config.models import LibrariesEngine
 from wess.utils.logging import get_logger
 
 log = get_logger("library_signatures")
@@ -51,34 +54,20 @@ def is_version(value: str) -> bool:
     return _VERSION_RE.fullmatch(value) is not None
 
 
-#: As-written (lowercased) names folded onto canonical npm package names.
-_NAME_ALIASES: dict[str, str] = {
-    "a-frame": "aframe",
-    "angular.js": "angular",
-    "babylon.js": "babylonjs",
-    "bootstrap.js": "bootstrap",
-    "ember": "ember-source",
-    "foundation": "foundation-sites",
-    "hammer": "hammerjs",
-    "hammer.js": "hammerjs",
-    "handlebars.js": "handlebars",
-    "howler.js": "howler",
-    "interact.js": "interactjs",
-    "jquery.js": "jquery",
-    "jquery.ui": "jquery-ui",
-    "lodash.js": "lodash",
-    "moment.js": "moment",
-    "paper.js": "paper",
-    "pixi": "pixi.js",
-    "popper": "@popperjs/core",
-    "popper.js": "@popperjs/core",
-    "react.js": "react",
-    "sortable.js": "sortablejs",
-    "three.js": "three",
-    "tone.js": "tone",
-    "vue.js": "vue",
-    "vuejs": "vue",
-}
+#: The curated library knowledge — name aliases, runtime-global signatures,
+#: and filename names — lives in the engine config (the ``libraries`` section
+#: of ``wess/config/engine.yaml``), loaded once and cached for the process
+#: lifetime.  It is maintainer-curated data, not a user knob, so there is no
+#: per-call reload: the shipped table is the table.
+_libraries_cache: LibrariesEngine | None = None
+
+
+def _libraries() -> LibrariesEngine:
+    """The engine ``libraries`` section, loaded lazily and cached."""
+    global _libraries_cache
+    if _libraries_cache is None:
+        _libraries_cache = load_engine_config().libraries
+    return _libraries_cache
 
 
 def normalize_name(name: str) -> str:
@@ -89,7 +78,7 @@ def normalize_name(name: str) -> str:
     know pass through lowercased unchanged.
     """
     lower = name.lower()
-    return _NAME_ALIASES.get(lower, lower)
+    return _libraries().aliases.get(lower, lower)
 
 
 @dataclass(frozen=True)
@@ -111,69 +100,21 @@ class GlobalSignature:
 
 #: Libraries whose distributed builds are known to expose a version on a
 #: window global.  Entries are defensive: a missing global, a non-string
-#: version, or a failed read simply yields no detection.
-GLOBAL_SIGNATURES: tuple[GlobalSignature, ...] = (
-    GlobalSignature("@angular/core", "getAllAngularRootElements()", ("0.attributes.ng-version.value",)),
-    GlobalSignature("ace-builds", "ace", ("version",)),
-    GlobalSignature("aframe", "AFRAME", ("version",)),
-    GlobalSignature("alpinejs", "Alpine", ("version",)),
-    GlobalSignature("angular", "angular", ("version.full",)),
-    GlobalSignature("babylonjs", "BABYLON", ("Engine.Version",)),
-    GlobalSignature("backbone", "Backbone", ("VERSION",)),
-    GlobalSignature("bootstrap", "jQuery", ("fn.tooltip.Constructor.VERSION",)),
-    GlobalSignature("chart.js", "Chart", ("version",)),
-    GlobalSignature("codemirror", "CodeMirror", ("version",)),
-    GlobalSignature("d3", "d3", ("version",)),
-    GlobalSignature("datatables", "jQuery", ("fn.DataTable.version",)),
-    GlobalSignature("dojo", "dojo", ("version.major", "version.minor", "version.patch")),
-    GlobalSignature("dompurify", "DOMPurify", ("version",)),
-    GlobalSignature("dropzone", "Dropzone", ("version",)),
-    GlobalSignature("echarts", "echarts", ("version",)),
-    GlobalSignature("ember-source", "Ember", ("VERSION",)),
-    GlobalSignature("fabric", "fabric", ("version",)),
-    GlobalSignature("fingerprintjs2", "Fingerprint2", ("VERSION",)),
-    GlobalSignature("flv.js", "flvjs", ("Version",)),
-    GlobalSignature("foundation-sites", "Foundation", ("version",)),
-    GlobalSignature("gsap", "gsap", ("version",)),
-    GlobalSignature("hammerjs", "Hammer", ("VERSION",)),
-    GlobalSignature("handlebars", "Handlebars", ("VERSION",)),
-    GlobalSignature("highcharts", "Highcharts", ("version",)),
-    GlobalSignature("hls.js", "Hls", ("version",)),
-    GlobalSignature("htmx.org", "htmx", ("version",)),
-    GlobalSignature("interactjs", "interact", ("version",)),
-    GlobalSignature("jquery", "jQuery", ("fn.jquery",)),
-    GlobalSignature("jquery-mobile", "jQuery", ("mobile.version",)),
-    GlobalSignature("jquery-ui", "jQuery.ui", ("version",)),
-    GlobalSignature("katex", "katex", ("version",)),
-    GlobalSignature("konva", "Konva", ("version",)),
-    GlobalSignature("leaflet", "L", ("version",)),
-    GlobalSignature("lodash", "_", ("VERSION",)),
-    GlobalSignature("marionette", "Marionette", ("VERSION",)),
-    GlobalSignature("mathjax", "MathJax", ("version",)),
-    GlobalSignature("modernizr", "Modernizr", ("version",)),
-    GlobalSignature("moment", "moment", ("version",)),
-    GlobalSignature("mootools", "MooTools", ("version",)),
-    GlobalSignature("numbro", "numbro", ("version",)),
-    GlobalSignature("paper", "paper", ("version",)),
-    GlobalSignature("phaser", "Phaser", ("VERSION",)),
-    GlobalSignature("pixi.js", "PIXI", ("VERSION",)),
-    GlobalSignature("plotly.js", "Plotly", ("version",)),
-    GlobalSignature("plupload", "plupload", ("VERSION",)),
-    GlobalSignature("prototype", "Prototype", ("Version",)),
-    GlobalSignature("quill", "Quill", ("version",)),
-    GlobalSignature("raphael", "Raphael", ("version",)),
-    GlobalSignature("react", "React", ("version",)),
-    GlobalSignature("requirejs", "requirejs", ("version",)),
-    GlobalSignature("snap.svg", "Snap", ("version",)),
-    GlobalSignature("sortablejs", "Sortable", ("version",)),
-    GlobalSignature("tinymce", "tinymce", ("majorVersion", "minorVersion")),
-    GlobalSignature("tone", "Tone", ("version",)),
-    GlobalSignature("video.js", "videojs", ("VERSION",)),
-    GlobalSignature("vue", "Vue", ("version",)),
-    GlobalSignature("vue-router", "VueRouter", ("version",)),
-    GlobalSignature("vuex", "Vuex", ("version",)),
-    GlobalSignature("xlsx", "XLSX", ("version",)),
-)
+#: version, or a failed read simply yields no detection.  The table is
+#: engine-curated data (``libraries.signatures``), converted once to the
+#: frozen :class:`GlobalSignature` shape and cached.
+_global_signatures_cache: tuple[GlobalSignature, ...] | None = None
+
+
+def _global_signatures() -> tuple[GlobalSignature, ...]:
+    """The curated runtime-global signatures, loaded lazily and cached."""
+    global _global_signatures_cache
+    if _global_signatures_cache is None:
+        _global_signatures_cache = tuple(
+            GlobalSignature(name=spec.name, global_path=spec.global_path, version_parts=tuple(spec.version_parts))
+            for spec in _libraries().signatures
+        )
+    return _global_signatures_cache
 
 
 def render_probe_script() -> str:
@@ -206,7 +147,7 @@ def render_probe_script() -> str:
         '    if (typeof v === "string" && VERSION.test(v)) out.push({ name: name, version: v });',
         "  };",
     ]
-    for sig in GLOBAL_SIGNATURES:
+    for sig in _global_signatures():
         global_chain = json.dumps(sig.global_path.split("."))
         name = json.dumps(sig.name)
         lines.append("  try {")
@@ -228,10 +169,9 @@ def render_probe_script() -> str:
     return "\n".join(lines)
 
 
-#: High-value self-hosted names the probe and alias tables do not already
-#: carry (Bootstrap ships no version global; underscore shares ``_`` with
-#: lodash, so its filename is the only safe signal).
-_FILENAME_EXTRA_NAMES = frozenset({"bootstrap", "underscore"})
+#: The versioned-filename convention is trusted for the curated name sets
+#: gathered by :func:`_filename_names` (signature names, alias keys and
+#: values, and the engine's ``filename_extra_names``).
 
 #: Characters a filename stem may contain — scoped names (``@scope/pkg``)
 #: never appear as a stem and are filtered out.
@@ -240,19 +180,29 @@ _FILENAME_SAFE_RE = re.compile(r"[\w.-]+")
 
 def _filename_names() -> frozenset[str]:
     """Every curated name the versioned-filename convention is trusted for."""
-    names = {sig.name for sig in GLOBAL_SIGNATURES}
-    names.update(_NAME_ALIASES)
-    names.update(_NAME_ALIASES.values())
-    names.update(_FILENAME_EXTRA_NAMES)
+    names = {sig.name for sig in _global_signatures()}
+    names.update(_libraries().aliases)
+    names.update(_libraries().aliases.values())
+    names.update(_libraries().filename_extra_names)
     return frozenset(name for name in names if _FILENAME_SAFE_RE.fullmatch(name))
 
 
 #: ``<curated-name>[-_<version>]`` on the URL basename's stem, with the
-#: known minify/build suffixes stripped first.
-_FILENAME_RE = re.compile(
-    r"(" + "|".join(re.escape(name) for name in sorted(_filename_names(), key=len, reverse=True)) + r")"
-    r"[-_](\d+\.\d+[\w.-]*)$"
-)
+#: known minify/build suffixes stripped first.  Built lazily (the curated
+#: names come from the engine config) and cached.
+_filename_re_cache: re.Pattern[str] | None = None
+
+
+def _filename_re() -> re.Pattern[str]:
+    """The versioned-filename matcher, compiled from the curated names."""
+    global _filename_re_cache
+    if _filename_re_cache is None:
+        _filename_re_cache = re.compile(
+            r"(" + "|".join(re.escape(name) for name in sorted(_filename_names(), key=len, reverse=True)) + r")"
+            r"[-_](\d+\.\d+[\w.-]*)$"
+        )
+    return _filename_re_cache
+
 
 #: Known minify/build suffixes between the version and ``.js``.
 _FILENAME_SUFFIX_RE = re.compile(r"(?:\.(?:min|bundle|slim|prod|debug))+$", re.IGNORECASE)
@@ -267,7 +217,7 @@ def filename_candidate(url: str) -> tuple[str, str] | None:
     """
     basename = urlsplit(url).path.rsplit("/", 1)[-1]
     stem = _FILENAME_SUFFIX_RE.sub("", re.sub(r"\.js$", "", basename, flags=re.IGNORECASE))
-    match = _FILENAME_RE.match(stem)
+    match = _filename_re().match(stem)
     if match is None:
         return None
     return match.group(1), match.group(2)
@@ -309,8 +259,21 @@ async def evaluate_library_probe(page: Page) -> list[tuple[str, str]]:
     return found
 
 
+def __getattr__(name: str) -> Any:
+    """Expose the engine-curated signature table as ``GLOBAL_SIGNATURES``.
+
+    The curated signatures live in the engine config now; this module-level
+    ``__getattr__`` (PEP 562) keeps ``GLOBAL_SIGNATURES`` importable — the
+    name callers and tests already use — while loading it from the engine on
+    first access rather than at import time.
+    """
+    if name == "GLOBAL_SIGNATURES":
+        return _global_signatures()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
-    "GLOBAL_SIGNATURES",
+    "GLOBAL_SIGNATURES",  # noqa: F822 — provided lazily by the module __getattr__ above
     "VERSION",
     "GlobalSignature",
     "evaluate_library_probe",

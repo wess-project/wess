@@ -5,11 +5,11 @@ this module is a thin adapter for the report generator.
 
 Each finding is enriched with a ``risk`` description from the
 :class:`wess.config.models.RiskMapping` the caller injects: the CLI takes it
-from the loaded config (the ``risk_mapping`` section, ``config.risk_mapping``)
-and passes it in. The mapping is a flat finding type -> risk text model plus a
-``default`` entry for finding types it does not list; it is validated with the
-whole config, so a missing or empty entry is a hard error rather than a silent
-fallback.
+from the loaded engine config (the ``risk_mapping`` section of
+``engine.yaml``, ``engine.risk_mapping``) and passes it in. The mapping is a
+flat finding type -> risk text model plus a ``default`` entry for finding
+types it does not list; it is validated with the engine config, so a missing
+or empty entry is a hard error rather than a silent fallback.
 """
 
 from __future__ import annotations

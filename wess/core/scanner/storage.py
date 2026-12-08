@@ -163,7 +163,7 @@ from urllib.parse import urlparse
 from playwright.async_api import Page
 
 from wess.config.defaults import read_text
-from wess.config.models import NetworkConfig, RiskMapping, SecretPatterns, StorageConfig
+from wess.config.models import NetworkEngine, PostureEngine, ProbeLimits, RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import Finding, SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher, patterns_payload
@@ -589,59 +589,14 @@ def audit_cookies(
     return findings
 
 
-#: Hard cap on keys matched per store per frame. localStorage/sessionStorage
-#: hold a handful of keys in real apps; the cap bounds pathological pages —
-#: a store over the cap is reported truncated (and logged), never silently
-#: dropped. Engine constant, not a config knob (same discipline as the
-#: matcher's normalization caps).
-_MAX_KEYS_PER_STORE = 256
-
-#: IndexedDB walk bounds. ``_MAX_RECORDS_PER_STORE``: the per-store record
-#: cap (a store over the cap is reported truncated, never silently
-#: dropped). ``_MAX_BLOB_BYTES``: Blob/File payloads are sliced before
-#: they are read, so a huge blob is never fully buffered.
-#: ``_MAX_RECORD_DEPTH``: how deep the property walk descends into
-#: plain-object records (record → own properties → one level of nested
-#: properties). Engine constants, not config knobs (same discipline as
-#: ``_MAX_KEYS_PER_STORE``).
-_MAX_RECORDS_PER_STORE = 256
-_MAX_BLOB_BYTES = 8192
-_MAX_RECORD_DEPTH = 2
-
-#: Cache API walk bounds. ``_MAX_CACHE_ENTRIES``: the per-cache entry cap
-#: (an over-cap cache is reported truncated, never silently dropped).
-#: ``_MAX_BODY_BYTES``: response bodies are read through their stream and
-#: cancelled past the cap, so an oversized body is never fully buffered.
-#: Engine constants, not config knobs (same discipline as
-#: ``_MAX_KEYS_PER_STORE``).
-_MAX_CACHE_ENTRIES = 256
-_MAX_BODY_BYTES = 8192
-
-#: OPFS walk bounds. ``_MAX_OPFS_ENTRIES``: the per-root entry budget —
-#: file entries inspected plus directories visited alike, so the walk is
-#: bounded even inside a directory holding a huge number of entries (an
-#: over-budget tree is reported truncated, never silently dropped).
-#: ``_MAX_OPFS_DEPTH``: how deep the recursive walk enters subdirectories.
-#: ``_MAX_OPFS_FILE_BYTES``: file contents are read as a slice under the
-#: cap, so a huge file is never fully buffered. Engine constants, not
-#: config knobs (same discipline as ``_MAX_KEYS_PER_STORE``).
-_MAX_OPFS_ENTRIES = 256
-_MAX_OPFS_DEPTH = 4
-_MAX_OPFS_FILE_BYTES = 8192
-
-#: Service Worker probe bounds. ``_MAX_SW_REGISTRATIONS``: the per-origin
-#: registration cap — real sites register a handful at most, and the cap
-#: bounds the per-registration script fetches (an over-cap origin is
-#: reported truncated, never silently dropped). ``_MAX_SW_SCRIPT_BYTES``:
-#: each worker script is read through its stream and cancelled past the
-#: cap, so an oversized worker bundle is never fully buffered; the excerpt
-#: under the cap is still matched. The script cap is larger than the 8 KiB
-#: content caps elsewhere on purpose: a worker script is source code the
-#: audit deliberately scans, and 8 KiB would truncate most bundled workers
-#: before their embedded secrets. Engine constants, not config knobs
-#: (same discipline as ``_MAX_KEYS_PER_STORE``).
-_MAX_SW_REGISTRATIONS = 16
-_MAX_SW_SCRIPT_BYTES = 262144
+#: Storage probe walk bounds and escape-instrumentation caps (per-store key
+#: and record caps, Blob/body/file byte caps, walk depths, the Service
+#: Worker registration and script-byte bounds, and the escape recording
+#: caps) live in the engine config — ``EngineConfig.probe_limits`` — and are
+#: injected into each probe as a :class:`~wess.config.models.ProbeLimits`.
+#: They bound per-page scan cost and memory: a surface over its cap is
+#: reported truncated, never silently dropped.  Engine operational limits,
+#: not user knobs.
 
 _MATCHER_JS_PATH = Path(__file__).parent / "secret_matcher.js"
 _STORAGE_PROBE_JS_PATH = Path(__file__).parent / "storage_probe.js"
@@ -753,13 +708,22 @@ def escape_probe_enabled(storage_cfg: StorageConfig) -> bool:
     return any(name in storage_cfg.surfaces for name in ESCAPE_SURFACES)
 
 
-def build_escapes_init_script() -> str:
+def build_escapes_init_script(limits: ProbeLimits) -> str:
     """Return the escape instrumentation program — read straight (no
     matcher splice: it matches nothing), like the posture and quota
     assets.  Unlike those it is a plain program (Playwright evaluates it
     as script source at document start, in every frame), so its trailing
-    semicolon stays."""
-    return read_text(_ESCAPES_INIT_JS_PATH, label="Escape instrumentation script", cached=True).strip()
+    semicolon stays.
+
+    ``add_init_script`` takes no call arguments, so the engine recording
+    caps (*limits*) are template-substituted into the asset's placeholder
+    constants rather than passed as probe options."""
+    script = read_text(_ESCAPES_INIT_JS_PATH, label="Escape instrumentation script", cached=True).strip()
+    return (
+        script.replace("__MAX_ESCAPE_RECORDS__", str(limits.max_escape_records))
+        .replace("__MAX_ESCAPE_TEXT__", str(limits.max_escape_text))
+        .replace("__MAX_ESCAPE_FORM_ENTRIES__", str(limits.max_escape_form_entries))
+    )
 
 
 def build_escapes_probe_script() -> str:
@@ -851,7 +815,7 @@ async def _run_frame_probe(
     return findings
 
 
-async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+async def probe_web_storage(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
     """Run the Web Storage probe in every frame; return raw finding dicts.
 
     One ``frame.evaluate`` per distinct origin via :func:`_run_frame_probe`:
@@ -862,11 +826,11 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns) -> list[dict
     location (e.g. ``localStorage:token@https://cdn.example``).
     """
     script = build_storage_probe_script()
-    args = json.dumps({"maxKeysPerStore": _MAX_KEYS_PER_STORE, "patterns": patterns_payload(secret_cfg)})
+    args = json.dumps({"maxKeysPerStore": limits.max_keys_per_store, "patterns": patterns_payload(secret_cfg)})
     return await _run_frame_probe(page, script, args, "Web Storage")
 
 
-async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
     """Run the IndexedDB probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -880,16 +844,18 @@ async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns) -> list[dict[s
     script = build_indexeddb_probe_script()
     args = json.dumps(
         {
-            "maxRecordsPerStore": _MAX_RECORDS_PER_STORE,
-            "maxBlobBytes": _MAX_BLOB_BYTES,
-            "maxDepth": _MAX_RECORD_DEPTH,
+            "maxRecordsPerStore": limits.max_records_per_store,
+            "maxBlobBytes": limits.max_blob_bytes,
+            "maxDepth": limits.max_record_depth,
             "patterns": patterns_payload(secret_cfg),
         }
     )
     return await _run_frame_probe(page, script, args, "IndexedDB")
 
 
-async def probe_cache_api(page: Page, secret_cfg: SecretPatterns, network_cfg: NetworkConfig) -> list[dict[str, Any]]:
+async def probe_cache_api(
+    page: Page, secret_cfg: SecretPatterns, network_engine: NetworkEngine, limits: ProbeLimits
+) -> list[dict[str, Any]]:
     """Run the Cache API probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -907,16 +873,16 @@ async def probe_cache_api(page: Page, secret_cfg: SecretPatterns, network_cfg: N
     script = build_cache_probe_script()
     args = json.dumps(
         {
-            "maxEntriesPerCache": _MAX_CACHE_ENTRIES,
-            "maxBodyBytes": _MAX_BODY_BYTES,
-            "suspiciousPaths": list(network_cfg.suspicious_paths),
+            "maxEntriesPerCache": limits.max_cache_entries,
+            "maxBodyBytes": limits.max_body_bytes,
+            "suspiciousPaths": list(network_engine.suspicious_paths),
             "patterns": patterns_payload(secret_cfg),
         }
     )
     return await _run_frame_probe(page, script, args, "Cache API")
 
 
-async def probe_opfs(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+async def probe_opfs(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
     """Run the OPFS probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -934,16 +900,16 @@ async def probe_opfs(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, A
     script = build_opfs_probe_script()
     args = json.dumps(
         {
-            "maxEntries": _MAX_OPFS_ENTRIES,
-            "maxDepth": _MAX_OPFS_DEPTH,
-            "maxFileBytes": _MAX_OPFS_FILE_BYTES,
+            "maxEntries": limits.max_opfs_entries,
+            "maxDepth": limits.max_opfs_depth,
+            "maxFileBytes": limits.max_opfs_file_bytes,
             "patterns": patterns_payload(secret_cfg),
         }
     )
     return await _run_frame_probe(page, script, args, "OPFS")
 
 
-async def probe_service_worker(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+async def probe_service_worker(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
     """Run the Service Worker probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -962,8 +928,8 @@ async def probe_service_worker(page: Page, secret_cfg: SecretPatterns) -> list[d
     script = build_sw_probe_script()
     args = json.dumps(
         {
-            "maxRegistrations": _MAX_SW_REGISTRATIONS,
-            "maxScriptBytes": _MAX_SW_SCRIPT_BYTES,
+            "maxRegistrations": limits.max_sw_registrations,
+            "maxScriptBytes": limits.max_sw_script_bytes,
             "scanServiceWorker": True,
             "scanPush": False,
             "patterns": patterns_payload(secret_cfg),
@@ -972,7 +938,7 @@ async def probe_service_worker(page: Page, secret_cfg: SecretPatterns) -> list[d
     return await _run_frame_probe(page, script, args, "Service Worker")
 
 
-async def probe_push(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
     """Run the Push probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -988,8 +954,8 @@ async def probe_push(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, A
     script = build_sw_probe_script()
     args = json.dumps(
         {
-            "maxRegistrations": _MAX_SW_REGISTRATIONS,
-            "maxScriptBytes": _MAX_SW_SCRIPT_BYTES,
+            "maxRegistrations": limits.max_sw_registrations,
+            "maxScriptBytes": limits.max_sw_script_bytes,
             "scanServiceWorker": False,
             "scanPush": True,
             "patterns": patterns_payload(secret_cfg),
@@ -998,15 +964,15 @@ async def probe_push(page: Page, secret_cfg: SecretPatterns) -> list[dict[str, A
     return await _run_frame_probe(page, script, args, "Push")
 
 
-async def probe_posture(page: Page) -> list[dict[str, Any]]:
+async def probe_posture(page: Page, posture_engine: PostureEngine) -> list[dict[str, Any]]:
     """Run the Posture probe in every frame; return raw posture dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
     ``frame.evaluate`` per distinct origin.  The probe is read-only and
     needs no matcher — posture findings match no secrets: it queries
     ``navigator.permissions.query()`` for the security-relevant permission
-    names (geolocation, clipboard-read, notifications, camera, microphone,
-    persistent-storage), reads the document's feature policy
+    names the engine config lists (``posture.permissions``), reads the
+    document's feature policy
     (``document.featurePolicy``), and records the security-context state
     (``window.isSecureContext``).  Only granted permissions, blocked
     features, and an insecure context are reported, as slim
@@ -1016,10 +982,17 @@ async def probe_posture(page: Page) -> list[dict[str, Any]]:
     never fatal.
     """
     script = build_posture_probe_script()
-    return await _run_frame_probe(page, script, "{}", "Posture")
+    return await _run_frame_probe(
+        page,
+        script,
+        json.dumps({"permissions": list(posture_engine.permissions), "features": list(posture_engine.features)}),
+        "Posture",
+    )
 
 
-async def probe_escapes(page: Page, secret_cfg: SecretPatterns, storage_cfg: StorageConfig) -> list[dict[str, Any]]:
+async def probe_escapes(
+    page: Page, secret_cfg: SecretPatterns, storage_cfg: StorageConfig, limits: ProbeLimits
+) -> list[dict[str, Any]]:
     """Run the escape probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -1044,7 +1017,7 @@ async def probe_escapes(page: Page, secret_cfg: SecretPatterns, storage_cfg: Sto
     surfaces = storage_cfg.surfaces
     args = json.dumps(
         {
-            "maxBlobBytes": _MAX_BLOB_BYTES,
+            "maxBlobBytes": limits.max_blob_bytes,
             "scanBeacon": "beacon" in surfaces,
             "scanCrossTab": "cross_tab" in surfaces,
             "scanPostMessage": "postmessage" in surfaces,
@@ -1162,8 +1135,9 @@ def diff_lazy_findings(
 async def probe_lazy_storage(
     page: Page,
     secret_cfg: SecretPatterns,
-    network_cfg: NetworkConfig,
+    network_engine: NetworkEngine,
     storage_cfg: StorageConfig,
+    limits: ProbeLimits,
 ) -> list[dict[str, Any]]:
     """Second-probe pass for lazy/SPA-mutated storage (plan Goal #5).
 
@@ -1184,13 +1158,13 @@ async def probe_lazy_storage(
     surfaces = storage_cfg.surfaces
     findings: list[dict[str, Any]] = []
     if "web_storage" in surfaces:
-        findings.extend(await probe_web_storage(page, secret_cfg))
+        findings.extend(await probe_web_storage(page, secret_cfg, limits))
     if "indexeddb" in surfaces:
-        findings.extend(await probe_indexeddb(page, secret_cfg))
+        findings.extend(await probe_indexeddb(page, secret_cfg, limits))
     if "cache" in surfaces:
-        findings.extend(await probe_cache_api(page, secret_cfg, network_cfg))
+        findings.extend(await probe_cache_api(page, secret_cfg, network_engine, limits))
     if "opfs" in surfaces:
-        findings.extend(await probe_opfs(page, secret_cfg))
+        findings.extend(await probe_opfs(page, secret_cfg, limits))
     return findings
 
 

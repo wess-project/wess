@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from wess.config.loading import load_engine_config
 from wess.config.models import RiskMapping
 from wess.core.scanner.secret import (
     Finding,
@@ -257,11 +258,12 @@ class TestNormalizeSeverity:
 
 class TestRiskMapping:
     def test_the_shipped_file_holds_every_risk_text(self, risk_mapping: RiskMapping) -> None:
-        # the model holds no second copy of the values: the ``risk_mapping`` config section is the only source
+        # the model holds no second copy of the values: the ``risk_mapping``
+        # section of ``engine.yaml`` is the only source
         assert all(f.is_required() for f in RiskMapping.model_fields.values())
 
     def test_default_key_describes_unnamed_finding_types(self) -> None:
-        mapping = RiskMapping._from_default_config()
+        mapping = load_engine_config().risk_mapping
         assert mapping.describe("not_a_finding_type") == mapping.default
         assert mapping.default
 

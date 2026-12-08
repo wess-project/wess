@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from playwright.async_api import Page, Request, Response
 
-from wess.config.models import NetworkConfig
+from wess.config.models import NetworkEngine
 from wess.utils.logging import get_logger
 
 # Playwright's Response is a thin Python wrapper; a private attribute is
@@ -80,14 +80,15 @@ class _PendingRequest:
     response_body_preview: str = ""
 
 
-#: Content types that are never meaningful as a text preview.
-_BINARY_PREFIXES = ("image/", "video/", "audio/", "application/octet-stream", "font/")
-_BINARY_EXACT = ("application/pdf", "application/zip", "application/gzip")
+#: Content types that are never meaningful as a text preview live in the
+#: engine config (``network.binary_content_type_prefixes`` /
+#: ``binary_content_type_exact``) and are injected into the interceptor.
 
 
-def _is_binary(content_type: str) -> bool:
+def _is_binary(content_type: str, prefixes: tuple[str, ...], exact: frozenset[str]) -> bool:
+    """True when *content_type* names a binary response (prefix or exact match)."""
     ct = content_type.lower().split(";", 1)[0].strip()
-    return ct.startswith(_BINARY_PREFIXES) or ct in _BINARY_EXACT
+    return ct.startswith(prefixes) or ct in exact
 
 
 class NetworkInterceptor:
@@ -97,9 +98,12 @@ class NetworkInterceptor:
     settled.
     """
 
-    def __init__(self, config: NetworkConfig) -> None:
+    def __init__(self, network: NetworkEngine) -> None:
         self.records: list[NetworkRecord] = []
-        self._config = config
+        self._network = network
+        #: Binary content-type gating (injected from the engine config).
+        self._binary_prefixes = tuple(network.binary_content_type_prefixes)
+        self._binary_exact = frozenset(network.binary_content_type_exact)
         # URL -> pending requests still awaiting their requestfinished event.
         self._pending: dict[str, list[_PendingRequest]] = {}
         self._next_id = 0
@@ -190,14 +194,14 @@ class NetworkInterceptor:
 
     async def _capture_body(self, response: Response) -> str:
         """Return the body preview: first N bytes of text, or a binary placeholder."""
-        limit = self._config.capture_body_preview_bytes
+        limit = self._network.capture_body_preview_bytes
         content_type = response.headers.get("content-type", "")
         try:
             body = await response.body()
         except Exception as e:
             log.debug("body capture failed for %s: %s", response.request.url, e)
             return ""
-        if _is_binary(content_type):
+        if _is_binary(content_type, self._binary_prefixes, self._binary_exact):
             return f"[binary: {len(body)} bytes]"
         return body.decode("utf-8", errors="replace")[:limit]
 

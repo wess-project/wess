@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 
-from wess.config.models import NetworkConfig, RiskMapping
+from wess.config.loading import load_engine_config
+from wess.config.models import NetworkEngine
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.vuln import VulnMatcher, fingerprint_header, open_cve_db
@@ -20,26 +21,26 @@ from wess.db.models import CveDatabase, CveRow
 
 
 def shipped_paths() -> list[str]:
-    """The shipped suspicious-path patterns (`wess/config/default.yaml`).
+    """The shipped suspicious-path patterns (`wess/config/engine.yaml`).
 
-    Read inside a test rather than at import time so the redirected default
-    config the fixtures install is the one being read.
+    Read inside the test rather than at import time so the per-test cache
+    reset hands each test a fresh parse of the shipped table.
     """
-    return NetworkConfig._from_default_config().suspicious_paths
+    return load_engine_config().network.suspicious_paths
 
 
-def make_config(**overrides: Any) -> NetworkConfig:
-    """Shipped network config with the values these tests pin layered on top."""
+def make_config(**overrides: Any) -> NetworkEngine:
+    """The shipped engine network config with the values these tests pin layered on top."""
     fixture = {
         "fingerprint_headers": ["Server", "X-Powered-By"],
         "suspicious_paths": [r"/wp-admin", r"/\.env", r"/admin"],
     }
-    return NetworkConfig._from_default_config(overrides={**fixture, **overrides})
+    return NetworkEngine(**{**load_engine_config().network.model_dump(), **fixture, **overrides})
 
 
-def make_matcher(config: NetworkConfig, db: CveDatabase | None = None) -> VulnMatcher:
+def make_matcher(config: NetworkEngine, db: CveDatabase | None = None) -> VulnMatcher:
     """The matcher under test, with the shipped risk mapping injected at the boundary."""
-    return VulnMatcher(config, db, risk_mapping=RiskMapping._from_default_config())
+    return VulnMatcher(config, db, risk_mapping=load_engine_config().risk_mapping)
 
 
 def make_record(
@@ -846,7 +847,7 @@ class TestLibraryCveMatch:
                 return self._real.lookup_cves(product, version)
 
         db.upsert_cves([self._npm_row(product="npm/good", package_name="good", cve_id="CVE-2021-0001")])
-        matcher = VulnMatcher(make_config(), _HalfBrokenDB(db), risk_mapping=RiskMapping._from_default_config())
+        matcher = VulnMatcher(make_config(), _HalfBrokenDB(db), risk_mapping=load_engine_config().risk_mapping)
         libs = [
             Library(name="broken", version="1.0.0", source_url="https://cdn.example/broken.js"),
             Library(name="good", version="1.0.0", source_url="https://cdn.example/good.js"),

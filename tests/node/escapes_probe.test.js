@@ -23,7 +23,15 @@ const probeSrc = fs
     .trim()
     .replace(/;$/, '');
 const probe = eval(`(${probeSrc})`);
-const initSrc = fs.readFileSync(path.join(scannerDir, 'escapes_init.js'), 'utf8').trim();
+const initSrc = fs
+    .readFileSync(path.join(scannerDir, 'escapes_init.js'), 'utf8')
+    .trim()
+    // build_escapes_init_script() substitutes the engine recording caps into
+    // the asset's placeholder tokens; the tests pin the shipped values so the
+    // instrumentation runs under the same bounds the browser would get.
+    .replace(/__MAX_ESCAPE_RECORDS__/g, '64')
+    .replace(/__MAX_ESCAPE_TEXT__/g, '4096')
+    .replace(/__MAX_ESCAPE_FORM_ENTRIES__/g, '32');
 
 // Canary values, same shapes as the Python integration fixture.
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';

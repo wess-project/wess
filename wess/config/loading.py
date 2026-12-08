@@ -22,8 +22,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from wess.config.defaults import DEFAULT_CONFIG_PATH, deep_merge, load_default_config_data, read_mapping, validate_data
-from wess.config.models import ScanConfig
+from wess.config.defaults import (
+    DEFAULT_CONFIG_PATH,
+    deep_merge,
+    load_default_config_data,
+    load_engine_default_data,
+    read_mapping,
+    validate_data,
+)
+from wess.config.models import EngineConfig, ScanConfig
 
 
 def merge_config_data(
@@ -68,3 +75,20 @@ def load_config(
     absolute http(s) URL at its own boundary.
     """
     return validate_data(merge_config_data(path, overrides), ScanConfig, label="Config")
+
+
+def load_engine_config() -> EngineConfig:
+    """Build the engine-only config from the shipped ``wess/config/engine.yaml``.
+
+    The engine counterpart of :func:`load_config`, and deliberately its
+    opposite in one respect: there is no merge.  Engine values are
+    maintainer-managed data, not user-facing knobs, so this reads the shipped
+    file alone (no ``--config`` layer, no CLI overrides) and validates it
+    through :func:`wess.config.defaults.validate_data` — every field required,
+    parity enforced, constraints applied.  A user config can never reach these
+    values: :class:`~wess.config.models.EngineConfig` is composed into
+    :class:`~wess.config.models.AppConfig` beside ``ScanConfig``, not merged
+    with it, and ``ScanConfig`` forbids an ``engine`` key, so a user file
+    naming one is a hard error rather than a silent override.
+    """
+    return validate_data(load_engine_default_data(), EngineConfig, label="Engine config")

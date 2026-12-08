@@ -12,9 +12,16 @@ const probeSrc = fs
     // The asset is a bare arrow function, not a CommonJS module: drop the
     // statement-terminating semicolon before wrapping it as an expression.
     .replace(/;$/, '');
-// The probe asset is a single async arrow function: evaluate it the way the
-// Python runner hands it to frame.evaluate().
-const probe = eval(`(${probeSrc})`);
+// The probe asset is a single async arrow function taking an options argument
+// (the permission/feature name lists): evaluate it the way the Python runner
+// hands it to frame.evaluate(), and default the options to the shipped engine
+// lists so the bare probe() calls below exercise the engine-config names.
+const rawProbe = eval(`(${probeSrc})`);
+const OPTIONS = {
+    permissions: ['geolocation', 'clipboard-read', 'notifications', 'camera', 'microphone', 'persistent-storage'],
+    features: ['camera', 'microphone', 'geolocation', 'fullscreen', 'payment', 'usb'],
+};
+const probe = (options = OPTIONS) => rawProbe(options);
 
 // Fake navigator: `states === null` drops the permissions API entirely (the
 // way an engine without it looks); otherwise query() resolves with the mapped

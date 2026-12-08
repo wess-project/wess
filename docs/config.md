@@ -7,11 +7,10 @@ precedence rules and the validation constraints table.
 
 > **Merge semantics:** configuration is merged **field by field**, from
 > `wess/config/default.yaml`, then the `--config` file, then CLI flags. A file
-> (or flag) that provides a nested section (`secrets`, `network`, `walker`,
-> `cache` with `cache.sync` inside it (which carries the `nvd`, `github` and
-> `osv` subsections), `cli` with `cli.scan` and `cli.sync_cache` inside it, and
-> `risk_mapping`) only changes the fields it names; the
-> fields it omits keep the value from the layer below. List-valued fields are
+> (or flag) that provides a nested section (`walker`, `storage`, `cli` with
+> `cli.scan` and `cli.sync_cache` inside it) only changes the fields it names;
+> the fields it omits keep the value from
+> the layer below. List-valued fields are
 > replaced wholesale, never appended to. The merged result is validated **in a
 > single pass**: unknown keys and out-of-range values abort with exit code 2,
 > listing every violation at once with its full dotted path, before any scan
@@ -37,7 +36,7 @@ report; the ranking of what remains is unchanged.
 | 0.6 | a moderate heuristic | an entropy signal at its bucket edge: a barely-qualified gated hit (`H < entropy_threshold + 1.5`), or a strong opaque token (`H ≥ entropy_threshold + 1.5`) |
 | 0.5 | a suggestive signal | a credential-bearing key name (`secret_key`) |
 | 0.4 | circumstantial evidence | a version adjacent (±1 patch) to a vulnerable CVE range; a barely-qualified opaque token (`H < entropy_threshold + 1.5`) |
-| 0.3 | a known dummy | a value exactly matching `secrets.placeholder_patterns` — a vendor-documented example, demoted instead of reported at full confidence |
+| 0.3 | a known dummy | a value exactly matching an engine-managed placeholder pattern — a vendor-documented example, demoted instead of reported at full confidence |
 
 Entropy confidence is the one score that scales with the evidence: the
 gated and opaque tiers each pick between a floor and a ceiling bucket at
@@ -77,55 +76,23 @@ non-goals, with reasons:
 | `active` | bool | `false` | Interaction mode (clicking, form filling). Reserved for v0.3; has no effect in v0.2. |
 | `output_dir` | path | `./reports` | Directory for non-console report files. Created if missing; must be writable. |
 | `user_agent` | str | `Wess-Audit-Tool/0.1 (+https://github.com/example/wess)` | User-Agent sent by the browser. Must be non-empty. |
-| `secrets` | `SecretPatterns` | see [`secrets`](#secrets-secretpatterns) | Secret-matching patterns and entropy thresholds. |
-| `network` | `NetworkConfig` | see [`network`](#network-networkconfig) | Passive network capture and header/path matching. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
 | `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push, Posture, Quota inventory, and the escape surfaces). |
-| `cache` | `CacheConfig` | see [`cache`](#cache-cacheconfig) | Local CVE cache location, credentials and sync tuning. |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
-| `risk_mapping` | `RiskMapping` | see [`risk_mapping`](#risk_mapping-riskmapping) | Finding type → risk description shown on every finding. |
 
-## `secrets` (`SecretPatterns`)
+## Secret detection (engine-managed)
 
-All patterns are **JS-compatible regex**, evaluated in-browser via `JS RegExp`
-on every string value the walker visits. Use the `i` flag for
-case-insensitivity, not `(?i)`; avoid Python-only syntax like `(?P<name>)`.
-Invalid patterns are rejected at config-load time (the scan aborts with exit
-code 2) and, as defense in depth, skipped in-browser if they slip through.
-
-Values are normalized before matching: each value is tested as-is plus
-decoded views (percent-decoded, JSON strings and object leaves, base64
-standard/urlsafe), so an encoded secret is caught by `value_patterns` too.
-Decoding is capped (bounded views and rounds); key patterns and exclusions
-test the raw key/value only.
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `key_patterns` | list[str] | 1 credential-name pattern | If a property **name** matches, the value is flagged `secret_key` (medium, confidence 0.5) — a credential-bearing key was exposed. Also gates the credential-key entropy tier below (the opaque tier does not need it). More patterns → more `secret_key` findings; matching runs per visited key, so keep the list small. |
-| `value_patterns` | list[str] | 6 known-secret formats (AWS, GitHub, private keys, `sk-` tokens) | If a **value** matches, it is flagged `secret_value` (high, confidence 0.9). These are format-anchored regexes; adding a new known format here is the main way to extend detection. Matching runs per visited value — each pattern is a full regex scan, so very long patterns or very large lists measurably slow the walk on big object graphs. |
-| `placeholder_patterns` | list[str] | 2 vendor-documented dummies (the AWS example keys) | A guard: a value — or a decoded view — that **exactly** matches an entry is demoted to a `secret_placeholder` finding (info, confidence 0.3) instead of firing `value_patterns` or the entropy tiers at full confidence, and never feeds them. Keep entries anchored (`^...$`): only the exact placeholder is demoted, never a longer value that merely contains it. Add an entry only for a value the vendor itself documents as a dummy — an over-broad pattern would silently demote real secrets. |
-| `entropy_threshold` | float | `4.0` | Shannon entropy cutoff (0–8). A string ≥ `entropy_min_length` chars with entropy ≥ this is flagged `secret_value` under two tiers: **gated** — the key matches `key_patterns` → high; **opaque** — any other key → medium, but only when the value is token-shaped (alphanumerics plus the base64 alphabet), so URLs and prose stay quiet. Each tier's confidence scales with the measured entropy in two coarse buckets around `entropy_threshold + 1.5`: gated 0.6 (floor) / 0.8 (ceiling), opaque 0.4 / 0.6 — see [How findings are scored](#how-findings-are-scored). Both tiers also run over decoded views (base64, percent-encoded, JSON strings/leaves) of the value. Lower → more findings, more false positives; higher → fewer, more precise. |
-| `entropy_min_length` | int | `16` | Minimum string length for the entropy check to apply. Shorter strings are never entropy-flagged regardless of their entropy. |
-| `exclusions` | list[str] | `[]` | If a key **or** value matches any exclusion pattern, no finding is produced. Checked before the other matchers, so exclusions win. Use for known-safe values (e.g. `"placeholder"`, demo keys). |
-
-## `network` (`NetworkConfig`)
-
-Controls the passive network capture and vulnerability matching that runs
-during every scan. A network interceptor is attached to the page before
-navigation; every request made while the page loads is recorded (method,
-URL, resource type, request/response headers, body preview) and matched
-against these settings.
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `fingerprint_headers` | list[str] | `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`, `X-Php-Version`, `X-OWA-Version`, `X-Generator`, `X-Jenkins`, `MicrosoftSharePointTeamServices`, `Liferay-Portal`, `X-CF-Powered-By`, `X-Turbo-Powered-By` | Response header names inspected for product/version fingerprints. Recognised value forms: slash (`Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version `2.4.49`), spaced (`Drupal 9.5.11`, `Joomla! 4.2.7`) and parenthesised (`Jetty(9.4.9.v20180320)`). For version-only headers (`X-Jenkins: 2.426.3`) a built-in map takes the product from the header name. Each unique product/version pair yields a `vuln_header` finding (info, confidence 0.8). When a CVE cache is available the pair is also resolved against the cache for `cve_match` findings. |
-| `suspicious_paths` | list[str] | 96 sensitive-path patterns (`.env`, `.git`, `.svn`, `.hg`, `/admin`, `/wp-admin`, `/wp-login`, `/wp-content`, `/xmlrpc.php`, `/administrator`, `/phpmyadmin`, `/phpinfo`, `/config.php`, `/actuator`, `/swagger`, `/debug`, `/server-status`, `/server-info`, `.ssh`, `.aws`, `.npmrc`, `.git-credentials`, `.netrc`, `.htpasswd`, `.dockerenv`, `secrets.yml/yaml/json`, `credentials.json`, `key.pem`, `server.key`, `private.key`, `.env.bak/old/local/production/development/dist`, Tomcat `/manager/html` + `/host-manager`, `/web-console`, `/invoker`, `/solr`, `/jolokia`, `/h2-console`, `/nacos`, `/otrs`, `/nagios`, `/zabbix`, `/jenkins`, `/hudson`, `/teamcity`, `/glpi`, `/moodle`, `/wiki/`, `/dokuwiki`, `/typo3`, `/index.php/admin`, `/owa`, `/autodiscover`, `/cpanel`, `/webmail`, `/webmin`, `/pma`, `/adminer`, `/mysql`, `/kibana`, `/grafana`, `/jira`, `/confluence`, `/axis2`, `/druid`, `/cgi-bin`, `/graphql`, `/metrics`, `/_cat/`, `/heapdump`, `/api-docs`, `/_profiler`, `/telescope`, `/login.action`, `/php.ini`, `/install.php`, `/wp-json`, `/configuration.php`, `/WEB-INF`, `composer.json`, `package.json`, `web.config`, `vendor/composer`, `phpunit.phar`, `.bash_history`, `.mysql_history`, `.kube`, `.terraform.tfstate`, `.DS_Store`, `.vscode`, `.htaccess`, `.docker/config`, `id_rsa`, `database.sqlite`, `backup.(sql/tar/zip/7z)`, `dump.sql`) | Regexes searched against each request URL (scheme and host stripped). A match yields a `vuln_path` finding (medium, confidence 0.7); the first matching pattern wins per record. Invalid patterns are skipped with a warning. |
-| `capture_body_preview_bytes` | int | `4096` | Max bytes of a text response body captured as a preview. Binary responses (images, video, PDF, zip, …) are stored as a `[binary: N bytes]` placeholder instead. Larger → more complete previews, more memory per captured response. |
-
-The interceptor captures all resource types (`document`, `script`, `style`,
-`image`, `fetch`, …). WebSocket connections are logged at debug level and
-skipped. If a response body cannot be fetched (stream closed), the preview
-is empty rather than an error.
+The patterns and entropy thresholds every surface is matched with are
+engine data — the `secrets` section of `wess/config/engine.yaml`, not a
+user knob: no `--config` file or CLI flag can reword them, and
+`wess show-config` does not print them.  All patterns are **JS-compatible
+regex**, evaluated in-browser via `JS RegExp` on every string value the
+walker visits; invalid ones are rejected when the engine config loads,
+before any scan work starts.  Values are normalized before matching: each
+value is tested as-is plus decoded views (percent-decoded, JSON strings
+and object leaves, base64 standard/urlsafe), so an encoded secret is
+caught by the value patterns too.  Decoding is capped (bounded views and
+rounds); key patterns and exclusions test the raw key/value only.
 
 ## `walker` (`WalkerConfig`)
 
@@ -153,8 +120,8 @@ the **escape surfaces** (`beacon`, `cross_tab`, `postmessage`).
 Cookies are read after the page has settled through Playwright
 (`context.cookies([url])`, scoped to the scanned URL so script-readability
 claims stay truthful; **HttpOnly** cookies `document.cookie` cannot see are
-still in view), matched with the same [`secrets`](#secrets-secretpatterns)
-engine (key/value patterns + entropy), and checked for flag hygiene. Secret
+still in view), matched with the same engine-managed secret patterns
+(key/value patterns + entropy), and checked for flag hygiene. Secret
 hits yield `storage_secret` findings (severity/confidence inherited from
 the match tier). The hygiene checks yield `cookie_flags` findings (medium,
 0.8): missing `HttpOnly` on a credential-like cookie readable by page
@@ -195,7 +162,7 @@ The Cache API is probed in-browser as well: a read-only, keys-first probe
 asset with the JS matcher spliced in lists every cache (`caches.keys()`)
 before opening any, and every entry (`cache.keys()`) before matching any
 response — never a blind `matchAll()`. Each cached request URL runs its
-path against the [`network`](#network-networkconfig) `suspicious_paths`
+path against the `suspicious_paths`
 list (yielding `vuln_path` findings, the same type the network layer uses
 for live requests) and every query parameter is matched as a key/value
 record — signed/presigned URLs, `?api_key=…` and friends. The cached
@@ -263,7 +230,7 @@ Every value-bearing surface also runs JWT token analysis: stored values,
 cookie values, and captured request headers are decoded for JWT-shaped
 tokens in place — `alg=none` yields a high-severity `token_analysis`
 finding; an expired `exp` or sensitive claims (payload names matching the
-[`secrets`](#secrets-secretpatterns) key patterns) yield medium ones. The
+engine-managed key patterns) yield medium ones. The
 probes' in-browser `analyzeJwt` and the Python mirror share one engine and
 wording, so a token is analyzed identically wherever it is found. The
 same pass folds same-value findings across surfaces into one finding
@@ -367,75 +334,14 @@ option you left out.
 `--verbose` (a count) stays per-run: it is not configuration, so it appears
 in no config file and not in `wess show-config`.
 
-## `cache` (`CacheConfig`)
+## CVE cache
 
 Controls the local CVE cache populated by `wess sync-cache` and queried
-offline by `wess scan` for `cve_match` findings.
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `db_path` | path | `~/.wess/cve_cache.db` | SQLite database file for the CVE cache. Parent directories are created automatically. `~` is expanded when the config is read (`CacheConfig`), so scans and syncs always open the same file. At scan start the DB is opened if it exists; a missing file means no CVE lookups (header and path findings still work). A corrupt or locked file is logged as a warning and the scan degrades to no CVE lookups. |
-| `nvd_api_key` | str | `""` | Optional NVD API key. When set, the `apiKey` header is sent, the rate limit rises from 5 to 50 requests per rolling 30 s, and the NVD inter-page sleep switches from `nvd.sleep_no_key_seconds` to `nvd.sleep_with_key_seconds`. Obtain a key at https://nvd.nist.gov/developers. |
-| `sync_timeout_seconds` | int | `60` | HTTP timeout (seconds) for each request to NVD, GitHub Advisory or OSV. |
-| `sync` | `SyncFeedSettings` | see below | Feed endpoints and rate-limit tuning for `wess sync-cache`. |
-
-### `cache.sync` (`SyncFeedSettings`)
-
-Tuning for `wess sync-cache` (pass a config file with `wess sync-cache
---config`). The values below are the ones in `wess/config/default.yaml`, which is
-the only place they are written down; `wess/config/models.py:SyncFeedSettings`
-declares the fields and their ranges (every field is required). The CLI loads
-them through `wess.config.loading.load_config()` into `ScanConfig.cache` and
-hands the finished model to `wess.db.sync.CveSync` (library callers take the
-same merged view via `ScanConfig.section("cache.sync", SyncFeedSettings)`); the
-sync layer itself never reads config files. Page
-sizes and `retry_max` must be `> 0`; every duration and
-`backoff_max_retries` must be `>= 0`. Unknown keys are rejected at config-load
-time naming the full dotted path (e.g. `cache.sync.nvd.page_size`).
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `nvd` | `NvdFeedSettings` | see [`cache.sync.nvd`](#cachesyncnvd-nvdfeedsettings) | NVD endpoint, page size and inter-page sleeps; nested section, merged field by field. |
-| `github` | `GithubFeedSettings` | see [`cache.sync.github`](#cachesyncgithub-githubfeedsettings) | GitHub Advisory endpoint, page size and inter-page sleep; nested section, merged field by field. |
-| `osv` | `OsvFeedSettings` | see [`cache.sync.osv`](#cachesynchosv-osvfeedsettings) | OSV dump bucket endpoint and inter-dump sleep; nested section, merged field by field. |
-| `backoff_base_seconds` | float | `6.0` | HTTP 429/5xx: first retry waits this long, then doubles per attempt (6, 12, 24, …). |
-| `backoff_max_retries` | int | `5` | Retry attempts per page for rate-limit/server-side responses (429/5xx, GitHub's quota 403) — `backoff_max_retries + 1` requests total before the page is given up (a sync failure, resumable from the checkpoint). |
-| `retry_base_delay_seconds` | float | `2.0` | Connection errors and timeouts: first retry delay, doubling per attempt. Gentler than the HTTP-backoff schedule because the server is not signaling pressure. |
-| `retry_max` | int | `3` | Retry attempts per page for connection errors/timeouts (`retry_max + 1` requests total). |
-
-The set of responses retried at all is fixed in code
-(`wess/db/sync.py:_is_rate_limited`) and is not configurable: 429, every
-5xx, and a 403 carrying GitHub's rate-limit signal (`x-ratelimit-remaining:
-0` or `Retry-After`) — a plain 403 (a ban or block) is fatal.  When the
-feed indicates the wait itself (`Retry-After`, or `x-ratelimit-reset` on an
-exhausted quota — the later of the two when both are present), that wait
-replaces the exponential schedule for the attempt.  The wait actually slept
-is announced on the console: the schedule value, the server-indicated
-value, or the quota-reset wall-clock time with the remaining period.
-
-### `cache.sync.nvd` (`NvdFeedSettings`)
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `base_url` | str | `https://services.nvd.nist.gov/rest/json/cves/2.0` | NVD 2.0 endpoint. Override for a mirror or proxy; the request adds `resultsPerPage` and `startIndex` (plus `lastModDate` on an incremental run). |
-| `page_size` | int | `2000` | `resultsPerPage` for NVD requests. Larger → fewer requests (and fewer resume checkpoints), but each request is slower and a mid-page failure costs more rework. NVD caps the value it will serve. |
-| `sleep_no_key_seconds` | float | `6.0` | Sleep between NVD pages without an API key — NVD allows 5 requests per rolling 30 s and recommends six seconds between requests. Lower it only if you accept 429s handled by the backoff. |
-| `sleep_with_key_seconds` | float | `0.6` | Same sleep when `nvd_api_key` is set (50 requests per rolling 30 s). |
-
-### `cache.sync.github` (`GithubFeedSettings`)
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `base_url` | str | `https://api.github.com/advisories` | GitHub Advisory endpoint; the first request is `<base_url>?per_page=<page_size>`, later pages follow the `rel="next"` cursor. |
-| `page_size` | int | `100` | `per_page` for the first GitHub request. |
-| `sleep_seconds` | float | `60.0` | Sleep between GitHub Advisory pages — one page per minute stays within the unauthenticated quota of 60 requests per hour (per IP); a faster pace 403s until the hourly window resets. Skipped after the last page. |
-
-### `cache.sync.osv` (`OsvFeedSettings`)
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `base_url` | str | `https://storage.googleapis.com/osv-vulnerabilities` | OSV dump bucket. The first request is `<base_url>/ecosystems.txt` (the ecosystem list), then one `<base_url>/<ecosystem>/all.zip` download per ecosystem (the name URL-quoted). Override for a mirror; never point it at the bucket root's `all.zip` (gigabytes). |
-| `sleep_seconds` | float | `1.0` | Sleep between OSV ecosystem-dump downloads (each is a large file; GCS storage absorbs the rate). Skipped after the last ecosystem. |
+offline by `wess scan` for `cve_match` findings.  The cache location, the
+optional NVD API key and the feed endpoints, page sizes, delays and retry
+schedules are engine-managed: the `cache` section of `wess/config/engine.yaml`
+(maintainer-managed, not user-facing — `wess show-config` does not print
+these values and a `--config` file cannot reach them).
 
 ### Offline CVE lookup during scans
 
@@ -561,34 +467,3 @@ between runs can shift which dumps are skipped — `--fresh` re-syncs
 everything). Because the stored NVD `startIndex` is an absolute offset,
 changing the page size between runs resumes at the same result rather
 than re-doing or skipping pages.
-
-## `risk_mapping` (`RiskMapping`)
-
-Every finding carries a `risk` description, looked up by `finding_type` in the
-`risk_mapping` section of `wess/config/default.yaml`. It is a regular
-`ScanConfig` section: a `--config` file can reword findings, `show-config`
-prints it, and the merged result is validated against `RiskMapping` before a
-scan reports anything — every key the model declares must be present with a
-non-empty string, unknown keys are rejected, and violations abort with exit
-code 2 rather than degrading the report. The `default` key supplies the text
-for any finding type the section does not name.
-
-| Field | Type | Default | Impact |
-|---|---|---|---|
-| `secret_key` | str | see `wess/config/default.yaml` | Risk text for `secret_key` findings. |
-| `secret_value` | str | see `wess/config/default.yaml` | Risk text for `secret_value` findings. |
-| `secret_placeholder` | str | see `wess/config/default.yaml` | Risk text for `secret_placeholder` findings (demoted vendor-documented placeholder values). |
-| `vuln_header` | str | see `wess/config/default.yaml` | Risk text for `vuln_header` findings. |
-| `vuln_path` | str | see `wess/config/default.yaml` | Risk text for `vuln_path` findings. |
-| `cve_match` | str | see `wess/config/default.yaml` | Risk text for `cve_match` findings. |
-| `storage_secret` | str | see `wess/config/default.yaml` | Risk text for `storage_secret` findings. |
-| `cookie_flags` | str | see `wess/config/default.yaml` | Risk text for `cookie_flags` findings. |
-| `service_worker` | str | see `wess/config/default.yaml` | Risk text for `service_worker` findings. |
-| `push_subscription` | str | see `wess/config/default.yaml` | Risk text for `push_subscription` findings. |
-| `token_analysis` | str | see `wess/config/default.yaml` | Risk text for `token_analysis` findings. |
-| `storage_quota` | str | see `wess/config/default.yaml` | Risk text for `storage_quota` findings. |
-| `beacon_exposure` | str | see `wess/config/default.yaml` | Risk text for `beacon_exposure` findings. |
-| `cross_tab_leak` | str | see `wess/config/default.yaml` | Risk text for `cross_tab_leak` findings. |
-| `wildcard_postmessage` | str | see `wess/config/default.yaml` | Risk text for `wildcard_postmessage` findings. |
-| `url_secret` | str | see `wess/config/default.yaml` | Risk text for `url_secret` findings. |
-| `default` | str | see `wess/config/default.yaml` | Risk text for any finding type the section does not name. |

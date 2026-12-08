@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock
 
+from wess.config.defaults import engine_section_model
 from wess.config.models import SecretPatterns, WalkerConfig
 from wess.core.walker import build_walker_script, walk_and_match
 
@@ -18,7 +19,7 @@ def walker_cfg(**overrides: Any) -> WalkerConfig:
 
 
 def secret_cfg(**overrides: Any) -> SecretPatterns:
-    return SecretPatterns._from_default_config(overrides)
+    return engine_section_model("secrets", SecretPatterns, overrides=overrides)
 
 
 def make_page(findings: list[dict[str, Any]] | None = None) -> AsyncMock:

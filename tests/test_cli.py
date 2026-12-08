@@ -13,7 +13,7 @@ import yaml
 from typer.testing import CliRunner
 
 from wess.cli.app import app
-from wess.config.defaults import load_default_config_data
+from wess.config.defaults import load_engine_default_data
 
 runner = CliRunner()
 
@@ -26,7 +26,6 @@ class TestShowConfig:
         assert data["target_url"] == ""
         assert data["timeout_seconds"] == 30
         assert data["walker"]["max_depth"] == 8
-        assert "Server" in data["network"]["fingerprint_headers"]
         assert data["cli"]["scan"]["output_format"] == "console"
         assert data["cli"]["sync_cache"] == {"source": "all", "fresh": False}
 
@@ -41,7 +40,8 @@ class TestShowConfig:
 
     def test_bad_config_exits_2(self, tmp_path: Path) -> None:
         p = tmp_path / "bad.yaml"
-        p.write_text("target_url: https://x\nsecrets:\n  key_patterns: ['(?P<n>x)']\n")
+        # ``secrets`` is engine data: naming it in a user file is a hard error.
+        p.write_text("target_url: https://x\nsecrets:\n  key_patterns: ['token']\n")
         result = runner.invoke(app, ["show-config", "--config", str(p)])
         assert result.exit_code == 2
         assert "config error" in result.output
@@ -69,10 +69,12 @@ class TestScanFlagWiring:
             result = runner.invoke(app, ["scan", "https://example.com"])
         assert result.exit_code == 2
 
-    def test_incomplete_risk_mapping_exits_2(self, write_default_config: Any) -> None:
-        data = load_default_config_data()
+    def test_incomplete_risk_mapping_exits_2(self, redirect_engine_config: Any, tmp_path: Path) -> None:
+        data = load_engine_default_data()
         data["risk_mapping"] = {"secret_key": "only one key"}  # every key is required, non-empty
-        write_default_config(data)
+        p = tmp_path / "engine.yaml"
+        p.write_text(yaml.safe_dump(data))
+        redirect_engine_config(p)
         with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
             result = runner.invoke(app, ["scan", "https://example.com"])
         assert result.exit_code == 2
@@ -82,7 +84,7 @@ class TestScanFlagWiring:
     def test_url_and_flags_merged_into_config(self) -> None:
         result, mock_scan = self._scan("--timeout", "9", "--request-delay", "250", "--max-depth", "5")
         assert result.exit_code == 0
-        cfg = mock_scan.call_args.args[0]
+        cfg = mock_scan.call_args.args[0].scan
         assert cfg.target_url == "https://example.com"
         assert cfg.timeout_seconds == 9
         assert cfg.request_delay_ms == 250
@@ -90,32 +92,32 @@ class TestScanFlagWiring:
 
     def test_headless_flag(self) -> None:
         _result, mock_scan = self._scan("--no-headless")
-        assert mock_scan.call_args.args[0].headless is False
+        assert mock_scan.call_args.args[0].scan.headless is False
 
     def test_active_flag(self) -> None:
         _result, mock_scan = self._scan("--active")
-        assert mock_scan.call_args.args[0].active is True
+        assert mock_scan.call_args.args[0].scan.active is True
 
     def test_output_dir_flag(self, tmp_path: Path) -> None:
         _result, mock_scan = self._scan("--output", str(tmp_path / "reports"))
-        assert mock_scan.call_args.args[0].output_dir == tmp_path / "reports"
+        assert mock_scan.call_args.args[0].scan.output_dir == tmp_path / "reports"
 
     def test_output_format_flag(self) -> None:
         for fmt in ("console", "csv", "json", "html"):
             _result, mock_scan = self._scan("--output-format", fmt)
-            assert mock_scan.call_args.args[0].cli.scan.output_format == fmt
+            assert mock_scan.call_args.args[0].scan.cli.scan.output_format == fmt
 
     def test_output_format_default_is_console(self) -> None:
         _result, mock_scan = self._scan()
-        assert mock_scan.call_args.args[0].cli.scan.output_format == "console"
+        assert mock_scan.call_args.args[0].scan.cli.scan.output_format == "console"
 
     def test_min_confidence_flag(self) -> None:
         _result, mock_scan = self._scan("--min-confidence", "0.6")
-        assert mock_scan.call_args.args[0].cli.scan.min_confidence == 0.6
+        assert mock_scan.call_args.args[0].scan.cli.scan.min_confidence == 0.6
 
     def test_min_confidence_default_is_zero(self) -> None:
         _result, mock_scan = self._scan()
-        assert mock_scan.call_args.args[0].cli.scan.min_confidence == 0.0
+        assert mock_scan.call_args.args[0].scan.cli.scan.min_confidence == 0.0
 
     def test_min_confidence_out_of_range_exits_2(self) -> None:
         result, mock_scan = self._scan("--min-confidence", "1.5")
@@ -127,20 +129,20 @@ class TestScanFlagWiring:
         p.write_text("timeout_seconds: 42\n")
         result, mock_scan = self._scan("--config", str(p))
         assert result.exit_code == 0
-        assert mock_scan.call_args.args[0].timeout_seconds == 42
+        assert mock_scan.call_args.args[0].scan.timeout_seconds == 42
 
     def test_bad_config_file_exits_2(self, tmp_path: Path) -> None:
         p = tmp_path / "bad.yaml"
-        p.write_text("secrets:\n  entropy_threshold: -1\n", encoding="utf-8")
+        p.write_text("storage:\n  quota_usage_threshold: 1.5\n", encoding="utf-8")
         result = runner.invoke(app, ["scan", "https://example.com", "--config", str(p)])
         assert result.exit_code == 2
         assert "config validation failed" in result.output
-        assert "entropy_threshold" in result.output
+        assert "quota_usage_threshold" in result.output
 
     def test_multiple_violations_all_printed_and_scan_not_started(self, tmp_path: Path) -> None:
         p = tmp_path / "bad.yaml"
         p.write_text(
-            "timeout_seconds: -1\nwalker:\n  max_depth: 99\nsecrets:\n  entropy_threshold: 12\n",
+            "timeout_seconds: -1\nwalker:\n  max_depth: 99\nstorage:\n  quota_usage_threshold: 1.5\n",
             encoding="utf-8",
         )
         with patch("wess.cli.app.run_scan", new_callable=AsyncMock) as mock_scan:
@@ -149,7 +151,7 @@ class TestScanFlagWiring:
         assert "3 violation(s)" in result.output
         assert "timeout_seconds" in result.output
         assert "max_depth" in result.output
-        assert "entropy_threshold" in result.output
+        assert "quota_usage_threshold" in result.output
         assert "No scan was started" in result.output
         mock_scan.assert_not_awaited()
 
@@ -178,21 +180,21 @@ class TestScanFlagWiring:
 
     def test_no_storage_flag(self) -> None:
         _result, mock_scan = self._scan("--no-storage")
-        assert mock_scan.call_args.args[0].storage.enabled is False
+        assert mock_scan.call_args.args[0].scan.storage.enabled is False
 
     def test_storage_flag_untouched_keeps_config(self) -> None:
         _result, mock_scan = self._scan()
-        assert mock_scan.call_args.args[0].storage.enabled is True
+        assert mock_scan.call_args.args[0].scan.storage.enabled is True
 
     def test_storage_surface_flag_replaces_surfaces(self) -> None:
         _result, mock_scan = self._scan("--storage-surface", "cookies", "--storage-surface", "quota")
-        assert mock_scan.call_args.args[0].storage.surfaces == ["cookies", "quota"]
+        assert mock_scan.call_args.args[0].scan.storage.surfaces == ["cookies", "quota"]
 
     def test_storage_surface_flag_overrides_config_file(self, tmp_path: Path) -> None:
         p = tmp_path / "c.yaml"
         p.write_text("storage:\n  surfaces: [cookies]\n", encoding="utf-8")
         _result, mock_scan = self._scan("--config", str(p), "--storage-surface", "posture")
-        assert mock_scan.call_args.args[0].storage.surfaces == ["posture"]
+        assert mock_scan.call_args.args[0].scan.storage.surfaces == ["posture"]
 
     def test_unknown_storage_surface_exits_2(self) -> None:
         result, mock_scan = self._scan("--storage-surface", "quota_probe")
@@ -212,7 +214,6 @@ class TestSyncCache:
         result = runner.invoke(app, ["sync-cache", "--help"])
         assert result.exit_code == 0
         assert "--source" in result.output
-        assert "--db-path" in result.output
 
 
 class TestHelp:

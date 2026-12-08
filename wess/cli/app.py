@@ -6,7 +6,7 @@ Commands:
                 [--max-depth N] [--output-format console|csv|json|html]
                 [-v] [-vv]
     wess show-config [--config PATH]
-    wess sync-cache [--source nvd|github-advisory|osv|all] [--db-path PATH]
+    wess sync-cache [--source nvd|github-advisory|osv|all]
                 [--config PATH] [--fresh/--no-fresh]
 
 Every option below declares the single configuration key it overrides in its
@@ -31,8 +31,8 @@ import yaml
 from rich.console import Console
 
 from wess.config.defaults import ConfigError, set_dotted
-from wess.config.loading import load_config
-from wess.config.models import OUTPUT_FORMATS, ScanConfig
+from wess.config.loading import load_config, load_engine_config
+from wess.config.models import OUTPUT_FORMATS, AppConfig, EngineConfig, ScanConfig
 from wess.core.orchestrator import run_scan
 from wess.utils.logging import setup_logging
 
@@ -110,6 +110,21 @@ def _load_or_exit(
             out.print("[dim]Fix the values above and re-run. No scan was started.[/dim]")
         else:
             out.print(f"[bold red]config error:[/bold red] {e}")
+        raise typer.Exit(code=2) from None
+
+
+def _load_engine_or_exit(console: Console) -> EngineConfig:
+    """Load the engine config, printing a clear error and exiting 2 if invalid.
+
+    The engine config (``wess/config/engine.yaml``) is a shipped asset, so a
+    validation failure here is a maintainer bug rather than a user typo — but
+    it still gets a clean message instead of a traceback.  Engine values are
+    never user-overridable, so there are no per-field violations to enumerate.
+    """
+    try:
+        return load_engine_config()
+    except ConfigError as e:
+        console.print(f"[bold red]engine config error:[/bold red] {e}")
         raise typer.Exit(code=2) from None
 
 
@@ -204,8 +219,10 @@ def scan(
     # Validate every configuration value (one merge + validate pass) before
     # any scan work starts.
     cfg = _load_or_exit(config, overrides, console, report_violations=True)
+    engine = _load_engine_or_exit(console)
+    app_cfg = AppConfig(scan=cfg, engine=engine)
 
-    code = asyncio.run(run_scan(cfg, console))
+    code = asyncio.run(run_scan(app_cfg, console))
     raise typer.Exit(code=code)
 
 
@@ -235,14 +252,9 @@ def sync_cache(
         ),
         ConfigKey("cli.sync_cache.source"),
     ] = None,
-    db_path: Annotated[
-        Path | None,
-        typer.Option("--db-path", help="Custom path to the CVE cache database."),
-        ConfigKey("cache.db_path"),
-    ] = None,
     config: Annotated[
         Path | None,
-        typer.Option("--config", help="Path to YAML config file (tunes cache.sync feed settings)."),
+        typer.Option("--config", help="Path to YAML config file."),
     ] = None,
     fresh: Annotated[
         bool | None,
@@ -264,7 +276,7 @@ def sync_cache(
 
     Which feeds to run and whether to resume come from the ``cli.sync_cache``
     section; endpoints, page sizes, inter-page delays and retry budgets come
-    from ``cache.sync`` (see ``wess show-config`` or --config).
+    from the engine config (the ``cache.sync`` section of ``engine.yaml``).
     """
     from rich.table import Table
 
@@ -274,11 +286,12 @@ def sync_cache(
     console = setup_logging(verbose)
     overrides = _config_overrides(sync_cache, locals())
     cfg = _load_or_exit(config, overrides, console)
+    engine = _load_engine_or_exit(console)
     # CliSyncCacheSettings already restricts the value to CVE_SOURCES, which is
     # exactly the SyncSource literal in wess.db.sync.
     sync_source = cast("SyncSource", cfg.cli.sync_cache.source)
 
-    db_path_resolved = cfg.cache.db_path
+    db_path_resolved = engine.cache.db_path
     try:
         db = CveDatabase(db_path_resolved)
     except Exception as e:
@@ -287,9 +300,10 @@ def sync_cache(
 
     sync = CveSync(
         db,
-        api_key=cfg.cache.nvd_api_key,
-        timeout=float(cfg.cache.sync_timeout_seconds),
-        feed=cfg.cache.sync,
+        api_key=engine.cache.nvd_api_key,
+        timeout=float(engine.cache.sync_timeout_seconds),
+        feed=engine.cache.sync,
+        sync_engine=engine.sync,
     )
 
     def progress(src: str, page: int, total: int | None, done: bool) -> None:
@@ -314,7 +328,7 @@ def sync_cache(
                     if src == "nvd" and point[0] is not None:
                         console.print(
                             f"[yellow]resuming {src} from startIndex={point[0]} "
-                            f"(page {point[0] // cfg.cache.sync.nvd.page_size + 1})[/yellow]"
+                            f"(page {point[0] // engine.cache.sync.nvd.page_size + 1})[/yellow]"
                         )
                     elif src == "osv" and point[0] is not None:
                         console.print(f"[yellow]resuming {src} from ecosystem {point[0] + 1}[/yellow]")

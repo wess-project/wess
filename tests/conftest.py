@@ -20,7 +20,7 @@ import pytest
 import yaml
 
 from wess.config import defaults
-from wess.config.loading import load_config
+from wess.config.loading import load_config, load_engine_config
 from wess.config.models import RiskMapping, ScanConfig
 
 PAGES_DIR = Path(__file__).parent / "fixtures" / "pages"
@@ -65,6 +65,23 @@ def write_default_config(redirect_default_config: Callable[[Path], Path], tmp_pa
 
 
 @pytest.fixture
+def redirect_engine_config(monkeypatch: pytest.MonkeyPatch):
+    """Return a helper that points the engine-config loader at *path* and returns it.
+
+    The engine twin of :func:`redirect_default_config`: it patches
+    ``ENGINE_CONFIG_PATH`` and clears the parse caches, so a redirected
+    engine.yaml is never served from a stale parse.
+    """
+
+    def redirect(path: Path) -> Path:
+        monkeypatch.setattr("wess.config.defaults.ENGINE_CONFIG_PATH", path)
+        defaults.reset_config_caches()
+        return path
+
+    return redirect
+
+
+@pytest.fixture
 def make_cfg() -> Callable[..., ScanConfig]:
     """Return a builder for a validated ``ScanConfig``: shipped defaults + overrides.
 
@@ -87,8 +104,8 @@ def make_cfg() -> Callable[..., ScanConfig]:
 
 @pytest.fixture
 def risk_mapping() -> RiskMapping:
-    """The shipped risk mapping, loaded once per test for scanner injection."""
-    return RiskMapping._from_default_config()
+    """The shipped engine risk mapping, loaded once per test for scanner injection."""
+    return load_engine_config().risk_mapping
 
 
 @pytest.fixture(autouse=True)

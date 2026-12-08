@@ -97,7 +97,7 @@ wess/
     │   ├── quota_probe.test.js    # Node tests for the Quota inventory probe asset
     │   └── escapes_probe.test.js  # Node tests for the escape instrumentation + probe assets
     ├── test_config.py      # Config model + validation tests
-    ├── test_config_cache.py # CacheConfig + default.yaml parity
+    ├── test_config_cache.py # CacheEngine + engine.yaml parity
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
     ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
@@ -234,8 +234,9 @@ confidence 0.7 is listed above a `low` finding at confidence 0.9. Findings
 unknown to the severity scale sort last within their confidence order. All
 four formats list findings in this order.
 
-A value that exactly matches a documented placeholder (`secrets.placeholder_patterns`)
-is demoted to info level (confidence 0.3) instead of firing at full confidence.
+A value that exactly matches a documented placeholder (an engine-managed
+`placeholder_patterns` entry) is demoted to info level (confidence 0.3)
+instead of firing at full confidence.
 
 Posture findings — the observations the Posture surface collects (granted
 permissions, features blocked by the document's feature policy, an insecure
@@ -277,7 +278,7 @@ rather than the feed's; a CVE whose stored label is unrecognised (for example
 
 Every finding carries a `risk` field describing what the risk related to
 the finding is. The text is looked up from the `risk_mapping` section of
-`wess/config/default.yaml` by `finding_type` (see below). All four formats render it: the console
+`wess/config/engine.yaml` by `finding_type` (see below). All four formats render it: the console
 prints a `risk:` line per finding, CSV adds a `risk` column, JSON includes
 a `risk` key, and HTML adds a `Risk` table column.
 
@@ -347,7 +348,7 @@ empty `findings`/`postureFindings` arrays.
 
 ### Risk mapping
 
-The `risk_mapping` section of `wess/config/default.yaml` maps each finding
+The `risk_mapping` section of `wess/config/engine.yaml` maps each finding
 type to a risk description:
 
 ```yaml
@@ -363,14 +364,14 @@ risk_mapping:
   default: "A security finding was detected; review the detail and location ..."
 ```
 
-The section is a flat finding type → risk text map, validated together with
-the rest of the config against `wess/config/models.py:RiskMapping`. Every
+The section is a flat finding type → risk text map, validated with the
+engine config against `wess/config/models.py:RiskMapping`. Every
 key it declares is mandatory: a missing or empty entry aborts the scan with
 exit code 2 rather than reporting findings without a risk. `default` is the
 description used for any finding type the section does not name; add a key
-for a new finding type to give it its own text. It is a regular `ScanConfig`
-section, so a `--config` file can reword findings and
-`wess show-config` prints it.
+for a new finding type to give it its own text. It is engine-managed data,
+not a user knob: a `--config` file cannot reword findings and
+`wess show-config` does not print it.
 
 For non-console formats, the report is written to a file in `--output`
 (default: `./reports`) with the name:
@@ -415,22 +416,21 @@ uv run wess sync-cache --source nvd
 uv run wess sync-cache --source github-advisory
 uv run wess sync-cache --source osv
 uv run wess sync-cache --source all          # default
-uv run wess sync-cache --source nvd --db-path /tmp/my-cache.db
-uv run wess sync-cache --config feed-tuning.yaml
 ```
 
 | Option | Description |
 |---|---|
 | `--source SOURCE` | `nvd`, `github-advisory`, `osv`, or `all` (default) |
-| `--db-path PATH` | Override the cache DB path (default: `~/.wess/cve_cache.db`) |
-| `--config PATH` | YAML config file; feeds the `cache.sync` tuning knobs below (partial sections are merged field by field, see [docs/config.md](docs/config.md)) |
+| `--config PATH` | YAML config file; partial sections are merged field by field over the shipped defaults (see [docs/config.md](docs/config.md)) |
 | `--fresh` | Start from the first page and discard any stored resume checkpoint |
 | `-v` / `-vv` | Increase log verbosity |
 
 `--source` and `--fresh` are configured by `cli.sync_cache` in
-`wess/config/default.yaml`, and `--db-path` by the `cache` section, so a
-`--config` file sets them too; `-v` stays per-run. Not passing `--source` lets
-`cli.sync_cache.source` from the file win over the shipped `all`.
+`wess/config/default.yaml`, so a `--config` file sets them too; `-v` stays
+per-run. Not passing `--source` lets `cli.sync_cache.source` from the file
+win over the shipped `all`.  The cache DB path and feed tuning live in the
+engine config (the `cache` section of `wess/config/engine.yaml`), not in a
+`--config` file.
 
 **Progress output.** Each page is announced twice: once as it starts
 (`nvd: downloading page 3 (…25000 results) …`) and once when it has been
@@ -457,30 +457,12 @@ not re-downloaded (for OSV, per ecosystem dump: the interrupted dump is
 re-downloaded, completed ones are skipped).
 
 Endpoints, page sizes, per-page sleeps and both retry schedules are
-configuration, under `cache.sync` (full field list:
-[docs/config.md](docs/config.md#cachesync-syncfeedsettings)):
-
-```yaml
-# feed-tuning.yaml — everything omitted keeps its shipped default
-cache:
-  nvd_api_key: "..."          # raises the NVD rate limit 5→50 req per 30 s
-  sync:
-    nvd:
-      page_size: 500          # more, smaller requests → finer resume points
-      sleep_no_key_seconds: 6.0
-      sleep_with_key_seconds: 0.6
-    github:
-      sleep_seconds: 60.0
-    osv:
-      sleep_seconds: 1.0
-    backoff_base_seconds: 6.0
-    backoff_max_retries: 5
-```
-
-Bad values (a page size below 1, a negative delay) or unknown keys abort with
+engine-managed: the `cache.sync` section of `wess/config/engine.yaml`
+(maintainer-managed — a `--config` file cannot reach them).  Bad values
+(a page size below 1, a negative delay) or unknown keys there abort with
 exit code 2 and name the offending field, e.g. `cache.sync.nvd.page_size`.
 
-By default, re-running `sync-cache` against the same `--db-path` picks up
+By default, re-running `sync-cache` against the same cache DB picks up
 where the last run left off: NVD resumes from the stored `startIndex`,
 GitHub Advisory from the stored `rel="next"` cursor, OSV skips the
 ecosystems already completed. The CLI prints a `resuming …` line when it
@@ -544,16 +526,6 @@ timeout_seconds: 60
 request_delay_ms: 1000
 headless: false
 output_dir: /tmp/wess-reports
-secrets:
-  entropy_threshold: 4.5
-  entropy_min_length: 12
-  key_patterns:
-    - "(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"
-  value_patterns:
-    - "ghp_[A-Za-z0-9]{36}"
-    - "AKIA[A-Z0-9]{16}"
-  exclusions:
-    - "placeholder"
 walker:
   max_depth: 8
   max_properties_per_level: 1000
@@ -583,9 +555,9 @@ not, so the file's value is used. Config-file values override the shipped
 defaults. Unknown keys in the config file are rejected (Pydantic
 `extra="forbid"`), and so is a field the schema does not have.
 
-For a per-field reference — what each `secrets`, `network`, `walker`, `storage`, `cache`
-(including the nested `cache.sync` feed-tuning) and `cli` field does and how it
-affects performance — see [`docs/config.md`](docs/config.md).
+For a per-field reference — what each `walker`, `storage` and
+`cli` field does and how it affects performance — see
+[`docs/config.md`](docs/config.md).
 
 Configuration is merged **field by field**: defaults, then the config file,
 then CLI flags. A section you provide only changes the fields you name — a
@@ -615,10 +587,6 @@ Constraints enforced per field:
 | `request_delay_ms` | integer >= 0 |
 | `output_dir` | writable path (created if missing) |
 | `user_agent` | non-empty string |
-| `secrets.key_patterns` / `value_patterns` / `exclusions` | JS-compatible regex (no Python-only syntax) |
-| `secrets.entropy_threshold` | number > 0 and <= 8 |
-| `secrets.entropy_min_length` | integer > 0 |
-| `network.capture_body_preview_bytes` | integer > 0 |
 | `walker.max_depth` | integer > 0 and <= 32 |
 | `walker.max_properties_per_level` | integer > 0 |
 | `storage.surfaces` | subset of the shipped surfaces (currently: `cookies`, `web_storage`, `indexeddb`, `cache`, `opfs`, `service_worker`, `push`, `posture`, `quota`, `beacon`, `cross_tab`, and `postmessage`) |
@@ -668,7 +636,7 @@ Constraints enforced per field:
        no finding is produced.
 5. **Vulnerability matching** — The captured network records are matched
    against the `network` configuration:
-   - **Header fingerprinting** — each configured `fingerprint_headers`
+   - **Header fingerprinting** — each `fingerprint_headers`
      value is parsed for a product/version pair: slash form
      (`Server: Apache/2.4.49 (Ubuntu)` → product `Apache`, version
      `2.4.49`), spaced form (`X-Generator: Drupal 9.5.11`,
@@ -683,7 +651,7 @@ Constraints enforced per field:
      `Liferay-Portal`, `X-CF-Powered-By`, and `X-Turbo-Powered-By` are
      inspected.
    - **Suspicious paths** — each request URL is searched against the
-     configured `suspicious_paths` regexes (e.g. `/wp-admin`, `/\.env`,
+     `suspicious_paths` regexes (e.g. `/wp-admin`, `/\.env`,
      `/.svn`, `/phpinfo`, `/xmlrpc.php`, `/server-status`,
      `/credentials.json`). A match yields a `vuln_path` finding (medium,
      confidence 0.7); the first matching pattern wins per record. The

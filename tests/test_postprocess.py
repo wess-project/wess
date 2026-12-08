@@ -13,6 +13,7 @@ import base64
 import json
 from typing import Any
 
+from wess.config.defaults import engine_section_model
 from wess.config.models import RiskMapping, SecretPatterns
 from wess.core.network import NetworkRecord
 from wess.core.scanner.postprocess import (
@@ -28,7 +29,7 @@ from wess.core.scanner.secret_match import SecretMatcher
 
 
 def make_secrets(**overrides: Any) -> SecretPatterns:
-    return SecretPatterns._from_default_config(overrides)
+    return engine_section_model("secrets", SecretPatterns, overrides=overrides)
 
 
 def b64url(obj: Any) -> str:

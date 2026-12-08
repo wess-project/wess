@@ -38,7 +38,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from wess.config.models import NetworkConfig, RiskMapping
+from wess.config.models import NetworkEngine, RiskMapping
 from wess.core.cve import CveDetail
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library
@@ -220,7 +220,7 @@ def _is_adjacent(row: CveRow, version: str) -> bool:
 class VulnMatcher:
     """Runs the v0.2 vulnerability checks over captured network records."""
 
-    def __init__(self, config: NetworkConfig, db: CveDatabase | None = None, *, risk_mapping: RiskMapping) -> None:
+    def __init__(self, config: NetworkEngine, db: CveDatabase | None = None, *, risk_mapping: RiskMapping) -> None:
         self._config = config
         self._db = db
         self._risk_mapping = risk_mapping

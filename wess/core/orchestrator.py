@@ -36,7 +36,7 @@ from typing import Any
 
 from rich.console import Console
 
-from wess.config.models import ScanConfig
+from wess.config.models import AppConfig
 from wess.core.browser import BrowserController
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
@@ -105,17 +105,26 @@ def _write_report(output_dir: Path, filename: str, content: str, console: Consol
     return path
 
 
-async def run_scan(config: ScanConfig, console: Console) -> int:
-    """Run a full scan of config.target_url. Returns the process exit code.
+async def run_scan(app_config: AppConfig, console: Console) -> int:
+    """Run a full scan of the target. Returns the process exit code.
+
+    *app_config* composes the user config (``app_config.scan``: target,
+    surfaces) with the engine config (``app_config.engine``: probe bounds,
+    secret-detection patterns, posture name lists, binary content-type
+    gating).  The body
+    destructures it into ``config`` and ``engine`` so each layer is read from
+    its own source.
 
     ``config.cli.scan.output_format`` selects the result rendering: "console"
     prints to *console*; "csv", "json", "html" write a report file named
     ``<timestamp>-scan-report.<format>`` into ``config.output_dir``.
 
-    ``config.risk_mapping`` supplies every finding's ``risk`` text; it is
-    validated with the rest of the config before the scan starts, so no
+    ``engine.risk_mapping`` supplies every finding's ``risk`` text; it is
+    validated with the engine config before the scan starts, so no
     scanner reads a file while the scan runs.
     """
+    config = app_config.scan
+    engine = app_config.engine
     url = config.target_url
     output_format = config.cli.scan.output_format
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
@@ -131,12 +140,12 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
 
     # Open the CVE cache (offline lookups only). A missing cache is the
     # normal pre-sync state: the scan continues without CVE data.
-    cve_db = open_cve_db(config.cache.db_path)
+    cve_db = open_cve_db(engine.cache.db_path)
 
     try:
         async with ctrl:
             # Attach network capture BEFORE navigation so no request is missed.
-            interceptor = NetworkInterceptor(config.network)
+            interceptor = NetworkInterceptor(engine.network)
             interceptor.attach(ctrl.page)
 
             # Escape-surface instrumentation (the plan's "where stored data
@@ -146,7 +155,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # the boundary.  Installed only when an escape surface is enabled:
             # a scan that audits no escape never patches the page.
             if config.storage.enabled and escape_probe_enabled(config.storage):
-                await ctrl.add_init_script(build_escapes_init_script())
+                await ctrl.add_init_script(build_escapes_init_script(engine.probe_limits))
 
             await ctrl.navigate(url)
             title = await ctrl.title()
@@ -154,8 +163,8 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             log.warning("captured %d network record(s)", len(interceptor.records))
 
             # JS object graph traversal + secret matching (in-browser).
-            raw_findings = await walk_and_match(ctrl.page, config.walker, config.secrets)
-            findings = SecretScanner(config.risk_mapping).scan(raw_findings)
+            raw_findings = await walk_and_match(ctrl.page, config.walker, engine.secrets)
+            findings = SecretScanner(engine.risk_mapping).scan(raw_findings)
             posture_findings: list[PostureFinding] = []
             # Raw findings of the surfaces the lazy second-probe pass
             # re-probes (Web Storage, IndexedDB, Cache API, OPFS, cookies):
@@ -165,7 +174,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             first_pass_raw: list[dict[str, Any]] = []
 
             # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
-            vuln_matcher = VulnMatcher(config.network, db=cve_db, risk_mapping=config.risk_mapping)
+            vuln_matcher = VulnMatcher(engine.network, db=cve_db, risk_mapping=engine.risk_mapping)
             findings.extend(vuln_matcher.match(interceptor.records))
 
             # JS library inventory: name + version from the captured script
@@ -185,9 +194,9 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # IPC boundary. Same-origin frames share their origin's storage,
             # so each origin is probed once (see probe_web_storage).
             if config.storage.enabled and "web_storage" in config.storage.surfaces:
-                ws_raw = await probe_web_storage(ctrl.page, config.secrets)
+                ws_raw = await probe_web_storage(ctrl.page, engine.secrets, engine.probe_limits)
                 first_pass_raw.extend(ws_raw)
-                findings.extend(StorageScanner(config.risk_mapping).scan(ws_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(ws_raw))
 
             # IndexedDB probe (in-browser, per frame): a read-only bounded
             # walk of every database and object store — record keys, record
@@ -195,9 +204,9 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # presence — matched in-browser with the spliced JS matcher
             # (see probe_indexeddb).
             if config.storage.enabled and "indexeddb" in config.storage.surfaces:
-                idb_raw = await probe_indexeddb(ctrl.page, config.secrets)
+                idb_raw = await probe_indexeddb(ctrl.page, engine.secrets, engine.probe_limits)
                 first_pass_raw.extend(idb_raw)
-                findings.extend(StorageScanner(config.risk_mapping).scan(idb_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(idb_raw))
 
             # Cache API probe (in-browser, per frame): keys-first
             # enumeration of every cache — cached request URL paths and
@@ -205,18 +214,18 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # body excerpts under a byte cap — matched in-browser with the
             # spliced JS matcher (see probe_cache_api).
             if config.storage.enabled and "cache" in config.storage.surfaces:
-                cache_raw = await probe_cache_api(ctrl.page, config.secrets, config.network)
+                cache_raw = await probe_cache_api(ctrl.page, engine.secrets, engine.network, engine.probe_limits)
                 first_pass_raw.extend(cache_raw)
-                findings.extend(StorageScanner(config.risk_mapping).scan(cache_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(cache_raw))
 
             # OPFS probe (in-browser, per frame): a recursive, budget- and
             # depth-capped walk of the origin-private file system —
             # text-ish file contents under a byte cap — matched in-browser
             # with the spliced JS matcher (see probe_opfs).
             if config.storage.enabled and "opfs" in config.storage.surfaces:
-                opfs_raw = await probe_opfs(ctrl.page, config.secrets)
+                opfs_raw = await probe_opfs(ctrl.page, engine.secrets, engine.probe_limits)
                 first_pass_raw.extend(opfs_raw)
-                findings.extend(StorageScanner(config.risk_mapping).scan(opfs_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(opfs_raw))
 
             # Service Worker probe (in-browser, per frame): the origin's
             # service worker registrations — enumerated as findings, the
@@ -224,16 +233,16 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # fetched and scanned as JS with the spliced matcher (see
             # probe_service_worker).
             if config.storage.enabled and "service_worker" in config.storage.surfaces:
-                sw_raw = await probe_service_worker(ctrl.page, config.secrets)
-                findings.extend(StorageScanner(config.risk_mapping).scan(sw_raw))
+                sw_raw = await probe_service_worker(ctrl.page, engine.secrets, engine.probe_limits)
+                findings.extend(StorageScanner(engine.risk_mapping).scan(sw_raw))
 
             # Push probe (in-browser, per frame): the push subscriptions
             # hanging off the origin's service worker registrations — the
             # endpoint (a bearer-like URL) reported as a finding, VAPID
             # applicationServerKey presence noted (see probe_push).
             if config.storage.enabled and "push" in config.storage.surfaces:
-                push_raw = await probe_push(ctrl.page, config.secrets)
-                findings.extend(StorageScanner(config.risk_mapping).scan(push_raw))
+                push_raw = await probe_push(ctrl.page, engine.secrets, engine.probe_limits)
+                findings.extend(StorageScanner(engine.risk_mapping).scan(push_raw))
 
             # Escape probe (in-browser, per frame): reads the recordings the
             # pre-navigation instrumentation accumulated from document start —
@@ -243,8 +252,8 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # matcher (see probe_escapes).  Not part of the lazy-pass baseline:
             # the recordings are read once, after the walk.
             if config.storage.enabled and escape_probe_enabled(config.storage):
-                escapes_raw = await probe_escapes(ctrl.page, config.secrets, config.storage)
-                findings.extend(StorageScanner(config.risk_mapping).scan(escapes_raw))
+                escapes_raw = await probe_escapes(ctrl.page, engine.secrets, config.storage, engine.probe_limits)
+                findings.extend(StorageScanner(engine.risk_mapping).scan(escapes_raw))
 
             # Client-side storage audit (cookies), after the page has
             # populated its storage: cookies([url]) covers every cookie the
@@ -260,10 +269,10 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                     inspect_set_cookie_headers(interceptor.records),
                     url,
                     config.storage,
-                    config.secrets,
+                    engine.secrets,
                 )
                 first_pass_raw.extend(cookie_raw)
-                findings.extend(StorageScanner(config.risk_mapping).scan(cookie_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(cookie_raw))
 
             # Lazy/SPA second-probe pass (plan Goal #5): the initial
             # snapshot ran right after the page settled, but SPAs write
@@ -275,7 +284,9 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # in its detail.  The findings join the same post-processing
             # (elevation, dedup, correlation) as every other surface.
             if config.storage.enabled and config.storage.lazy_probe_enabled:
-                second_raw = await probe_lazy_storage(ctrl.page, config.secrets, config.network, config.storage)
+                second_raw = await probe_lazy_storage(
+                    ctrl.page, engine.secrets, engine.network, config.storage, engine.probe_limits
+                )
                 if "cookies" in config.storage.surfaces:
                     second_raw.extend(
                         audit_cookies(
@@ -284,7 +295,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                             inspect_set_cookie_headers(interceptor.records),
                             url,
                             config.storage,
-                            config.secrets,
+                            engine.secrets,
                         )
                     )
                 lazy_raw = diff_lazy_findings(first_pass_raw, second_raw)
@@ -293,7 +304,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                         "lazy second probe: %d finding(s) written or changed after the initial snapshot",
                         len(lazy_raw),
                     )
-                findings.extend(StorageScanner(config.risk_mapping).scan(lazy_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(lazy_raw))
 
             # Quota/persistence inventory (in-browser, per origin): the
             # origin's storage usage-vs-quota and persistent-bucket state as
@@ -303,7 +314,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             inventory = InventoryResult([], {}, "")
             if config.storage.enabled and config.storage.quota_enabled and "quota" in config.storage.surfaces:
                 inventory = await probe_inventory(ctrl.page, config.storage.quota_usage_threshold)
-                findings.extend(StorageScanner(config.risk_mapping).scan(inventory.findings))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(inventory.findings))
 
             # Mark findings whose location points at a domain other than the
             # scan target's: network findings are located at the record URL
@@ -319,7 +330,7 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
             # slim observations (no severity or confidence); no permission is
             # ever requested or changed (see probe_posture).
             if config.storage.enabled and config.storage.posture_enabled and "posture" in config.storage.surfaces:
-                posture_raw = await probe_posture(ctrl.page)
+                posture_raw = await probe_posture(ctrl.page, engine.posture)
                 posture_findings.extend(build_posture_findings(posture_raw))
 
             # Phase 7: network-side JWT analysis, request-URL query-parameter
@@ -339,11 +350,11 @@ async def run_scan(config: ScanConfig, console: Console) -> int:
                         {origin for origin, granted in inventory.persisted.items() if granted},
                         inventory.main_origin,
                     )
-                matcher = SecretMatcher(config.secrets)
+                matcher = SecretMatcher(engine.secrets)
                 net_raw = analyze_network_tokens(interceptor.records, matcher)
                 url_raw = scan_url_query_params(interceptor.records, matcher)
-                findings.extend(StorageScanner(config.risk_mapping).scan(net_raw))
-                findings.extend(StorageScanner(config.risk_mapping).scan(url_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(net_raw))
+                findings.extend(StorageScanner(engine.risk_mapping).scan(url_raw))
                 findings = dedup_findings(findings)
                 findings = correlate_findings(findings, interceptor.records)
 

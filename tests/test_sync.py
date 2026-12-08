@@ -17,9 +17,11 @@ from typing import Any
 
 import httpx
 import pytest
+import yaml
 
-from wess.config.defaults import ConfigError, load_default_config_data
-from wess.config.models import CacheConfig, SyncFeedSettings
+from wess.config.defaults import load_engine_default_data
+from wess.config.loading import load_engine_config
+from wess.config.models import SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
 from wess.db.sync import (
     CveSync,
@@ -30,6 +32,10 @@ from wess.db.sync import (
     _parse_link_next,
     _severity_to_score,
 )
+
+#: Shipped engine config; the sync tests inject its feed-reference cap.
+_ENGINE = load_engine_config()
+_SYNC_CAP = _ENGINE.sync.max_feed_references
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -77,17 +83,29 @@ def make_sync(
 ) -> CveSync:
     """Build a CveSync with everything injected (mirrors the CLI wiring).
 
-    The uninteresting knobs come from the shipped ``default.yaml`` (same
+    The uninteresting knobs come from the shipped ``engine.yaml`` (same
     accessor library code uses); tests override only what they assert on.
     """
-    cache = CacheConfig._from_default_config()
+    cache = _ENGINE.cache
     return CveSync(
         db,
         api_key=cache.nvd_api_key if api_key is None else api_key,
         timeout=timeout if timeout is not None else float(cache.sync_timeout_seconds),
         feed=cache.sync if feed is None else feed,
         client=client,
+        sync_engine=_ENGINE.sync,
     )
+
+
+def _feed(overrides: dict[str, Any] | None = None) -> SyncFeedSettings:
+    """The shipped engine ``cache.sync`` feed settings with *overrides* deep-merged."""
+    data = _ENGINE.cache.sync.model_dump()
+    for key, value in (overrides or {}).items():
+        if isinstance(value, dict) and isinstance(data.get(key), dict):
+            data[key] = {**data[key], **value}
+        else:
+            data[key] = value
+    return SyncFeedSettings(**data)
 
 
 def _nvd_page(vulns: list[dict[str, Any]], total: int) -> dict[str, Any]:
@@ -280,7 +298,7 @@ class TestNvdSync:
             return httpx.Response(200, json=page1 if calls["n"] == 1 else page2)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd": {"page_size": 3}}))
+        sync = make_sync(db, client, feed=_feed({"nvd": {"page_size": 3}}))
         result = await sync.sync("nvd")
 
         assert result.error is None
@@ -1270,7 +1288,7 @@ class TestOsvSync:
             return httpx.Response(200, content=_osv_zip())
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config({"osv": {"base_url": "https://osv.internal.example.test/dumps"}})
+        feed = _feed({"osv": {"base_url": "https://osv.internal.example.test/dumps"}})
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("osv")
 
@@ -1294,7 +1312,7 @@ class TestOsvSync:
             return httpx.Response(200, content=_osv_zip())
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config({"osv": {"sleep_seconds": 4.25}})
+        feed = _feed({"osv": {"sleep_seconds": 4.25}})
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("osv")
 
@@ -1824,7 +1842,7 @@ class TestRateLimitWaits:
 
 
 # ---------------------------------------------------------------------------
-# Feed settings (config cache.sync) wiring
+# Feed settings (cache.sync in engine.yaml) wiring
 # ---------------------------------------------------------------------------
 
 
@@ -1845,7 +1863,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page(vulns, total=5))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"nvd": {"page_size": 2}}))
+        sync = make_sync(db, client, feed=_feed({"nvd": {"page_size": 2}}))
         result = await sync.sync("nvd")
 
         assert result.error is None
@@ -1861,7 +1879,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page([], total=0))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config(
+        feed = _feed(
             {"nvd": {"base_url": "https://nvd.internal.example.test/rest/json/cves/2.0"}},
         )
         sync = make_sync(db, client, feed=feed)
@@ -1878,7 +1896,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=[])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config(
+        feed = _feed(
             {"github": {"base_url": "https://gh.example.test/advisories", "page_size": 25}},
         )
         sync = make_sync(db, client, feed=feed)
@@ -1907,7 +1925,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page(vulns, total=5))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config({"nvd": {"page_size": 2, "sleep_no_key_seconds": 4.25}})
+        feed = _feed({"nvd": {"page_size": 2, "sleep_no_key_seconds": 4.25}})
         sync = make_sync(db, client, feed=feed)
         result = await sync.sync("nvd")
 
@@ -1936,7 +1954,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page(vulns, total=5))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config(
+        feed = _feed(
             {"nvd": {"page_size": 2, "sleep_no_key_seconds": 4.25, "sleep_with_key_seconds": 0.2}},
         )
         sync = make_sync(db, client, api_key="test-key", feed=feed)
@@ -1968,7 +1986,7 @@ class TestFeedSettings:
             return httpx.Response(200, json=[_gh_advisory("CVE-2024-0002", "lodash", "npm", "*")])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        feed = SyncFeedSettings._from_default_config(
+        feed = _feed(
             {"github": {"base_url": "https://gh.example.test/advisories", "sleep_seconds": 7.5}},
         )
         sync = make_sync(db, client, feed=feed)
@@ -1986,7 +2004,7 @@ class TestFeedSettings:
             return httpx.Response(429, text="rate limited")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"backoff_max_retries": 1}))
+        sync = make_sync(db, client, feed=_feed({"backoff_max_retries": 1}))
         result = await sync.sync("nvd")
 
         assert result.error is not None
@@ -2001,22 +2019,24 @@ class TestFeedSettings:
             raise httpx.ConnectError("connection refused")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        sync = make_sync(db, client, feed=SyncFeedSettings._from_default_config({"retry_max": 1}))
+        sync = make_sync(db, client, feed=_feed({"retry_max": 1}))
         result = await sync.sync("nvd")
 
         assert result.error is not None
         assert calls["n"] == 2
 
-    async def test_shipped_values_come_from_the_default_config_file(
-        self, db: CveDatabase, write_default_config
+    async def test_shipped_values_come_from_the_engine_config_file(
+        self, db: CveDatabase, tmp_path: Path, redirect_engine_config: Any
     ) -> None:
         # CveSync takes every knob as an argument, so the wiring that hands it
-        # the values from the shipped default.yaml (CacheConfig.from_default_config,
-        # as the CLI does) must actually carry a changed file through.
-        raw = load_default_config_data()
+        # the values from the shipped engine.yaml (load_engine_config's cache
+        # section, as the CLI does) must actually carry a changed file through.
+        raw = load_engine_default_data()
         raw["cache"]["sync"]["nvd"]["base_url"] = "https://nvd.from-config.test/rest/json/cves/2.0"
         raw["cache"]["sync"]["nvd"]["page_size"] = 1234
-        write_default_config(raw)
+        p = tmp_path / "engine.yaml"
+        p.write_text(yaml.safe_dump(raw))
+        redirect_engine_config(p)
 
         urls: list[str] = []
 
@@ -2025,37 +2045,19 @@ class TestFeedSettings:
             return httpx.Response(200, json=_nvd_page([], total=0))
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        cache = CacheConfig._from_default_config()
+        cache = load_engine_config().cache
         sync = CveSync(
             db,
             api_key=cache.nvd_api_key,
             timeout=float(cache.sync_timeout_seconds),
             feed=cache.sync,
             client=client,
+            sync_engine=_ENGINE.sync,
         )
         result = await sync.sync("nvd")
 
         assert result.error is None
         assert urls == ["https://nvd.from-config.test/rest/json/cves/2.0?resultsPerPage=1234&startIndex=0"]
-
-    def test_out_of_range_values_are_rejected(self) -> None:
-        with pytest.raises(ConfigError, match=r"nvd\.page_size"):
-            SyncFeedSettings._from_default_config({"nvd": {"page_size": 0}})
-        with pytest.raises(ConfigError, match=r"github\.page_size"):
-            SyncFeedSettings._from_default_config({"github": {"page_size": -1}})
-        with pytest.raises(ConfigError, match="backoff_base_seconds"):
-            SyncFeedSettings._from_default_config({"backoff_base_seconds": -0.5})
-        with pytest.raises(ConfigError, match="retry_max"):
-            SyncFeedSettings._from_default_config({"retry_max": -1})
-        # Zero is allowed: it disables the pause/retries instead of hiding them.
-        zero = SyncFeedSettings._from_default_config(
-            {"nvd": {"sleep_no_key_seconds": 0}, "backoff_max_retries": 0, "retry_max": 0}
-        )
-        assert zero.retry_max == 0
-
-    def test_unknown_keys_are_rejected(self) -> None:
-        with pytest.raises(ConfigError, match="nvd_pagesize"):
-            SyncFeedSettings._from_default_config({"nvd_pagesize": 10})
 
 
 # ---------------------------------------------------------------------------
@@ -2169,7 +2171,7 @@ class TestOsvReferenceUrls:
             {"type": "WEB", "url": "https://a.example/1"},
             {"type": "ADVISORY", "url": "https://a.example/advisory"},
         ]
-        assert _osv_reference_urls(refs) == (
+        assert _osv_reference_urls(refs, _SYNC_CAP) == (
             "https://a.example/fix",
             "https://a.example/advisory",
             "https://a.example/1",
@@ -2177,11 +2179,11 @@ class TestOsvReferenceUrls:
 
     def test_capped_at_max_feed_references(self) -> None:
         refs = [{"type": "WEB", "url": f"https://src{i}.example.com/x"} for i in range(15)]
-        assert _osv_reference_urls(refs) == tuple(f"https://src{i}.example.com/x" for i in range(10))
+        assert _osv_reference_urls(refs, _SYNC_CAP) == tuple(f"https://src{i}.example.com/x" for i in range(10))
 
     def test_malformed_entries_ignored(self) -> None:
         refs = ["not-a-dict", {"type": "WEB", "url": ""}, {"type": "WEB"}, {"type": "WEB", "url": 42}]
-        assert _osv_reference_urls(refs) == ()
+        assert _osv_reference_urls(refs, _SYNC_CAP) == ()
 
 
 class TestFirstOsvCwe:

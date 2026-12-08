@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,27 +15,59 @@ import yaml
 from typer.testing import CliRunner
 
 from wess.cli.app import app
+from wess.config.defaults import load_engine_default_data
 from wess.db.models import CveDatabase
 
 runner = CliRunner()
 
 
-# Small page window so the resume fixtures only need two pages.  It is handed
-# to the CLI through ``--config`` (see ``_sync_config``), which is exactly how
-# an end user tunes these knobs.
+# Small page window so the resume fixtures only need two pages.  The cache
+# knobs are engine-managed: the window and the DB path come from a redirected
+# engine.yaml (the ``_engine_cache`` autouse fixture), not from CLI args or
+# ``--config``.
 TEST_PAGE_SIZE = 3
 
 
-def _sync_config(tmp_path: Path, **sync: Any) -> str:
-    """Write a config file that overrides ``cache.sync`` knobs; return its path."""
-    path = tmp_path / "sync-config.yaml"
-    path.write_text(yaml.safe_dump({"cache": {"sync": sync}}), encoding="utf-8")
-    return str(path)
+def _write_engine_config(
+    tmp_path: Path,
+    redirect_engine_config: Callable[[Path], Path],
+    *,
+    db_path: Path | None = None,
+    **sync: Any,
+) -> None:
+    """Write a redirected engine.yaml with the CVE-cache knobs overridden.
+
+    *db_path* replaces ``cache.db_path``; every *sync* keyword deep-merges
+    into ``cache.sync`` (a dict override merges field-by-field, anything
+    else replaces the key).  The cache knobs are engine-managed now, so a
+    redirected engine.yaml is the only way to tune them.
+    """
+    data: dict[str, Any] = load_engine_default_data()
+    if db_path is not None:
+        data["cache"]["db_path"] = str(db_path)
+    sync_section: dict[str, Any] = data["cache"]["sync"]
+    for key, value in sync.items():
+        if isinstance(value, dict) and isinstance(sync_section.get(key), dict):
+            sync_section[key] = {**sync_section[key], **value}
+        else:
+            sync_section[key] = value
+    path = tmp_path / "engine.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    redirect_engine_config(path)
 
 
-def _nvd_args(db_file: Path, config: str, *extra: str) -> list[str]:
-    """CLI arguments for an NVD run that pages at the configured window."""
-    return ["sync-cache", "--source", "nvd", "--config", config, *extra, "--db-path", str(db_file)]
+@pytest.fixture(autouse=True)
+def _engine_cache(tmp_path: Path, redirect_engine_config: Callable[[Path], Path]) -> Path:
+    """Hand every test a fresh tmp CVE-cache DB and the small NVD page window."""
+    _write_engine_config(
+        tmp_path, redirect_engine_config, db_path=tmp_path / "test.db", nvd={"page_size": TEST_PAGE_SIZE}
+    )
+    return tmp_path / "test.db"
+
+
+def _nvd_args(*extra: str) -> list[str]:
+    """CLI arguments for an NVD run; the DB path and page window come from engine.yaml."""
+    return ["sync-cache", "--source", "nvd", *extra]
 
 
 def _nvd_page(vulns: list[dict[str, Any]], total: int) -> dict[str, Any]:
@@ -123,7 +156,7 @@ def _nvd_vuln(cve_id: str, vendor: str, product: str, version: str) -> dict[str,
 class TestSyncCacheCLI:
     def test_invalid_source_exits_2(self, tmp_path: Path) -> None:
         db_file = tmp_path / "test.db"
-        result = runner.invoke(app, ["sync-cache", "--source", "invalid", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "invalid"])
         assert result.exit_code == 2
         assert "cli.sync_cache.source" in result.output
         assert "must be one of" in result.output
@@ -146,7 +179,7 @@ class TestSyncCacheCLI:
 
         monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
 
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd"])
         assert result.exit_code == 0
         # The provenance sample line references the CVE id (in the label and URL);
         # individual rows are not printed.
@@ -165,7 +198,6 @@ class TestSyncCacheCLI:
         assert rows[0].ghsa_id is None
 
     def test_sync_failure_exits_2(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        db_file = tmp_path / "test.db"
 
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="error")
@@ -178,37 +210,21 @@ class TestSyncCacheCLI:
 
         monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
 
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd"])
         assert result.exit_code == 2
 
-    def test_db_path_override(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        custom_db = tmp_path / "custom" / "cache.db"
-        vulns = [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")]
-        page = _nvd_page(vulns, total=1)
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=page)
-
-        original_init = httpx.AsyncClient.__init__
-
-        def patched_init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
-            kwargs["transport"] = httpx.MockTransport(handler)
-            original_init(self, *args, **kwargs)
-
-        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
-
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(custom_db)])
-        assert result.exit_code == 0
-        assert custom_db.exists()
-
-    def test_invalid_sync_knob_in_config_exits_2(self, tmp_path: Path) -> None:
+    def test_invalid_sync_knob_in_engine_config_exits_2(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, redirect_engine_config: Callable[[Path], Path]
+    ) -> None:
         # A bad feed knob must fail before any HTTP request, naming the field.
-        config = _sync_config(tmp_path, nvd={"page_size": 0})
-        result = runner.invoke(app, _nvd_args(tmp_path / "test.db", config))
+        _write_engine_config(tmp_path, redirect_engine_config, db_path=tmp_path / "test.db", nvd={"page_size": 0})
+        result = runner.invoke(app, _nvd_args())
         assert result.exit_code == 2
         assert "cache.sync.nvd.page_size" in result.output
 
-    def test_config_file_sets_the_feed_endpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_engine_config_sets_the_feed_endpoint(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, redirect_engine_config: Callable[[Path], Path]
+    ) -> None:
         requested: list[str] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -216,8 +232,13 @@ class TestSyncCacheCLI:
             return httpx.Response(200, json=_nvd_page([], total=0))
 
         _mock_http(monkeypatch, handler)
-        config = _sync_config(tmp_path, nvd={"base_url": "https://nvd.example.test/cves", "page_size": 7})
-        result = runner.invoke(app, _nvd_args(tmp_path / "test.db", config))
+        _write_engine_config(
+            tmp_path,
+            redirect_engine_config,
+            db_path=tmp_path / "test.db",
+            nvd={"base_url": "https://nvd.example.test/cves", "page_size": 7},
+        )
+        result = runner.invoke(app, _nvd_args())
         assert result.exit_code == 0
         assert requested == ["https://nvd.example.test/cves?resultsPerPage=7&startIndex=0"]
 
@@ -242,7 +263,7 @@ class TestSyncCacheCLI:
             return httpx.Response(200, content=zip_bytes)
 
         _mock_http(monkeypatch, handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "osv", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "osv"])
         assert result.exit_code == 0
         # Progress lines count ecosystems, not results.
         assert "osv: downloading page 1 (…1 ecosystems)" in result.output
@@ -281,7 +302,6 @@ class TestSyncCacheResume:
         pages = {0: page1, TEST_PAGE_SIZE: page2}
 
         # Run 1: interrupt after the first page (page 2 returns 500).
-        cfg = _sync_config(tmp_path, nvd={"page_size": TEST_PAGE_SIZE})
         seen: list[int] = []
 
         def interrupting_handler(request: httpx.Request) -> httpx.Response:
@@ -292,7 +312,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, json=page1)
 
         _mock_http(monkeypatch, interrupting_handler)
-        result = runner.invoke(app, _nvd_args(db_file, cfg))
+        result = runner.invoke(app, _nvd_args())
         assert result.exit_code == 2  # interrupted run reports an error
         # Page 1 succeeds; page 2 is retried 5 times (1 initial + 5 retries) then fails.
         assert seen == [0] + [TEST_PAGE_SIZE] * 6
@@ -304,7 +324,7 @@ class TestSyncCacheResume:
         # Run 2 (default = auto-resume): must continue from the checkpoint.
         seen.clear()
         _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
-        result = runner.invoke(app, _nvd_args(db_file, cfg))
+        result = runner.invoke(app, _nvd_args())
         assert result.exit_code == 0
         assert seen == [TEST_PAGE_SIZE]
         assert "resuming nvd from startIndex" in result.output
@@ -314,19 +334,17 @@ class TestSyncCacheResume:
             assert db.get_resume_point("nvd") is None  # cleared on completion
 
     def test_nvd_fresh_ignores_checkpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        db_file = tmp_path / "test.db"
         page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * TEST_PAGE_SIZE)
         page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * TEST_PAGE_SIZE)
         pages = {0: page1, TEST_PAGE_SIZE: page2}
 
         seen: list[int] = []
-        cfg = _sync_config(tmp_path, nvd={"page_size": TEST_PAGE_SIZE})
         _mock_http(monkeypatch, self._nvd_paged_handler(pages, seen))
-        runner.invoke(app, _nvd_args(db_file, cfg))
+        runner.invoke(app, _nvd_args())
 
         # --fresh restarts from page 1 even though a checkpoint exists.
         seen.clear()
-        result = runner.invoke(app, _nvd_args(db_file, cfg, "--fresh"))
+        result = runner.invoke(app, _nvd_args("--fresh"))
         assert result.exit_code == 0
         assert seen == [0, TEST_PAGE_SIZE]
         assert "--fresh" in result.output
@@ -336,7 +354,7 @@ class TestSyncCacheResume:
         page = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
 
         _mock_http(monkeypatch, lambda request: httpx.Response(200, json=page))
-        result = runner.invoke(app, ["sync-cache", "--source", "nvd", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "nvd"])
         assert result.exit_code == 0
 
         with CveDatabase(db_file) as db:
@@ -365,7 +383,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, json=pages[url1], headers={"Link": next_link[url1]})
 
         _mock_http(monkeypatch, interrupting_handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory"])
         assert result.exit_code == 2  # interrupted run reports an error
         # Page 1 succeeds; page 2 is retried 5 times (1 initial + 5 retries) then fails.
         assert seen == [url1] + [url2] * 6
@@ -386,7 +404,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, json=pages[url], headers=headers)
 
         _mock_http(monkeypatch, handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory"])
         assert result.exit_code == 0
         assert seen == [url2]
         assert "resuming github-advisory from stored cursor" in result.output
@@ -428,7 +446,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, json=pages[url1], headers={"Link": next_link[url1]})
 
         _mock_http(monkeypatch, interrupting_handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "all", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "all"])
         assert result.exit_code == 2  # interrupted run reports an error
         assert gh_seen == [url1] + [url2] * 6
 
@@ -459,7 +477,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, json=pages[url], headers=headers)
 
         _mock_http(monkeypatch, handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "all", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "all"])
         assert result.exit_code == 0
         assert gh_seen == [url2]  # resumed from the cursor, not page 1
         assert nvd_seen == [0]  # NVD re-runs its normal pass
@@ -491,7 +509,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, content=_osv_zip())
 
         _mock_http(monkeypatch, interrupting_handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "osv", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "osv"])
         assert result.exit_code == 2  # interrupted run reports an error
         # Alpha succeeds once; Beta is retried 5 times (1 initial + 5 retries) then fails.
         assert zips == [f"{base}/Alpha/all.zip"] + [f"{base}/Beta/all.zip"] * 6
@@ -512,7 +530,7 @@ class TestSyncCacheResume:
             return httpx.Response(200, content=_osv_zip())
 
         _mock_http(monkeypatch, handler)
-        result = runner.invoke(app, ["sync-cache", "--source", "osv", "--db-path", str(db_file)])
+        result = runner.invoke(app, ["sync-cache", "--source", "osv"])
         assert result.exit_code == 0
         assert zips == [f"{base}/Beta/all.zip"]
         assert "resuming osv from ecosystem 2" in result.output

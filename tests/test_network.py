@@ -13,14 +13,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from wess.config.models import NetworkConfig
+from wess.config.loading import load_engine_config
+from wess.config.models import NetworkEngine
 from wess.core.network import NetworkInterceptor, NetworkRecord, _is_binary
 
+#: Shipped engine network lists; the interceptor and _is_binary tests inject them.
+_NETWORK_ENGINE = load_engine_config().network
+_BINARY_PREFIXES = tuple(_NETWORK_ENGINE.binary_content_type_prefixes)
+_BINARY_EXACT = frozenset(_NETWORK_ENGINE.binary_content_type_exact)
 
-def make_config(**overrides: Any) -> NetworkConfig:
-    """Shipped network config with the small values these tests pin layered on top."""
+
+def make_config(**overrides: Any) -> NetworkEngine:
+    """The shipped engine network config with the small values these tests pin layered on top."""
     fixture = {"fingerprint_headers": ["Server"], "suspicious_paths": ["/wp-admin"], "capture_body_preview_bytes": 64}
-    return NetworkConfig._from_default_config(overrides={**fixture, **overrides})
+    return NetworkEngine(**{**_NETWORK_ENGINE.model_dump(), **fixture, **overrides})
 
 
 def make_request(url: str = "http://example.com/", method: str = "GET", resource_type: str = "document") -> Any:
@@ -236,7 +242,7 @@ class TestIsBinary:
         ],
     )
     def test_binary_types(self, content_type: str) -> None:
-        assert _is_binary(content_type)
+        assert _is_binary(content_type, _BINARY_PREFIXES, _BINARY_EXACT)
 
     @pytest.mark.parametrize(
         "content_type",
@@ -249,4 +255,4 @@ class TestIsBinary:
         ],
     )
     def test_text_types(self, content_type: str) -> None:
-        assert not _is_binary(content_type)
+        assert not _is_binary(content_type, _BINARY_PREFIXES, _BINARY_EXACT)

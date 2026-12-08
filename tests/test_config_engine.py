@@ -1,0 +1,117 @@
+"""Tests for the engine config surface: ``engine.yaml``, ``EngineConfig``, and
+the structural isolation that keeps engine values out of user config.
+
+The engine config (``wess/config/engine.yaml``) is maintainer-managed data, not
+a user knob.  ``load_engine_config`` reads that file alone — no merge with the
+user/default config, no ``--config`` layer, no CLI overrides — and
+``ScanConfig`` forbids an ``engine`` key, so a user file naming one is a hard
+error rather than a silent override.  These tests pin that isolation plus the
+shipped table loading and the ``AppConfig`` composition contract.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from wess.config.defaults import ConfigError, load_engine_default_data
+from wess.config.loading import load_config, load_engine_config
+from wess.config.models import AppConfig, EngineConfig, ScanConfig, validate_js_pattern
+
+
+class TestEngineConfig:
+    def test_shipped_engine_yaml_loads(self) -> None:
+        # engine.yaml is valid, standalone-loaded YAML and every section the
+        # engine consumers read is populated by the shipped table.
+        engine = load_engine_config()
+        assert isinstance(engine, EngineConfig)
+        assert engine.probe_limits.max_cache_entries > 0
+        assert engine.probe_limits.max_blob_bytes > 0
+        assert engine.sync.max_feed_references > 0
+        assert engine.network.fingerprint_headers
+        assert engine.network.suspicious_paths
+        assert engine.network.capture_body_preview_bytes > 0
+        assert engine.network.binary_content_type_prefixes
+        assert engine.network.binary_content_type_exact
+        assert engine.posture.permissions
+        assert engine.posture.features
+        assert engine.libraries.signatures
+        assert engine.libraries.aliases
+        assert engine.risk_mapping.default
+        assert engine.cache.sync_timeout_seconds > 0
+        assert engine.cache.sync.nvd.page_size > 0
+
+    def test_shipped_secrets_patterns(self) -> None:
+        # The secret-detection table lives in engine.yaml now (it moved out of
+        # default.yaml): the shipped values feed every matcher, so they are
+        # pinned here.
+        secrets = load_engine_config().secrets
+        assert secrets.entropy_threshold == 4.0
+        assert secrets.entropy_min_length == 16
+        assert secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
+        assert secrets.value_patterns == [
+            "-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",
+            "(?i)aws_access_key_id\\s*[:=]\\s*['\"]?[A-Z0-9]{20}",
+            "(?i)aws_secret_access_key\\s*[:=]\\s*['\"]?[A-Za-z0-9/+=]{40}",
+            "sk-[A-Za-z0-9]{32,}",
+            "ghp_[A-Za-z0-9]{36}",
+            "AKIA[A-Z0-9]{16}",
+        ]
+        assert secrets.placeholder_patterns == [
+            "^AKIAIOSFODNN7EXAMPLE$",
+            "^wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY$",
+        ]
+        assert secrets.exclusions == []
+
+    def test_shipped_secret_patterns_are_js_valid(self) -> None:
+        # The spliced in-browser matcher builds these with JS RegExp: a
+        # Python-only pattern would break every surface mid-scan, so the
+        # shipped table is held to the same rule as any pattern list.
+        secrets = load_engine_config().secrets
+        for field in ("key_patterns", "value_patterns", "placeholder_patterns", "exclusions"):
+            for pattern in getattr(secrets, field):
+                validate_js_pattern(pattern, field)  # must not raise
+
+    def test_user_config_cannot_inject_engine(self) -> None:
+        # ScanConfig is extra="forbid": an ``engine`` key in user/CLI config is
+        # a hard error, so engine values are structurally not user-overridable.
+        with pytest.raises(ConfigError, match="engine"):
+            load_config(
+                None,
+                {"target_url": "https://example.com", "engine": {"sync": {"max_feed_references": 999}}},
+            )
+
+    def test_user_config_cannot_inject_secrets(self) -> None:
+        # ``secrets`` is engine data: a user config naming it hits the same
+        # extra="forbid" wall as an ``engine`` key — unknown field, hard
+        # error, never a silent pattern override.
+        with pytest.raises(ConfigError, match="secrets"):
+            load_config(None, {"target_url": "https://example.com", "secrets": {"entropy_threshold": 9.0}})
+
+    def test_engine_yaml_missing_secrets_field_raises(self, redirect_engine_config: Any, tmp_path: Path) -> None:
+        # Parity with the user side: every secrets field is required, so a
+        # field missing from the shipped table is a hard error, not a default.
+        data = load_engine_default_data()
+        del data["secrets"]["entropy_threshold"]
+        p = tmp_path / "engine.yaml"
+        p.write_text(yaml.safe_dump(data))
+        redirect_engine_config(p)
+        with pytest.raises(ConfigError, match="entropy_threshold"):
+            load_engine_config()
+
+
+class TestAppConfig:
+    def test_composes_scan_and_engine(self) -> None:
+        # The composition the application does (wess.cli.app): the
+        # user-facing scan tree beside the isolated engine data, the two
+        # layers never merged — user overrides land on scan only.
+        app = AppConfig(
+            scan=load_config(None, {"target_url": "https://example.com"}),
+            engine=load_engine_config(),
+        )
+        assert isinstance(app.scan, ScanConfig)
+        assert isinstance(app.engine, EngineConfig)
+        assert app.scan.target_url == "https://example.com"
