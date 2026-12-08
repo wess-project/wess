@@ -40,11 +40,4 @@ def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(f"wess.{name}")
 
 
-def redact(value: str, keep: int = 8) -> str:
-    """Truncate a secret-like value for safe display: first ``keep`` chars + ellipsis."""
-    if len(value) <= keep:
-        return value
-    return value[:keep] + "…"
-
-
-__all__: list[Any] = ["get_logger", "redact", "setup_logging"]
+__all__: list[Any] = ["get_logger", "setup_logging"]

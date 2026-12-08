@@ -203,11 +203,6 @@ def _parse_version(version: str) -> Any:
         return tuple(parts)
 
 
-def _version_key(version: str) -> Any:
-    """Comparable key for a non-empty version string (see :func:`_parse_version`)."""
-    return _parse_version(version)
-
-
 class CveDatabase:
     """Thin wrapper around the ``server_cves`` SQLite table."""
 

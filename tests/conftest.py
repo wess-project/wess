@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import socket
 import threading
 import time
@@ -162,7 +161,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             while True:
                 time.sleep(1)
-            return
         if path == "/wp-admin":
             self._send_html(b"<html><head><title>wp-admin</title></head><body>admin</body></html>")
             return
@@ -240,8 +238,3 @@ def fixture_server() -> Iterator[FixtureServer]:
         yield server
     finally:
         server.stop()
-
-
-def run_async(coro: Any) -> Any:
-    """Run a coroutine from a sync test (no running loop in pytest-asyncio auto mode)."""
-    return asyncio.get_event_loop_policy().new_event_loop().run_until_complete(coro)
