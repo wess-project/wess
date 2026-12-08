@@ -131,7 +131,7 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
     keeps multi-page sync tests fast without touching any assertion.
     """
 
-    async def _noop_async_sleep(seconds: float) -> None:
+    async def _noop_async_sleep(_seconds: float) -> None:
         return None
 
     monkeypatch.setattr("wess.db.sync._sleep", _noop_async_sleep)

@@ -192,7 +192,7 @@ class TestSortFindings:
         assert severity_rank("HIGH") == severity_rank("high")
         assert severity_rank("MEDIUM") == severity_rank("medium")
 
-    def test_mixed_case_severities_interleave(self, scanner: SecretScanner) -> None:
+    def test_mixed_case_severities_interleave(self) -> None:
         # Regression: CVE-cache findings carry the feed's uppercase label
         # ("HIGH") while the scanners emit lowercase ones; the HIGH finding
         # must not sink below the MEDIUM/LOW rows.
@@ -246,7 +246,7 @@ class TestNormalizeSeverity:
         assert normalize_severity("NONE") is None
         assert normalize_severity("nonsense") is None
 
-    def test_scanner_orders_cache_and_scanner_labels(self, scanner: SecretScanner) -> None:
+    def test_scanner_orders_cache_and_scanner_labels(self) -> None:
         # A cache-sourced "HIGH" CVE finding outranks a scanner "medium" at equal confidence.
         findings = [
             TestSortFindings.make_finding("medium", 0.9, "scanner"),
@@ -257,7 +257,7 @@ class TestNormalizeSeverity:
 
 
 class TestRiskMapping:
-    def test_the_shipped_file_holds_every_risk_text(self, risk_mapping: RiskMapping) -> None:
+    def test_the_shipped_file_holds_every_risk_text(self) -> None:
         # the model holds no second copy of the values: the ``risk_mapping``
         # section of ``engine.yaml`` is the only source
         assert all(f.is_required() for f in RiskMapping.model_fields.values())

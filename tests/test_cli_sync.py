@@ -167,7 +167,7 @@ class TestSyncCacheCLI:
         vulns = [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")]
         page = _nvd_page(vulns, total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         # Monkey-patch httpx.AsyncClient to use MockTransport
@@ -197,9 +197,9 @@ class TestSyncCacheCLI:
         assert rows[0].source == "nvd"
         assert rows[0].ghsa_id is None
 
-    def test_sync_failure_exits_2(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_sync_failure_exits_2(self, monkeypatch: pytest.MonkeyPatch) -> None:
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="error")
 
         original_init = httpx.AsyncClient.__init__
@@ -214,7 +214,7 @@ class TestSyncCacheCLI:
         assert result.exit_code == 2
 
     def test_invalid_sync_knob_in_engine_config_exits_2(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, redirect_engine_config: Callable[[Path], Path]
+        self, tmp_path: Path, redirect_engine_config: Callable[[Path], Path]
     ) -> None:
         # A bad feed knob must fail before any HTTP request, naming the field.
         _write_engine_config(tmp_path, redirect_engine_config, db_path=tmp_path / "test.db", nvd={"page_size": 0})
@@ -333,7 +333,7 @@ class TestSyncCacheResume:
             assert db.count_cves() == 2
             assert db.get_resume_point("nvd") is None  # cleared on completion
 
-    def test_nvd_fresh_ignores_checkpoint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_nvd_fresh_ignores_checkpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         page1 = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2 * TEST_PAGE_SIZE)
         page2 = _nvd_page([_nvd_vuln("CVE-2024-0002", "nginx", "nginx", "1.25.0")], total=2 * TEST_PAGE_SIZE)
         pages = {0: page1, TEST_PAGE_SIZE: page2}
@@ -353,7 +353,7 @@ class TestSyncCacheResume:
         db_file = tmp_path / "test.db"
         page = _nvd_page([_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
 
-        _mock_http(monkeypatch, lambda request: httpx.Response(200, json=page))
+        _mock_http(monkeypatch, lambda _request: httpx.Response(200, json=page))
         result = runner.invoke(app, ["sync-cache", "--source", "nvd"])
         assert result.exit_code == 0
 

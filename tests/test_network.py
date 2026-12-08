@@ -53,7 +53,7 @@ def make_response(
     )
 
 
-async def _drive(interceptor: NetworkInterceptor, page: Any, request: Any, response: Any) -> None:
+async def _drive(interceptor: NetworkInterceptor, request: Any, response: Any) -> None:
     """Simulate the Playwright event sequence for one request/response pair."""
     interceptor._on_request(request)
     interceptor._on_response(response)
@@ -80,7 +80,7 @@ class TestEventCapture:
 
         request = make_request(url="http://example.com/index.html")
         response = make_response(request, status=200, body=b"<html>hi</html>")
-        await _drive(interceptor, page, request, response)
+        await _drive(interceptor, request, response)
 
         assert len(interceptor.records) == 1
         record = interceptor.records[0]
@@ -104,7 +104,7 @@ class TestEventCapture:
         for i in range(3):
             request = make_request(url=f"http://example.com/{i}.js", resource_type="script")
             response = make_response(request, body=b"var x=1;")
-            await _drive(interceptor, page, request, response)
+            await _drive(interceptor, request, response)
 
         assert [r.request_id for r in interceptor.records] == ["req-0001", "req-0002", "req-0003"]
         assert [r.resource_type for r in interceptor.records] == ["script", "script", "script"]
@@ -177,7 +177,7 @@ class TestBodyCapture:
 
         request = make_request()
         response = make_response(request, body=b"0123456789abcdef")
-        await _drive(interceptor, page, request, response)
+        await _drive(interceptor, request, response)
 
         assert interceptor.records[0].response_body_preview == "01234567"
 
@@ -188,7 +188,7 @@ class TestBodyCapture:
 
         request = make_request(url="http://example.com/logo.png", resource_type="image")
         response = make_response(request, headers={"content-type": "image/png"}, body=b"\x89PNG" + b"\x00" * 100)
-        await _drive(interceptor, page, request, response)
+        await _drive(interceptor, request, response)
 
         assert interceptor.records[0].response_body_preview == "[binary: 104 bytes]"
 
@@ -199,7 +199,7 @@ class TestBodyCapture:
 
         request = make_request(url="http://example.com/doc.pdf")
         response = make_response(request, headers={"content-type": "application/pdf"}, body=b"%PDF-1.4")
-        await _drive(interceptor, page, request, response)
+        await _drive(interceptor, request, response)
 
         assert interceptor.records[0].response_body_preview == "[binary: 8 bytes]"
 
@@ -211,7 +211,7 @@ class TestBodyCapture:
         request = make_request()
         response = make_response(request)
         response.body = AsyncMock(side_effect=Exception("stream closed"))
-        await _drive(interceptor, page, request, response)
+        await _drive(interceptor, request, response)
 
         assert interceptor.records[0].response_body_preview == ""
 
@@ -222,7 +222,7 @@ class TestBodyCapture:
 
         request = make_request()
         response = make_response(request, body=b"\xff\xfe invalid")
-        await _drive(interceptor, page, request, response)
+        await _drive(interceptor, request, response)
 
         assert "\ufffd" in interceptor.records[0].response_body_preview
 

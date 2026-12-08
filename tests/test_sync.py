@@ -262,7 +262,7 @@ class TestNvdSync:
         vulns = [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49", 9.8, "RCE")]
         page = _nvd_page(vulns, total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -293,7 +293,7 @@ class TestNvdSync:
 
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(200, json=page1 if calls["n"] == 1 else page2)
 
@@ -320,7 +320,7 @@ class TestNvdSync:
         }
         page = _nvd_page([vuln_no_cpe], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -359,7 +359,7 @@ class TestNvdSync:
         }
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -399,7 +399,7 @@ class TestNvdSync:
         }
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -416,7 +416,7 @@ class TestNvdSync:
         assert db.lookup_cves("eric_allman sendmail", "5.59") == []
 
     async def test_http_error_sets_error_field(self, db: CveDatabase) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="Internal Server Error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -437,7 +437,7 @@ class TestNvdSync:
         vulns = [_nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")]
         page = _nvd_page(vulns, total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -484,7 +484,7 @@ class TestNvdSync:
         ]
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -508,7 +508,7 @@ class TestNvdSync:
         vuln["cve"]["metrics"] = {"cvssMetricV2": [{"baseSeverity": "HIGH", "cvssData": {"baseScore": 6.8}}]}
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -526,7 +526,7 @@ class TestNvdSync:
         vuln["cve"]["vulnStatus"] = "Rejected"
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -545,7 +545,7 @@ class TestNvdSync:
         ]
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -564,7 +564,7 @@ class TestNvdSync:
         vuln["cve"]["references"] = refs
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -585,7 +585,7 @@ class TestGithubSync:
     async def test_single_page(self, db: CveDatabase) -> None:
         advs = [_gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0, < 4.18.0", "high", 7.5)]
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             # The real API returns a bare top-level JSON array.
             return httpx.Response(200, json=advs)
 
@@ -610,7 +610,7 @@ class TestGithubSync:
 
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 # Pagination cursor arrives via the HTTP Link header, not the body.
@@ -640,7 +640,7 @@ class TestGithubSync:
             "summary": "No CVE",
         }
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -658,7 +658,7 @@ class TestGithubSync:
         adv = _gh_advisory("CVE-2024-0001", "express", "npm", "*", "high")
         adv["cvss_severities"] = {"cvss_v3": {"vector_string": None, "score": 0.0}}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -678,7 +678,7 @@ class TestGithubSync:
         adv["html_url"] = "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"
         adv["vulnerabilities"][0]["first_patched_version"] = "4.18.2"
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -706,7 +706,7 @@ class TestGithubSync:
             },
         }
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -724,7 +724,7 @@ class TestGithubSync:
         adv = _gh_advisory("CVE-2024-0001", "express", "npm", "*", "high", 7.5)
         adv["withdrawn_at"] = "2024-06-01T00:00:00Z"
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -736,7 +736,7 @@ class TestGithubSync:
         assert db.count_cves() == 0
 
     async def test_http_error(self, db: CveDatabase) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -787,7 +787,7 @@ class TestGithubSync:
         url2 = "https://api.github.com/advisories?per_page=100&page=2"
         db.set_resume_point("github-advisory", None, url2)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(500, text="error")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -1204,7 +1204,7 @@ class TestOsvSync:
     async def test_http_error_on_ecosystem_list(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(500, text="error")
 
@@ -1217,7 +1217,7 @@ class TestOsvSync:
         assert calls["n"] == 6  # 1 initial + 5 backoff retries
 
     async def test_empty_ecosystem_list_is_error(self, db: CveDatabase) -> None:
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, text="\n\n")
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -1552,7 +1552,7 @@ class TestBackoff:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(429, text="rate limited")
@@ -1568,7 +1568,7 @@ class TestBackoff:
     async def test_429_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(429, text="rate limited")
 
@@ -1584,7 +1584,7 @@ class TestBackoff:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(503, text="Service Unavailable")
@@ -1600,7 +1600,7 @@ class TestBackoff:
     async def test_5xx_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(500, text="Internal Server Error")
 
@@ -1617,7 +1617,7 @@ class TestBackoff:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 raise httpx.ConnectError("connection refused")
@@ -1633,7 +1633,7 @@ class TestBackoff:
     async def test_connection_error_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             raise httpx.ConnectError("connection refused")
 
@@ -1662,7 +1662,7 @@ class TestRateLimitWaits:
         page = _nvd_page([], total=0)
         reset = int(datetime.now(UTC).timestamp()) + 120
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(
@@ -1683,7 +1683,7 @@ class TestRateLimitWaits:
         """A 403 without a rate-limit signal (a ban or block) is not retried."""
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(403, text="Forbidden")
 
@@ -1698,7 +1698,7 @@ class TestRateLimitWaits:
     async def test_403_quota_signal_exhausted_retries(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(403, text="rate limited", headers={"x-ratelimit-remaining": "0"})
 
@@ -1715,7 +1715,7 @@ class TestRateLimitWaits:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(403, text="secondary limit", headers={"retry-after": "5"})
@@ -1738,7 +1738,7 @@ class TestRateLimitWaits:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(429, text="rate limited", headers={"retry-after": "30"})
@@ -1764,7 +1764,7 @@ class TestRateLimitWaits:
         page = _nvd_page([], total=0)
         reset = int(datetime.now(UTC).timestamp()) + 90
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(
@@ -1787,7 +1787,7 @@ class TestRateLimitWaits:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(429, text="rate limited")
@@ -1804,7 +1804,7 @@ class TestRateLimitWaits:
         calls = {"n": 0}
         page = _nvd_page([], total=0)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(429, text="rate limited", headers={"retry-after": "30"})
@@ -1822,7 +1822,7 @@ class TestRateLimitWaits:
         page = _nvd_page([], total=0)
         reset = int(datetime.now(UTC).timestamp()) + 2700
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(
@@ -1975,7 +1975,7 @@ class TestFeedSettings:
 
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             if calls["n"] == 1:
                 return httpx.Response(
@@ -1999,7 +1999,7 @@ class TestFeedSettings:
     async def test_backoff_budget_is_configurable(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             return httpx.Response(429, text="rate limited")
 
@@ -2014,7 +2014,7 @@ class TestFeedSettings:
     async def test_connection_retry_budget_is_configurable(self, db: CveDatabase) -> None:
         calls = {"n": 0}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
             raise httpx.ConnectError("connection refused")
 
@@ -2210,7 +2210,7 @@ class TestMultiProductNvd:
         vulns = [_nvd_vuln_multi_product("CVE-2024-0001")]
         page = _nvd_page(vulns, total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -2252,7 +2252,7 @@ class TestGithubMultiPackage:
             ],
         }
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[adv])
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -2301,7 +2301,7 @@ class TestVersionEndIncluding:
         }
         page = _nvd_page([vuln], total=1)
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=page)
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
