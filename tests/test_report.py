@@ -8,6 +8,8 @@ import json
 import re
 from typing import Any
 
+import pytest
+from helpers import make_console, make_finding
 from rich.console import Console
 
 from wess.config.models import OUTPUT_FORMATS
@@ -16,36 +18,6 @@ from wess.core.report import render_console, render_csv, render_html, render_jso
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding
-
-
-def make_finding(
-    finding_type: str = "secret_value",
-    severity: str = "high",
-    confidence: float = 0.9,
-    location: str = "window.apiKey",
-    detail: str = "Matched pattern: AWS Access Key",
-    value_preview: str = "AKIAIOSFODNN7EXAMPLE",
-    matched_pattern: str = r"AKIA[A-Z0-9]{16}",
-    source: str = "js_walk",
-    risk: str = "A live secret value was exposed in the page's JS object graph.",
-    references: tuple[str, ...] = (),
-    cve: CveDetail | None = None,
-    third_party: bool = False,
-) -> Finding:
-    return Finding(
-        finding_type=finding_type,
-        severity=severity,
-        confidence=confidence,
-        location=location,
-        detail=detail,
-        value_preview=value_preview,
-        matched_pattern=matched_pattern,
-        source=source,
-        risk=risk,
-        references=references,
-        cve=cve,
-        third_party=third_party,
-    )
 
 
 def make_posture_finding(
@@ -93,10 +65,6 @@ def make_cve(**overrides: Any) -> CveDetail:
     }
     kwargs.update(overrides)
     return CveDetail(**kwargs)
-
-
-def make_console() -> Console:
-    return Console(record=True, file=None)
 
 
 class TestRenderConsole:
@@ -702,8 +670,6 @@ class TestRenderReport:
         assert "<!DOCTYPE html>" in result
 
     def test_unknown_format_raises(self) -> None:
-        import pytest
-
         with pytest.raises(ValueError, match="unknown output format"):
             render_report([], format="xml", console=make_console(), url="https://x.com")
 
@@ -719,39 +685,3 @@ class TestRenderReport:
             result = render_report([], format=fmt, console=console, url="https://x.com", libraries=libs)
             assert result is not None
             assert "jquery" in result
-
-
-class TestSeveritySummary:
-    def test_empty(self) -> None:
-        from wess.core.orchestrator import _severity_summary
-
-        assert _severity_summary([]) == "no findings"
-
-    def test_single_severity(self) -> None:
-        from wess.core.orchestrator import _severity_summary
-
-        findings = [make_finding(severity="high"), make_finding(severity="high")]
-        assert _severity_summary(findings) == "2 high"
-
-    def test_multiple_severities_ordered(self) -> None:
-        from wess.core.orchestrator import _severity_summary
-
-        findings = [
-            make_finding(severity="low"),
-            make_finding(severity="critical"),
-            make_finding(severity="high"),
-            make_finding(severity="critical"),
-        ]
-        assert _severity_summary(findings) == "2 critical, 1 high, 1 low"
-
-    def test_all_severities(self) -> None:
-        from wess.core.orchestrator import _severity_summary
-
-        findings = [
-            make_finding(severity="critical"),
-            make_finding(severity="high"),
-            make_finding(severity="medium"),
-            make_finding(severity="low"),
-            make_finding(severity="info"),
-        ]
-        assert _severity_summary(findings) == "1 critical, 1 high, 1 medium, 1 low, 1 info"

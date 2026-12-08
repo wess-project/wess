@@ -56,7 +56,9 @@ wess/
 │       └── logging.py      # Rich console + logging setup
 │
 └── tests/
-    ├── conftest.py         # FixtureServer (ThreadingHTTPServer), run_async
+    ├── conftest.py         # Shared fixtures: config redirects + writers, db, mock_http, sync_logs, FixtureServer
+    ├── builders.py         # Shared API payload builders (NVD / GitHub Advisory / OSV fixtures)
+    ├── helpers.py          # Shared test helpers: factories, secret + JWT constants, sync infra
     ├── fixtures/
     │   └── pages/
     │       ├── index.html      # Basic page
@@ -84,7 +86,9 @@ wess/
     │       ├── assets/           # Library-inventory fixture scripts
     │       │   └── mylib.js      # License banner: MyLib v1.2.3
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
-    │       └── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
+    │       ├── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
+    │       ├── iframe_secret.html   # Same-origin iframe parent (walker follow_iframes)
+    │       └── iframe_child_secret.html # Iframe child: AKIA canary only the walk can reach
     ├── node/
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
@@ -98,18 +102,28 @@ wess/
     │   └── escapes_probe.test.js  # Node tests for the escape instrumentation + probe assets
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheEngine + engine.yaml parity
+    ├── test_config_defaults.py # Shipped-config helpers: format_violations + text-read cache
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
     ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
     ├── test_db_models.py   # CveDatabase schema, upsert, lookup, sync state
-    ├── test_sync.py        # NVD + GitHub Advisory + OSV sync (mocked HTTP)
+    ├── test_sync.py        # Sync harness: parallel sources, feed settings, link parsing, version comparison
+    ├── test_sync_nvd.py    # NVD feed sync (mocked HTTP)
+    ├── test_sync_github.py # GitHub Advisory feed sync (mocked HTTP)
+    ├── test_sync_osv.py    # OSV feed sync (mocked HTTP)
+    ├── test_sync_backoff.py # Backoff + rate-limit wait tests (mocked HTTP)
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
-    ├── test_storage.py     # Cookie audit + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + Python matcher mirror + JWT tests
+    ├── test_secret_match.py # Cross-surface secret matching engine tests (Python mirror of secret_matcher.js)
+    ├── test_storage.py     # Storage scanner conversion + JWT analysis tests
+    ├── test_storage_cookies.py # Cookie audit + cookie JWT/token tests
+    ├── test_storage_probes.py # Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota / Escape-surface probes
     ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, persistence elevation tests
     ├── test_libraries.py   # JS library fingerprinting tests (CDN URLs, banners, dedup, inventory)
     ├── test_library_signatures.py # Curated signature table + runtime-global probe tests
+    ├── test_logging.py     # Logging setup tests (verbosity mapping, handler replacement)
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
+    ├── test_orchestrator.py # Scan orchestration helper tests (severity summary)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup, library matching)
     ├── test_walker.py      # Walker bridge tests (mocked page)
     └── test_integration.py # Real Chromium tests (@pytest.mark.integration)

@@ -10,13 +10,6 @@ import pytest
 from wess.db.models import CveDatabase, CveRow
 
 
-@pytest.fixture
-def db(tmp_path: Path) -> CveDatabase:
-    d = CveDatabase(tmp_path / "test.db")
-    yield d
-    d.close()
-
-
 class TestSchema:
     def test_tables_created(self, db: CveDatabase) -> None:
         tables = {row[0] for row in db._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -271,13 +264,14 @@ class TestLookup:
     def test_multi_product_cve(self, db: CveDatabase) -> None:
         # A CVE affecting two products is stored as two rows (composite PK).
         # Uses distinct CVE IDs to avoid colliding with the autouse fixture.
+        before = db.count_cves()
         db.upsert_cves(
             [
                 CveRow("CVE-2024-9001", "apache httpd", "2.4.0", "2.4.49", 9.8, "desc", "2024-01-01", "nvd"),
                 CveRow("CVE-2024-9001", "tomcat", "9.0.0", "9.0.50", 9.8, "desc", "2024-01-01", "nvd"),
             ]
         )
-        assert db.count_cves() == 6  # 4 fixture rows + 2 new rows
+        assert db.count_cves() == before + 2  # delta, independent of fixture data
         assert len(db.lookup_cves("apache httpd", "2.4.48")) == 1
         assert len(db.lookup_cves("tomcat", "9.0.49")) == 1
 

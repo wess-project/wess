@@ -17,13 +17,6 @@ from wess.config.loading import load_config, load_engine_config
 from wess.config.models import CacheEngine, SyncFeedSettings
 
 
-def _write_engine(tmp_path: Path, redirect_engine_config: Any, data: dict[str, Any]) -> None:
-    """Write *data* as engine.yaml and point the engine loader at it."""
-    p = tmp_path / "engine.yaml"
-    p.write_text(yaml.safe_dump(data))
-    redirect_engine_config(p)
-
-
 class TestCacheEngineModel:
     def test_fields_are_required(self) -> None:
         # No defaults in the model: values come only from engine.yaml. This
@@ -37,25 +30,25 @@ class TestCacheEngineModel:
         assert cache.nvd_api_key == ""
         assert cache.sync_timeout_seconds == 60
 
-    def test_timeout_must_be_positive(self, tmp_path: Path, redirect_engine_config: Any) -> None:
+    def test_timeout_must_be_positive(self, write_engine_config) -> None:
         data = load_engine_default_data()
         data["cache"]["sync_timeout_seconds"] = -1
-        _write_engine(tmp_path, redirect_engine_config, data)
+        write_engine_config(data)
         with pytest.raises(ConfigError, match="sync_timeout_seconds"):
             load_engine_config()
 
-    def test_extra_fields_rejected(self, tmp_path: Path, redirect_engine_config: Any) -> None:
+    def test_extra_fields_rejected(self, write_engine_config) -> None:
         data = load_engine_default_data()
         data["cache"]["unknown_field"] = "x"
-        _write_engine(tmp_path, redirect_engine_config, data)
+        write_engine_config(data)
         with pytest.raises(ConfigError, match="unknown_field"):
             load_engine_config()
 
-    def test_db_path_expands_user(self, tmp_path: Path, redirect_engine_config: Any) -> None:
+    def test_db_path_expands_user(self, write_engine_config) -> None:
         # Scan and sync must open the same file: ~ resolves at the model.
         data = load_engine_default_data()
         data["cache"]["db_path"] = "~/.wess/cve_cache.db"
-        _write_engine(tmp_path, redirect_engine_config, data)
+        write_engine_config(data)
         cache = load_engine_config().cache
         assert cache.db_path == Path.home() / ".wess" / "cve_cache.db"
         assert "~" not in str(cache.db_path)
@@ -97,10 +90,10 @@ class TestSyncFeedSettings:
         assert sync.backoff_max_retries == 5
         assert sync.retry_max == 3
 
-    def test_feed_knob_override_loads(self, tmp_path: Path, redirect_engine_config: Any) -> None:
+    def test_feed_knob_override_loads(self, write_engine_config) -> None:
         data = load_engine_default_data()
         set_dotted(data, "cache.sync.nvd.page_size", 500)
-        _write_engine(tmp_path, redirect_engine_config, data)
+        write_engine_config(data)
         assert load_engine_config().cache.sync.nvd.page_size == 500
 
 
@@ -117,18 +110,16 @@ class TestSyncFeedRejection:
             ("cache.sync.retry_max", -1),
         ],
     )
-    def test_out_of_range_values_are_rejected(
-        self, tmp_path: Path, redirect_engine_config: Any, dotted: str, value: Any
-    ) -> None:
+    def test_out_of_range_values_are_rejected(self, write_engine_config, dotted: str, value: Any) -> None:
         data = load_engine_default_data()
         set_dotted(data, dotted, value)
-        _write_engine(tmp_path, redirect_engine_config, data)
+        write_engine_config(data)
         with pytest.raises(ConfigError, match=dotted):
             load_engine_config()
 
-    def test_unknown_keys_are_rejected(self, tmp_path: Path, redirect_engine_config: Any) -> None:
+    def test_unknown_keys_are_rejected(self, write_engine_config) -> None:
         data = load_engine_default_data()
         data["cache"]["sync"]["nvd_pagesize"] = 10
-        _write_engine(tmp_path, redirect_engine_config, data)
+        write_engine_config(data)
         with pytest.raises(ConfigError, match="nvd_pagesize"):
             load_engine_config()

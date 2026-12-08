@@ -38,8 +38,21 @@ def _sections(model: type[BaseModel], prefix: str = "") -> dict[str, type[BaseMo
 
 SECTIONS: dict[str, type[BaseModel]] = _sections(ScanConfig)
 
-_HEADING = re.compile(r"^#{2,3} .*`([a-z_][a-z_.]*)`")
+_HEADING_TOKEN = re.compile(r"`([^`]+)`")
 _TOKEN_IN_CELL = re.compile(r"^`([^`]+)`$")
+
+
+def _heading_section(line: str) -> str | None:
+    """The section a heading documents: the empty string for the root
+    ``ScanConfig`` table, the named section when a backtick token matches
+    one, else ``None``."""
+    tokens = _HEADING_TOKEN.findall(line)
+    if "ScanConfig" in tokens:
+        return ""
+    for token in tokens:
+        if token in SECTIONS:
+            return token
+    return None
 
 
 def _rows_by_section(text: str) -> dict[str, list[list[str]]]:
@@ -50,8 +63,7 @@ def _rows_by_section(text: str) -> dict[str, list[list[str]]]:
     previous_was_row = False
     for line in text.splitlines():
         if line.startswith("#"):
-            heading = _HEADING.match(line)
-            section = "" if "ScanConfig" in line else (heading.group(1) if heading else None)
+            section = _heading_section(line)
             table = None
             previous_was_row = False
             continue

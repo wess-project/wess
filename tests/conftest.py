@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import threading
 import time
@@ -15,14 +16,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 
 from wess.config import defaults
+from wess.config.defaults import load_engine_default_data
 from wess.config.loading import load_config, load_engine_config
 from wess.config.models import RiskMapping, ScanConfig
+from wess.db.models import CveDatabase
 
 PAGES_DIR = Path(__file__).parent / "fixtures" / "pages"
+
+#: The real ``AsyncClient.__init__``, captured before any test patches it:
+#: the ``mock_http`` fixture wraps this directly, so re-patching within one
+#: test never chains one patch onto another.
+_REAL_ASYNCCLIENT_INIT = httpx.AsyncClient.__init__
+
+#: Type of the ``mock_http`` fixture's return value: set a handler, get a
+#: client wired to it.
+MockHttp = Callable[[Callable[..., Any]], httpx.AsyncClient]
 
 
 @pytest.fixture
@@ -81,6 +94,34 @@ def redirect_engine_config(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def write_engine_config(redirect_engine_config: Callable[[Path], Path], tmp_path: Path):
+    """Return a helper that writes *data* as engine.yaml and points the loader at it.
+
+    The engine twin of :func:`write_default_config`.  With no *data* the
+    shipped engine defaults are used; *db_path* replaces ``cache.db_path``;
+    every *sync* keyword deep-merges into ``cache.sync`` (a dict override
+    merges field-by-field, anything else replaces the key) — the knobs the
+    CLI-cache tests tune.
+    """
+
+    def write(data: dict | None = None, *, db_path: Path | None = None, **sync: Any) -> Path:
+        payload: dict[str, Any] = load_engine_default_data() if data is None else data
+        if db_path is not None:
+            payload["cache"]["db_path"] = str(db_path)
+        sync_section: dict[str, Any] = payload["cache"]["sync"]
+        for key, value in sync.items():
+            if isinstance(value, dict) and isinstance(sync_section.get(key), dict):
+                sync_section[key] = {**sync_section[key], **value}
+            else:
+                sync_section[key] = value
+        p = tmp_path / "engine.yaml"
+        p.write_text(yaml.safe_dump(payload))
+        return redirect_engine_config(p)
+
+    return write
+
+
+@pytest.fixture
 def make_cfg() -> Callable[..., ScanConfig]:
     """Return a builder for a validated ``ScanConfig``: shipped defaults + overrides.
 
@@ -134,6 +175,61 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr("wess.db.sync._sleep", _noop_async_sleep)
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> CveDatabase:
+    """A fresh CVE-cache database in tmp_path (closed after the test)."""
+    d = CveDatabase(tmp_path / "test.db")
+    yield d
+    d.close()
+
+
+@pytest.fixture
+def mock_http(monkeypatch: pytest.MonkeyPatch) -> MockHttp:
+    """Return a setter that routes ``httpx.AsyncClient`` traffic through *handler*.
+
+    Every call re-patches ``AsyncClient.__init__`` to serve *handler* via
+    ``httpx.MockTransport`` — so a test can swap handlers between runs — and
+    returns a fresh client wired to it.  Code under test that injects its
+    client (the sync layer) takes the return value; code that builds its own
+    (the CLI) just calls the setter.  monkeypatch restores ``__init__`` at
+    teardown.
+    """
+
+    def set_handler(handler: Callable[..., Any]) -> httpx.AsyncClient:
+        def patched_init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+            _REAL_ASYNCCLIENT_INIT(self, *args, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", patched_init)
+        return httpx.AsyncClient()
+
+    return set_handler
+
+
+@pytest.fixture
+def sync_logs() -> list[str]:
+    """Capture ``wess.db.sync`` log records regardless of root logging config.
+
+    ``setup_logging`` (called by CLI tests) leaves the ``wess`` logger with
+    ``propagate=False``, so pytest's ``caplog`` (root-attached) can miss
+    these records depending on test order; a handler on the logger itself
+    always sees them.
+    """
+    records: list[str] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("wess.db.sync")
+    handler = _Collector()
+    logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
 
 
 class _Handler(BaseHTTPRequestHandler):

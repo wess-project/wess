@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import yaml
+from rich.console import Console
 from typer.testing import CliRunner
 
 from wess.cli.app import app
@@ -69,12 +70,10 @@ class TestScanFlagWiring:
             result = runner.invoke(app, ["scan", "https://example.com"])
         assert result.exit_code == 2
 
-    def test_incomplete_risk_mapping_exits_2(self, redirect_engine_config: Any, tmp_path: Path) -> None:
+    def test_incomplete_risk_mapping_exits_2(self, write_engine_config) -> None:
         data = load_engine_default_data()
         data["risk_mapping"] = {"secret_key": "only one key"}  # every key is required, non-empty
-        p = tmp_path / "engine.yaml"
-        p.write_text(yaml.safe_dump(data))
-        redirect_engine_config(p)
+        write_engine_config(data)
         with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
             result = runner.invoke(app, ["scan", "https://example.com"])
         assert result.exit_code == 2
@@ -201,6 +200,21 @@ class TestScanFlagWiring:
         assert result.exit_code == 2
         assert "storage.surfaces" in result.output
         mock_scan.assert_not_awaited()
+
+    def test_verbose_counts_into_setup_logging(self) -> None:
+        # -v/-vv are the only per-run logging knob (not config): each
+        # occurrence increments the count handed to setup_logging.
+        with (
+            patch("wess.cli.app.setup_logging", return_value=Console()) as mock_setup,
+            patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)),
+        ):
+            result = runner.invoke(app, ["scan", "https://example.com", "-v"])
+            assert result.exit_code == 0
+            mock_setup.assert_called_once_with(1)
+            mock_setup.reset_mock()
+            result = runner.invoke(app, ["scan", "https://example.com", "-v", "-v"])
+            assert result.exit_code == 0
+            mock_setup.assert_called_once_with(2)
 
 
 class TestSyncCache:

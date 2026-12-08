@@ -1,0 +1,162 @@
+"""Unit tests for the cross-surface secret matching engine (``secret_match.py``).
+
+The Python matcher must mirror the tiers and wording of the in-browser
+``secret_matcher.js`` (exercised by ``tests/node/secret_matcher.test.js``);
+the cookie-audit wiring that consumes the matcher lives in ``test_storage.py``.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+
+import pytest
+from helpers import AKIA, ENCODED_SECRET, HIGH_ENTROPY, make_secrets
+
+from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
+
+
+class TestSecretMatcher:
+    """The Python engine must mirror secret_matcher.js tiers and wording."""
+
+    def test_key_tier(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("apiKey", "short")
+        assert [(m.finding_type, m.severity, m.confidence) for m in matches] == [("secret_key", "medium", 0.5)]
+        # (?i) prefix is consumed as a flag, like the JS matcher: the
+        # reported pattern is the source without it, matching mixed case.
+        assert matches[0].matched_pattern == "(password|passwd|pwd|api[_-]?key|secret|token|auth)"
+        assert matches[0].detail == "Key 'apiKey' matches secret pattern"
+        assert SecretMatcher(make_secrets()).key_matches("API_TOKEN")
+
+    def test_value_tier(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("aws_cred", AKIA)
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+        assert "AKIA[A-Z0-9]{16}" in [m.matched_pattern for m in matches]
+
+    def test_placeholder_value_is_demoted(self) -> None:
+        # The shipped AWS example key: demoted to secret_placeholder
+        # (info, 0.3) — the value tier never fires on it.
+        matches = SecretMatcher(make_secrets()).match("apiKey", "AKIAIOSFODNN7EXAMPLE")
+        assert [(m.finding_type, m.severity, m.confidence) for m in matches if m.finding_type != "secret_key"] == [
+            ("secret_placeholder", "info", 0.3)
+        ]
+        # The key-name tier still fires: the field exists even though the
+        # value is a documented dummy.
+        assert any(m.finding_type == "secret_key" for m in matches)
+        ph = next(m for m in matches if m.finding_type == "secret_placeholder")
+        assert ph.matched_pattern == "^AKIAIOSFODNN7EXAMPLE$"
+
+    def test_placeholder_skips_the_entropy_tiers(self) -> None:
+        # The 40-char AWS example secret is high-entropy (~4.66) under a
+        # credential-like key: the placeholder guard keeps it out of the
+        # gated entropy tier too.
+        matches = SecretMatcher(make_secrets()).match("password", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+        assert not any(m.matched_pattern in ("entropy", "entropy_opaque") for m in matches)
+        assert any(m.finding_type == "secret_placeholder" for m in matches)
+
+    def test_placeholder_is_exact_only(self) -> None:
+        # Anchored patterns: a longer value containing the example still
+        # fires the value tier — only the exact string is a placeholder.
+        matches = SecretMatcher(make_secrets()).match("foo", "prefix-AKIAIOSFODNN7EXAMPLE")
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+        assert not any(m.finding_type == "secret_placeholder" for m in matches)
+
+    def test_entropy_tier_needs_secret_key(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        hits = [m for m in matcher.match("auth_token", HIGH_ENTROPY) if m.matched_pattern == "entropy"]
+        assert [(m.severity, m.confidence) for m in hits] == [("high", 0.6)]
+        assert "H=4.82" in hits[0].detail
+
+    def test_opaque_entropy_tier_for_non_secret_key(self) -> None:
+        # High entropy under a non-credential key: the opaque tier reports
+        # it at medium/0.4 instead of staying silent (the old gated-only
+        # behavior missed opaque tokens like session ids).
+        matches = SecretMatcher(make_secrets()).match("buildId", HIGH_ENTROPY)
+        assert [(m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches] == [
+            ("secret_value", "medium", 0.4, "entropy_opaque")
+        ]
+        assert "Opaque high-entropy value" in matches[0].detail
+        assert "H=4.82" in matches[0].detail
+
+    def test_entropy_tier_skips_non_token_shaped_values(self) -> None:
+        # A URL is long enough to qualify but not token-shaped: the opaque
+        # tier stays quiet so page chrome never fires.
+        url = "https://" + "aB3xK9mP2qR7" * 3
+        assert SecretMatcher(make_secrets()).match("buildId", url) == []
+
+    def test_entropy_confidence_scales_with_h(self) -> None:
+        # 50 distinct characters: H ≈ 5.64 — at or above threshold + 1.5,
+        # the strong bucket.  The gated tier takes its ceiling; the opaque
+        # tier takes its own ceiling.
+        strong = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345"
+        matcher = SecretMatcher(make_secrets())
+        gated = [m for m in matcher.match("auth_token", strong) if m.matched_pattern == "entropy"]
+        assert [(m.severity, m.confidence) for m in gated] == [("high", 0.8)]
+        opaque = [m for m in matcher.match("buildId", strong) if m.matched_pattern == "entropy_opaque"]
+        assert [(m.severity, m.confidence) for m in opaque] == [("medium", 0.6)]
+
+    def test_encoded_secret_found_via_base64_view(self) -> None:
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        matches = SecretMatcher(make_secrets()).match("data", blob)
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+        sk = [m for m in matches if m.matched_pattern == "sk-[A-Za-z0-9]{32,}"]
+        assert sk[0].value_preview == ENCODED_SECRET  # the decoded view, not the blob
+        # The raw blob is itself opaque high entropy: a second, medium finding.
+        assert ("secret_value", "medium", 0.4, "entropy_opaque") in [
+            (m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches
+        ]
+
+    def test_encoded_secret_found_via_percent_view(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("data", "sk-Zx9%51w7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz")
+        assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+
+    def test_encoded_secret_found_via_json_views(self) -> None:
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        # A JSON string wrapping a base64 blob (two decode rounds) and a JSON
+        # object whose leaf is the blob.
+        for value in (json.dumps(blob), json.dumps({"k": blob})):
+            matches = SecretMatcher(make_secrets()).match("data", value)
+            assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
+
+    def test_malformed_percent_escape_is_not_decoded(self) -> None:
+        # Mirrors decodeURIComponent's all-or-nothing throw: one bad escape
+        # kills the whole view instead of half-decoding.
+        assert SecretMatcher(make_secrets()).match("data", "sk-%zzZx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz") == []
+
+    def test_exclusion_sees_raw_value_only(self) -> None:
+        # Exclusions test the raw value: the base64 blob is suppressed even
+        # though its decoded view would match.
+        blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
+        assert SecretMatcher(make_secrets(exclusions=["c2st"])).match("data", blob) == []
+
+    def test_short_value_is_never_entropy_flagged(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("token", "aX9")
+        assert [m for m in matches if m.matched_pattern == "entropy"] == []
+
+    def test_exclusions_win(self) -> None:
+        matcher = SecretMatcher(make_secrets(exclusions=["placeholder"]))
+        assert matcher.match("apiKey", "placeholder-value") == []
+        assert matcher.match("apiKey-placeholder", "x") == []
+
+    def test_preview_is_capped(self) -> None:
+        matches = SecretMatcher(make_secrets()).match("token", "t" * (PREVIEW_LIMIT + 220))
+        assert all(len(m.value_preview) == PREVIEW_LIMIT for m in matches)
+
+    def test_key_matches_gates_httponly_check(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        assert matcher.key_matches("session_token")
+        assert not matcher.key_matches("user_pref")
+
+    def test_javascript_only_pattern_is_skipped_not_fatal(self) -> None:
+        # (?<name>) is valid JS the config validator passes through but
+        # Python's re cannot compile: the matcher skips it instead of
+        # crashing the audit.
+        matcher = SecretMatcher(make_secrets(key_patterns=["(?<grp>token)"]))
+        assert matcher.key_matches("token") is False
+        assert matcher.match("token", "x") == []
+
+    def test_entropy_matches_jshandler_computation(self) -> None:
+        # -sum(p*log2(p)): four distinct chars -> exactly 2 bits/char;
+        # below min_length the matcher returns 0.
+        assert SecretMatcher.entropy("abcd", 1) == pytest.approx(2.0)
+        assert SecretMatcher.entropy("abcd", 16) == 0.0

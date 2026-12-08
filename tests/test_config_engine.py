@@ -11,11 +11,7 @@ shipped table loading and the ``AppConfig`` composition contract.
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Any
-
 import pytest
-import yaml
 
 from wess.config.defaults import ConfigError, load_engine_default_data
 from wess.config.loading import load_config, load_engine_config
@@ -91,14 +87,12 @@ class TestEngineConfig:
         with pytest.raises(ConfigError, match="secrets"):
             load_config(None, {"target_url": "https://example.com", "secrets": {"entropy_threshold": 9.0}})
 
-    def test_engine_yaml_missing_secrets_field_raises(self, redirect_engine_config: Any, tmp_path: Path) -> None:
+    def test_engine_yaml_missing_secrets_field_raises(self, write_engine_config) -> None:
         # Parity with the user side: every secrets field is required, so a
         # field missing from the shipped table is a hard error, not a default.
         data = load_engine_default_data()
         del data["secrets"]["entropy_threshold"]
-        p = tmp_path / "engine.yaml"
-        p.write_text(yaml.safe_dump(data))
-        redirect_engine_config(p)
+        write_engine_config(data)
         with pytest.raises(ConfigError, match="entropy_threshold"):
             load_engine_config()
 

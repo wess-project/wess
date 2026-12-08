@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from helpers import make_record as make_record_base
+
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library, identify_libraries
 
@@ -12,18 +14,11 @@ def make_record(
     body: str = "",
     content_type: str = "text/javascript",
 ) -> NetworkRecord:
-    return NetworkRecord(
-        request_id="req-0001",
-        method="GET",
+    return make_record_base(
         url=url,
         resource_type=resource_type,
-        request_headers={},
-        response_status=200,
         response_headers={"content-type": content_type},
-        response_header_list=[],
         response_body_preview=body,
-        timestamp_ms=0.0,
-        initiator_type="parser",
     )
 
 

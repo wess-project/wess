@@ -9,17 +9,14 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock
 
-from wess.config.defaults import engine_section_model
-from wess.config.models import SecretPatterns, WalkerConfig
+from helpers import make_secrets
+
+from wess.config.models import WalkerConfig
 from wess.core.walker import build_walker_script, walk_and_match
 
 
 def walker_cfg(**overrides: Any) -> WalkerConfig:
     return WalkerConfig._from_default_config(overrides)
-
-
-def secret_cfg(**overrides: Any) -> SecretPatterns:
-    return engine_section_model("secrets", SecretPatterns, overrides=overrides)
 
 
 def make_page(findings: list[dict[str, Any]] | None = None) -> AsyncMock:
@@ -29,6 +26,13 @@ def make_page(findings: list[dict[str, Any]] | None = None) -> AsyncMock:
 
 
 class TestBuildWalkerScript:
+    """Pin the splice contract of the generated script: string-level
+    assertions against the Python-side JS template (matcher body,
+    shadow-root guards, entropy function) that ``build_walker_script``
+    embeds in browser probes.  The emitted JavaScript's behavior itself
+    is covered by ``tests/node/*.test.js`` and the integration suite.
+    """
+
     def test_script_contains_matcher_body(self) -> None:
         script = build_walker_script()
         # The matcher's buildMatcher function must be inlined
@@ -64,7 +68,7 @@ class TestWalkAndMatch:
     async def test_passes_config_to_evaluate(self) -> None:
         page = make_page()
         cfg = walker_cfg(max_depth=5, max_properties_per_level=100, follow_iframes=False, follow_shadow_dom=False)
-        await walk_and_match(page, cfg, secret_cfg())
+        await walk_and_match(page, cfg, make_secrets())
 
         assert page.evaluate.call_count == 1
         call_arg = page.evaluate.call_args.args[0]
@@ -91,30 +95,30 @@ class TestWalkAndMatch:
             }
         ]
         page = make_page(findings)
-        result = await walk_and_match(page, walker_cfg(), secret_cfg())
+        result = await walk_and_match(page, walker_cfg(), make_secrets())
         assert result == findings
 
     async def test_returns_empty_list_when_no_findings(self) -> None:
         page = make_page([])
-        result = await walk_and_match(page, walker_cfg(), secret_cfg())
+        result = await walk_and_match(page, walker_cfg(), make_secrets())
         assert result == []
 
     async def test_returns_empty_list_on_non_list_result(self) -> None:
         page = make_page()
         page.evaluate = AsyncMock(return_value="unexpected string")
-        result = await walk_and_match(page, walker_cfg(), secret_cfg())
+        result = await walk_and_match(page, walker_cfg(), make_secrets())
         assert result == []
 
     async def test_custom_exclusions_passed_through(self) -> None:
         page = make_page()
-        secrets = secret_cfg(exclusions=["placeholder"])
+        secrets = make_secrets(exclusions=["placeholder"])
         await walk_and_match(page, walker_cfg(), secrets)
         call_arg = page.evaluate.call_args.args[0]
         assert '"exclusions": ["placeholder"]' in call_arg
 
     async def test_entropy_threshold_passed_through(self) -> None:
         page = make_page()
-        secrets = secret_cfg(entropy_threshold=5.0, entropy_min_length=20)
+        secrets = make_secrets(entropy_threshold=5.0, entropy_min_length=20)
         await walk_and_match(page, walker_cfg(), secrets)
         call_arg = page.evaluate.call_args.args[0]
         assert '"entropyThreshold": 5.0' in call_arg

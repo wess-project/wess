@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from helpers import make_record as make_record_base
 
 from wess.config.loading import load_engine_config
 from wess.config.models import NetworkEngine
@@ -48,18 +49,12 @@ def make_record(
     response_headers: dict[str, str] | None = None,
     status: int = 200,
 ) -> NetworkRecord:
-    return NetworkRecord(
-        request_id="req-0001",
-        method="GET",
+    headers = {k.lower(): v for k, v in (response_headers or {}).items()}
+    return make_record_base(
         url=url,
-        resource_type="document",
-        request_headers={},
         response_status=status,
-        response_headers={k.lower(): v for k, v in (response_headers or {}).items()},
-        response_header_list=[{"name": k.lower(), "value": v} for k, v in (response_headers or {}).items()],
-        response_body_preview="",
-        timestamp_ms=0.0,
-        initiator_type="parser",
+        response_headers=headers,
+        response_header_list=[{"name": k, "value": v} for k, v in headers.items()],
     )
 
 

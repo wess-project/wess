@@ -9,12 +9,21 @@ elevation (``elevate_persistent_storage_secrets``).
 
 from __future__ import annotations
 
-import base64
-import json
 from typing import Any
 
-from wess.config.defaults import engine_section_model
-from wess.config.models import RiskMapping, SecretPatterns
+from helpers import (
+    EXPIRED_TOKEN,
+    NONE_TOKEN,
+    make_secrets,
+)
+from helpers import (
+    make_finding as make_finding_base,
+)
+from helpers import (
+    make_record as make_record_base,
+)
+
+from wess.config.models import RiskMapping
 from wess.core.network import NetworkRecord
 from wess.core.scanner.postprocess import (
     analyze_network_tokens,
@@ -26,19 +35,6 @@ from wess.core.scanner.postprocess import (
 )
 from wess.core.scanner.secret import Finding, SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher
-
-
-def make_secrets(**overrides: Any) -> SecretPatterns:
-    return engine_section_model("secrets", SecretPatterns, overrides=overrides)
-
-
-def b64url(obj: Any) -> str:
-    """Base64url without padding — the JWT segment encoding."""
-    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
-
-
-NONE_TOKEN = b64url({"alg": "none", "typ": "JWT"}) + "." + b64url({"sub": "1234567890"}) + "."
-EXPIRED_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "exp": 1600000000}) + ".c2ln"
 
 
 def make_finding(**overrides: Any) -> Finding:
@@ -54,23 +50,11 @@ def make_finding(**overrides: Any) -> Finding:
         "risk": "risk text",
     }
     fields.update(overrides)
-    return Finding(**fields)
+    return make_finding_base(**fields)
 
 
 def make_record(request_headers: dict[str, str], url: str = "http://example.com/") -> NetworkRecord:
-    return NetworkRecord(
-        request_id="req-0001",
-        method="GET",
-        url=url,
-        resource_type="document",
-        request_headers=request_headers,
-        response_status=200,
-        response_headers={},
-        response_header_list=[],
-        response_body_preview="",
-        timestamp_ms=0.0,
-        initiator_type="parser",
-    )
+    return make_record_base(url=url, request_headers=request_headers)
 
 
 class TestDedupFindings:

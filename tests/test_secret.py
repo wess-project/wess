@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from helpers import make_finding
 
 from wess.config.loading import load_engine_config
 from wess.config.models import RiskMapping
@@ -134,51 +135,37 @@ class TestSecretScanner:
 class TestSortFindings:
     """Ranking rules for the merged finding list (severity first, confidence second)."""
 
-    @staticmethod
-    def make_finding(severity: str, confidence: float, location: str = "loc") -> Finding:
-        return Finding(
-            finding_type="secret_value",
-            severity=severity,
-            confidence=confidence,
-            location=location,
-            detail="d",
-            value_preview="v",
-            matched_pattern="p",
-            source="js_walk",
-            risk="r",
-        )
-
     def test_severity_dominates_confidence(self) -> None:
         findings = [
-            self.make_finding("info", 1.0, "info"),
-            self.make_finding("low", 0.9, "low"),
-            self.make_finding("medium", 0.95, "medium"),
-            self.make_finding("critical", 0.1, "critical"),
-            self.make_finding("high", 0.7, "high"),
+            make_finding(severity="info", confidence=1.0, location="info"),
+            make_finding(severity="low", confidence=0.9, location="low"),
+            make_finding(severity="medium", confidence=0.95, location="medium"),
+            make_finding(severity="critical", confidence=0.1, location="critical"),
+            make_finding(severity="high", confidence=0.7, location="high"),
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["critical", "high", "medium", "low", "info"]
 
     def test_confidence_breaks_severity_ties(self) -> None:
         findings = [
-            self.make_finding("high", 0.4, "low-conf"),
-            self.make_finding("high", 0.95, "high-conf"),
+            make_finding(severity="high", confidence=0.4, location="low-conf"),
+            make_finding(severity="high", confidence=0.95, location="high-conf"),
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["high-conf", "low-conf"]
 
     def test_unknown_severity_sorts_last(self) -> None:
         findings = [
-            self.make_finding("nonsense", 1.0, "unknown"),
-            self.make_finding("info", 0.1, "info"),
+            make_finding(severity="nonsense", confidence=1.0, location="unknown"),
+            make_finding(severity="info", confidence=0.1, location="info"),
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["info", "unknown"]
 
     def test_ties_keep_input_order(self) -> None:
         findings = [
-            self.make_finding("medium", 0.6, "first"),
-            self.make_finding("medium", 0.6, "second"),
+            make_finding(severity="medium", confidence=0.6, location="first"),
+            make_finding(severity="medium", confidence=0.6, location="second"),
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["first", "second"]
@@ -197,9 +184,9 @@ class TestSortFindings:
         # ("HIGH") while the scanners emit lowercase ones; the HIGH finding
         # must not sink below the MEDIUM/LOW rows.
         findings = [
-            self.make_finding("MEDIUM", 0.9, "medium"),
-            self.make_finding("LOW", 0.9, "low"),
-            self.make_finding("HIGH", 0.9, "high"),
+            make_finding(severity="MEDIUM", confidence=0.9, location="medium"),
+            make_finding(severity="LOW", confidence=0.9, location="low"),
+            make_finding(severity="HIGH", confidence=0.9, location="high"),
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["high", "medium", "low"]
@@ -209,18 +196,18 @@ class TestDropLowConfidence:
     """The report filter behind scan --min-confidence (cli.scan.min_confidence)."""
 
     def test_threshold_zero_keeps_everything(self) -> None:
-        findings = [TestSortFindings.make_finding("info", 0.3), TestSortFindings.make_finding("high", 0.9)]
+        findings = [make_finding(severity="info", confidence=0.3), make_finding(severity="high", confidence=0.9)]
         assert drop_low_confidence(findings, 0.0) == findings
 
     def test_findings_below_the_threshold_are_dropped(self) -> None:
         findings = [
-            TestSortFindings.make_finding("high", 0.9, "keep"),
-            TestSortFindings.make_finding("medium", 0.5, "drop"),
+            make_finding(severity="high", confidence=0.9, location="keep"),
+            make_finding(severity="medium", confidence=0.5, location="drop"),
         ]
         assert [f.location for f in drop_low_confidence(findings, 0.6)] == ["keep"]
 
     def test_threshold_is_inclusive(self) -> None:
-        findings = [TestSortFindings.make_finding("medium", 0.6)]
+        findings = [make_finding(severity="medium", confidence=0.6)]
         assert len(drop_low_confidence(findings, 0.6)) == 1
 
 
@@ -249,8 +236,8 @@ class TestNormalizeSeverity:
     def test_scanner_orders_cache_and_scanner_labels(self) -> None:
         # A cache-sourced "HIGH" CVE finding outranks a scanner "medium" at equal confidence.
         findings = [
-            TestSortFindings.make_finding("medium", 0.9, "scanner"),
-            TestSortFindings.make_finding("HIGH", 0.9, "cache"),
+            make_finding(severity="medium", confidence=0.9, location="scanner"),
+            make_finding(severity="HIGH", confidence=0.9, location="cache"),
         ]
         sort_findings(findings)
         assert [f.location for f in findings] == ["cache", "scanner"]

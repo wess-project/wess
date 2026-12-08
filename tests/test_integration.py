@@ -8,15 +8,20 @@ binary is unavailable.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import yaml
+from helpers import make_console
+from playwright.async_api import Error as PlaywrightError
 from rich.console import Console
 
 from wess.config.defaults import load_engine_default_data
 from wess.config.loading import load_engine_config
 from wess.config.models import AppConfig, ScanConfig
+from wess.core import browser as browser_mod
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan as _run_scan_impl
 from wess.core.scanner.storage import (
@@ -26,6 +31,9 @@ from wess.core.scanner.storage import (
     probe_lazy_storage,
     probe_web_storage,
 )
+
+if TYPE_CHECKING:
+    from conftest import FixtureServer
 
 #: Shipped engine config snapshot for tests that read engine values directly
 #: (the lazy-storage probe below). The run_scan wrapper loads fresh instead.
@@ -45,19 +53,17 @@ async def run_scan(cfg: ScanConfig, console: Console) -> int:
 pytestmark = pytest.mark.integration
 
 
-def make_console() -> Console:
-    return Console(record=True, file=None)
-
-
 class TestBrowserIntegration:
-    async def test_title_of_fixture_page(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_title_of_fixture_page(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Wess Fixture Home"
 
-    async def test_user_agent_is_set(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_user_agent_is_set(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
@@ -65,7 +71,9 @@ class TestBrowserIntegration:
             ua = await ctrl.page.evaluate("() => navigator.userAgent")
             assert ua == cfg.user_agent
 
-    async def test_navigate_completes_when_network_never_idles(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_navigate_completes_when_network_never_idles(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         # SPA-like page: /longpoll holds a connection open forever, so the
         # page never reaches "networkidle". navigate() must still complete
         # (it settles best-effort) instead of failing the scan. The short
@@ -77,7 +85,9 @@ class TestBrowserIntegration:
             await ctrl.navigate(cfg.target_url)  # must not raise
             assert await ctrl.title() == "Long-Poll Fixture"
 
-    async def test_404_page_loads_error_document(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_404_page_loads_error_document(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         # Playwright does not raise on HTTP 404; the browser renders the
         # error page. (The orchestrator still returns 2 for unreachable
         # hosts, which is what the acceptance criteria require.)
@@ -89,7 +99,9 @@ class TestBrowserIntegration:
 
 
 class TestOrchestratorIntegration:
-    async def test_scan_prints_title_and_returns_0(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_scan_prints_title_and_returns_0(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         console = make_console()
         code = await run_scan(cfg, console)
@@ -98,14 +110,14 @@ class TestOrchestratorIntegration:
         assert "Wess Fixture Home" in output
         assert "Scan complete" in output
 
-    async def test_scan_unreachable_returns_2(self, make_cfg: Any) -> None:
+    async def test_scan_unreachable_returns_2(self, make_cfg: Callable[..., ScanConfig]) -> None:
         cfg = make_cfg("http://127.0.0.1:1/", timeout_seconds=3)
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2
         assert "error" in console.export_text()
 
-    async def test_scan_404_completes(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_scan_404_completes(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         # HTTP 404 is a reachable page (browser renders the error doc);
         # only unreachable hosts/timeout yield exit 2 in v0.0.
         cfg = make_cfg(f"{fixture_server.base_url}/missing.html")
@@ -113,11 +125,9 @@ class TestOrchestratorIntegration:
         code = await run_scan(cfg, console)
         assert code == 0
 
-    async def test_scan_browser_start_failure_returns_2(self, monkeypatch: Any, make_cfg: Any) -> None:
-        from playwright.async_api import Error as PlaywrightError
-
-        from wess.core import browser as browser_mod
-
+    async def test_scan_browser_start_failure_returns_2(
+        self, monkeypatch: pytest.MonkeyPatch, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         async def boom() -> Any:
             raise PlaywrightError("browser not installed")
 
@@ -127,6 +137,23 @@ class TestOrchestratorIntegration:
         code = await run_scan(cfg, console)
         assert code == 2
         assert "failed to start browser" in console.export_text()
+
+    async def test_min_confidence_filters_through_the_pipeline(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        """cli.scan.min_confidence drops low-confidence findings from the report."""
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", **{"cli.scan.min_confidence": 0.85})
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        # Value-tier findings (0.9 confidence) survive the threshold...
+        assert "AKIATESTKEYFORUNITTEST" in output
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
+        # ...while the key tier (0.5), the AWS-example placeholder (0.3) and
+        # the opaque-entropy blob (0.4) on the same page are dropped.
+        assert "secret_key" not in output
+        assert "wJalrXUtnFEMI" not in output
 
 
 class _BoomFactory:
@@ -140,14 +167,16 @@ class _BoomFactory:
 class TestFixturePages:
     """Pages used by later versions' acceptance tests exist and load."""
 
-    async def test_secret_page_loads(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_secret_page_loads(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
             await ctrl.navigate(cfg.target_url)
             assert await ctrl.title() == "Secret Fixture Page"
 
-    async def test_circular_page_loads_without_hanging(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_circular_page_loads_without_hanging(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/circular.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
@@ -158,7 +187,9 @@ class TestFixturePages:
 class TestSecretDetection:
     """v0.1 acceptance criteria: in-browser JS secret detection."""
 
-    async def test_secret_page_finds_akia_value(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_secret_page_finds_akia_value(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Acceptance #1: window.apiKey = 'AKIA...' -> secret_value, confidence >= 0.9."""
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
@@ -168,7 +199,9 @@ class TestSecretDetection:
         assert "secret_value" in output
         assert "AKIATESTKEYFORUNITTEST" in output
 
-    async def test_secret_page_finds_key_pattern(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_secret_page_finds_key_pattern(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """window.apiKey matches the key pattern -> secret_key finding."""
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
@@ -177,7 +210,9 @@ class TestSecretDetection:
         output = console.export_text()
         assert "secret_key" in output
 
-    async def test_secret_page_finds_base64_encoded_secret(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_secret_page_finds_base64_encoded_secret(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """window.encodedSecret = base64('sk-...') -> secret_value via the decoded view."""
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
@@ -188,7 +223,22 @@ class TestSecretDetection:
         assert "secret_value" in output
         assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
 
-    async def test_circular_page_scans_without_hanging(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_iframe_secret_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        """follow_iframes: the walk crosses into a same-origin iframe's window."""
+        cfg = make_cfg(f"{fixture_server.base_url}/iframe_secret.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        # The canary lives only in the child page: finding it proves the
+        # walker traversed the iframe (a cross-origin child would be skipped).
+        assert "AKIAIFRAMEWALKTEST1" in output
+
+    async def test_circular_page_scans_without_hanging(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Acceptance #2: circular refs (a.b = a) -> no hang/crash, completes in <5s."""
         import time
 
@@ -200,7 +250,9 @@ class TestSecretDetection:
         assert code == 0
         assert elapsed < 5.0, f"scan took {elapsed:.1f}s (circular ref hang?)"
 
-    async def test_shadow_dom_secret_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_shadow_dom_secret_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Acceptance #3: shadow DOM page with ghp_ secret -> secret found."""
         cfg = make_cfg(f"{fixture_server.base_url}/shadow.html")
         console = make_console()
@@ -210,7 +262,11 @@ class TestSecretDetection:
         assert "secret_value" in output
 
     async def test_exclusion_pattern_suppresses_finding(
-        self, fixture_server: Any, make_cfg: Any, redirect_engine_config: Any, tmp_path: Any
+        self,
+        fixture_server: FixtureServer,
+        make_cfg: Callable[..., ScanConfig],
+        redirect_engine_config: Callable[[Path], Path],
+        tmp_path: Path,
     ) -> None:
         """Acceptance #4: exclusion pattern suppresses the apiKey finding."""
         # exclusions are engine data: a user config cannot name ``secrets``,
@@ -228,7 +284,9 @@ class TestSecretDetection:
         # The apiKey value contains "placeholder" -> suppressed
         assert "not-a-real-secret" not in output
 
-    async def test_high_entropy_non_secret_key_reported_as_opaque(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_high_entropy_non_secret_key_reported_as_opaque(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Acceptance #6 (revised per the plan's gap #2): high-entropy string
         under non-secret key -> opaque finding, not silence."""
         cfg = make_cfg(f"{fixture_server.base_url}/exclusions.html")
@@ -241,7 +299,9 @@ class TestSecretDetection:
         assert "buildId" in output
         assert "Opaque high-entropy value" in " ".join(output.split())
 
-    async def test_many_props_completes_under_5s(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_many_props_completes_under_5s(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Acceptance #5: walker + matcher < 5s on 10,000 top-level window properties."""
         import time
 
@@ -257,7 +317,9 @@ class TestSecretDetection:
 class TestReportFileOutput:
     """Non-console output formats write a timestamped file to output_dir."""
 
-    async def test_csv_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_csv_writes_file(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/secret.html",
             output_format="csv",
@@ -277,7 +339,9 @@ class TestReportFileOutput:
 
         assert re.match(r"^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-scan-report\.csv$", files[0].name)
 
-    async def test_json_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_json_writes_file(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/secret.html",
             output_format="json",
@@ -297,7 +361,9 @@ class TestReportFileOutput:
         assert "finding_type" in data["findings"][0]
         assert "risk" in data["findings"][0]
 
-    async def test_html_writes_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_html_writes_file(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/secret.html",
             output_format="html",
@@ -318,7 +384,9 @@ class TestReportFileOutput:
         assert "<script src" not in content.lower()
         assert "AKIA[A-Z0-9]" not in content
 
-    async def test_console_writes_no_file(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_console_writes_no_file(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/secret.html",
             output_format="console",
@@ -330,7 +398,9 @@ class TestReportFileOutput:
         # No report file should be created
         assert not (tmp_path / "reports").exists() or not list((tmp_path / "reports").glob("*"))
 
-    async def test_output_dir_created_if_missing(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_output_dir_created_if_missing(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         nested = tmp_path / "a" / "b" / "reports"
         cfg = make_cfg(
             f"{fixture_server.base_url}/secret.html",
@@ -348,7 +418,11 @@ class TestVulnScan:
     """v0.2: passive network capture yields header, path, and CVE findings."""
 
     async def test_apache_header_and_wp_admin_path(
-        self, fixture_server: Any, tmp_path: Any, make_cfg: Any, redirect_engine_config: Any
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+        redirect_engine_config: Callable[[Path], Path],
     ) -> None:
         """The /apache fixture serves an Apache Server header and references
         /wp-admin; a scan must yield vuln_header, vuln_path, and cve_match
@@ -399,7 +473,9 @@ class TestVulnScan:
 class TestCookieAudit:
     """Phase 1 client-side storage audit: the cookie surface."""
 
-    async def test_script_set_token_cookie_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_script_set_token_cookie_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """cookies.html sets auth_token via document.cookie: entropy secret + missing-HttpOnly flag."""
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
         console = make_console()
@@ -416,7 +492,9 @@ class TestCookieAudit:
         assert "cookie:theme" not in text
         assert "cookie:prefs" not in text
 
-    async def test_long_lived_cookie_flagged(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_long_lived_cookie_flagged(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """cookies.html sets a max-age cookie past the 365-day limit: the expiry check flags it."""
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
         console = make_console()
@@ -426,7 +504,9 @@ class TestCookieAudit:
         # Console wraps long details; collapse whitespace so the threshold phrase is checked intact.
         assert "over the 365-day limit" in " ".join(text.split())
 
-    async def test_server_cookie_without_samesite_flagged(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_server_cookie_without_samesite_flagged(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """legacy_pref sends no SameSite: the jar says Lax, the captured header reveals the absence."""
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
         console = make_console()
@@ -435,7 +515,9 @@ class TestCookieAudit:
         assert "cookie:legacy_pref" in text
         assert "no SameSite attribute" in text
 
-    async def test_storage_disabled_suppresses_audit(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_storage_disabled_suppresses_audit(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html", storage={"enabled": False})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -443,13 +525,17 @@ class TestCookieAudit:
         assert "storage_secret" not in text
         assert "cookie_flags" not in text
 
-    async def test_cookie_surface_deselected_suppresses_audit(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_cookie_surface_deselected_suppresses_audit(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html", storage={"surfaces": []})
         console = make_console()
         assert await run_scan(cfg, console) == 0
         assert "storage_secret" not in console.export_text()
 
-    async def test_cookie_check_flags_off_keeps_secrets(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_cookie_check_flags_off_keeps_secrets(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html", storage={"cookie_check_flags": False})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -461,7 +547,9 @@ class TestCookieAudit:
 class TestWebStorageProbe:
     """Phase 3 client-side storage audit: the Web Storage surface."""
 
-    async def test_web_storage_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_web_storage_secrets_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """localStorage/sessionStorage canaries across every matcher tier."""
         cfg = make_cfg(f"{fixture_server.base_url}/storage.html")
         console = make_console()
@@ -481,7 +569,9 @@ class TestWebStorageProbe:
         # Clean value under a clean key stays silent.
         assert "localStorage:theme" not in text
 
-    async def test_web_storage_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_web_storage_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/storage.html", storage={"surfaces": ["cookies"]})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -489,7 +579,9 @@ class TestWebStorageProbe:
         assert "storage_secret" not in text
         assert "localStorage:apiKey" not in text
 
-    async def test_cross_origin_frame_storage_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_cross_origin_frame_storage_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """A cross-origin iframe's storage is probed in that frame's own context."""
         cfg = make_cfg(f"{fixture_server.base_url}/storage_frame.html")
         console = make_console()
@@ -504,7 +596,9 @@ class TestWebStorageProbe:
 class TestIndexedDbProbe:
     """Phase 4 client-side storage audit: the IndexedDB surface."""
 
-    async def test_indexeddb_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_indexeddb_secrets_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Record values, Blob payloads and CryptoKeys across every probe path."""
         cfg = make_cfg(f"{fixture_server.base_url}/indexeddb.html")
         console = make_console()
@@ -525,7 +619,9 @@ class TestIndexedDbProbe:
         # Clean value under a clean key stays silent.
         assert "indexeddb:appdb/sessions/u1/theme" not in text
 
-    async def test_indexeddb_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_indexeddb_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/indexeddb.html", storage={"surfaces": ["cookies"]})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -537,7 +633,9 @@ class TestIndexedDbProbe:
 class TestCacheProbe:
     """Phase 5 client-side storage audit: the Cache API surface."""
 
-    async def test_cache_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_cache_secrets_found(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Query params, credential headers and body excerpts across every probe path."""
         cfg = make_cfg(f"{fixture_server.base_url}/cache.html")
         console = make_console()
@@ -566,7 +664,9 @@ class TestCacheProbe:
         # Clean entry: a clean query parameter under a clean name stays silent.
         assert "style.css" not in text
 
-    async def test_cache_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_cache_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/cache.html", storage={"surfaces": ["cookies"]})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -578,7 +678,7 @@ class TestCacheProbe:
 class TestOpfsProbe:
     """Phase 5 client-side storage audit: the OPFS surface."""
 
-    async def test_opfs_secrets_found(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_opfs_secrets_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """File contents across every probe path: value tier, nested dirs, over-cap excerpts."""
         cfg = make_cfg(f"{fixture_server.base_url}/opfs.html")
         console = make_console()
@@ -601,7 +701,9 @@ class TestOpfsProbe:
         assert "opfs:big.txt" not in text
         assert "readme.md" not in text
 
-    async def test_opfs_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_opfs_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/opfs.html", storage={"surfaces": ["cookies"]})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -613,7 +715,9 @@ class TestOpfsProbe:
 class TestSwProbe:
     """Phase 6 client-side storage audit: the Service Worker + Push surfaces."""
 
-    async def test_service_worker_registration_script_and_control(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_service_worker_registration_script_and_control(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Registration enumerated, controlled page flagged, worker script scanned."""
         cfg = make_cfg(f"{fixture_server.base_url}/sw.html")
         console = make_console()
@@ -632,7 +736,9 @@ class TestSwProbe:
         # so no push_subscription finding is expected.
         assert "push_subscription" not in text
 
-    async def test_sw_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_sw_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/sw.html", storage={"surfaces": ["cookies"]})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -645,7 +751,9 @@ class TestSwProbe:
 class TestTokenAnalysis:
     """Phase 7 client-side storage audit: JWT token analysis across surfaces."""
 
-    async def test_jwt_tokens_decoded_across_surfaces(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_jwt_tokens_decoded_across_surfaces(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """localStorage + cookie + network canaries; dedup folds same-value findings."""
         cfg = make_cfg(f"{fixture_server.base_url}/tokens.html")
         console = make_console()
@@ -667,7 +775,9 @@ class TestTokenAnalysis:
         # The clean token (signed, future exp) stays silent.
         assert "jwt_clean" not in text
 
-    async def test_storage_disabled_suppresses_token_analysis(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_storage_disabled_suppresses_token_analysis(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/tokens.html", storage={"enabled": False})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -679,7 +789,9 @@ class TestTokenAnalysis:
 class TestPosture:
     """Phase 7 client-side storage audit: the Posture surface."""
 
-    async def test_child_frame_blocked_features_reported(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_child_frame_blocked_features_reported(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """The iframe's camera/microphone restrictions surface as posture findings."""
         cfg = make_cfg(f"{fixture_server.base_url}/posture_frame.html")
         console = make_console()
@@ -700,7 +812,9 @@ class TestPosture:
         # the browser's default iframe policy, so only the heading is checked.
         assert "Posture Findings (" in text
 
-    async def test_posture_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_posture_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/posture_frame.html", storage={"surfaces": ["cookies"]})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -708,7 +822,9 @@ class TestPosture:
         assert "feature-policy:" not in text
         assert "permission_posture" not in text
 
-    async def test_posture_flag_disabled_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_posture_flag_disabled_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/posture_frame.html", storage={"posture_enabled": False})
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -720,7 +836,9 @@ class TestPosture:
 class TestQuotaInventory:
     """Phase 8 client-side storage audit: the quota/persistence inventory."""
 
-    async def test_usage_finding_at_zero_threshold(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_usage_finding_at_zero_threshold(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Threshold 0 reports the usage inventory on every scan."""
         cfg = make_cfg(
             f"{fixture_server.base_url}/storage.html",
@@ -736,7 +854,9 @@ class TestQuotaInventory:
         assert "quota:persistence" not in text
         assert "persistent storage: survives" not in text
 
-    async def test_threshold_above_usage_suppresses_the_finding(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_threshold_above_usage_suppresses_the_finding(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/storage.html",
             storage={"surfaces": ["quota"], "quota_usage_threshold": 1},
@@ -746,7 +866,9 @@ class TestQuotaInventory:
         text = console.export_text()
         assert "quota:usage" not in text
 
-    async def test_surface_deselected_suppresses_probe(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_surface_deselected_suppresses_probe(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/storage.html",
             storage={"surfaces": ["cookies"], "quota_usage_threshold": 0},
@@ -762,7 +884,9 @@ class TestLazyStorageProbe:
     """Goal #5: the lazy/SPA second-probe pass — storage written after the
     initial snapshot is caught by the settle-delay re-probe and diff."""
 
-    async def test_second_probe_catches_lazy_write_and_mutation(self, fixture_server: Any, make_cfg: Any) -> None:
+    async def test_second_probe_catches_lazy_write_and_mutation(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         """Deterministic: snapshot → script-written change → re-probe → diff."""
         cfg = make_cfg(f"{fixture_server.base_url}/storage.html", storage={"lazy_probe_settle_ms": 0})
         async with BrowserController() as ctrl:
@@ -795,7 +919,7 @@ class TestLazyStorageProbe:
             assert "sessionStorage:ref" not in locations
 
     async def test_scan_reports_lazy_write_and_mutation(
-        self, fixture_server: Any, tmp_path: Any, make_cfg: Any
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
     ) -> None:
         """End-to-end: the fixture's 2500 ms writes land inside the settle window."""
         cfg = make_cfg(
@@ -824,7 +948,7 @@ class TestLazyStorageProbe:
         assert any(f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" for f in mutated)
 
     async def test_lazy_probe_disabled_skips_the_second_pass(
-        self, fixture_server: Any, tmp_path: Any, make_cfg: Any
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
     ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/lazy_storage.html",
@@ -853,7 +977,9 @@ class TestEscapeSurfaces:
     itself sends across the boundary is reported, and deselecting the
     surfaces silences the whole pass."""
 
-    async def test_scan_reports_escape_findings(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_scan_reports_escape_findings(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/escapes.html", output_format="json", output_dir=tmp_path / "reports")
         console = make_console()
         assert await run_scan(cfg, console) == 0
@@ -896,7 +1022,9 @@ class TestEscapeSurfaces:
             for f in wild
         )
 
-    async def test_escape_surfaces_disabled(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_escape_surfaces_disabled(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/escapes.html",
             output_format="json",
@@ -923,7 +1051,9 @@ class TestEscapeSurfaces:
 class TestUrlQueryScan:
     """Phase 7 request-URL query scanning: secrets riding record URLs."""
 
-    async def test_url_query_findings(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_url_query_findings(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/url_secrets.html",
             output_format="json",
@@ -957,7 +1087,9 @@ class TestUrlQueryScan:
 class TestLibraryInventory:
     """The JS library inventory: names + versions from records and runtime globals."""
 
-    async def test_library_inventory(self, fixture_server: Any, tmp_path: Any, make_cfg: Any) -> None:
+    async def test_library_inventory(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         cfg = make_cfg(
             f"{fixture_server.base_url}/libraries.html",
             output_format="json",

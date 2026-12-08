@@ -96,6 +96,30 @@ class TestEventCapture:
         assert record.timestamp_ms > 0
         assert record.initiator_type == "other"
 
+    async def test_redirect_chain_records_each_hop(self) -> None:
+        # A 302 -> 200 chain: Playwright fires the events per hop (each hop is
+        # its own request with its own URL) and pending state is keyed by URL,
+        # so every hop lands as its own record — none skipped, none merged.
+        page = AsyncMock()
+        interceptor = NetworkInterceptor(make_config())
+        interceptor.attach(page)
+
+        source = make_request(url="http://example.com/redirect")
+        hop = make_response(source, status=302, headers={"content-type": "text/html", "location": "/target"})
+        await _drive(interceptor, source, hop)
+
+        target = make_request(url="http://example.com/target")
+        final = make_response(target, status=200, body=b"<html>landed</html>")
+        await _drive(interceptor, target, final)
+
+        assert [(r.url, r.response_status) for r in interceptor.records] == [
+            ("http://example.com/redirect", 302),
+            ("http://example.com/target", 200),
+        ]
+        assert [r.request_id for r in interceptor.records] == ["req-0001", "req-0002"]
+        assert interceptor.records[0].response_headers["location"] == "/target"
+        assert interceptor.records[1].response_body_preview == "<html>landed</html>"
+
     async def test_multiple_requests_keep_order(self) -> None:
         page = AsyncMock()
         interceptor = NetworkInterceptor(make_config())
