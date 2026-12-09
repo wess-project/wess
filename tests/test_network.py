@@ -25,7 +25,11 @@ _BINARY_EXACT = frozenset(_NETWORK_ENGINE.binary_content_type_exact)
 
 def make_config(**overrides: Any) -> NetworkEngine:
     """The shipped engine network config with the small values these tests pin layered on top."""
-    fixture = {"fingerprint_headers": ["Server"], "suspicious_paths": ["/wp-admin"], "capture_body_preview_bytes": 64}
+    fixture: dict[str, Any] = {
+        "fingerprint_headers": ["Server"],
+        "suspicious_paths": ["/wp-admin"],
+        "capture_body_preview_bytes": 64,
+    }
     return NetworkEngine(**{**_NETWORK_ENGINE.model_dump(), **fixture, **overrides})
 
 

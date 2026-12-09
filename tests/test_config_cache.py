@@ -22,7 +22,7 @@ class TestCacheEngineModel:
         # No defaults in the model: values come only from engine.yaml. This
         # direct-constructor path is test-only; the CLI feeds the values in.
         with pytest.raises(ValidationError):
-            CacheEngine()
+            CacheEngine()  # type: ignore[missing-argument]
 
     def test_shipped_values_load(self) -> None:
         cache = load_engine_config().cache
@@ -79,7 +79,7 @@ class TestSyncFeedSettings:
 
     def test_feed_fields_are_required(self) -> None:
         with pytest.raises(ValidationError):
-            SyncFeedSettings()
+            SyncFeedSettings()  # type: ignore[missing-argument]
 
     def test_shipped_feed_values_load(self) -> None:
         sync = load_engine_config().cache.sync

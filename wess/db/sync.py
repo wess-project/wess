@@ -829,9 +829,10 @@ class CveSync:
         if not cve_id:
             return []
 
-        db_specific = rec.get("database_specific")
-        if not isinstance(db_specific, dict):
-            db_specific = {}
+        db_specific_raw = rec.get("database_specific")
+        db_specific: dict[str, Any] = {}
+        if isinstance(db_specific_raw, dict):
+            db_specific = db_specific_raw
 
         severity_label: str | None = None
         label = db_specific.get("severity")
@@ -862,9 +863,10 @@ class CveSync:
         for affected in rec.get("affected") or []:
             if not isinstance(affected, dict):
                 continue
-            package = affected.get("package")
-            if not isinstance(package, dict):
-                package = {}
+            package_raw = affected.get("package")
+            package: dict[str, Any] = {}
+            if isinstance(package_raw, dict):
+                package = package_raw
             name = package.get("name") or ""
             if not name:
                 continue

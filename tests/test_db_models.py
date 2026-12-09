@@ -488,10 +488,12 @@ class TestSyncState:
     def test_multiple_sources(self, db: CveDatabase) -> None:
         db.set_sync_state("nvd", "2024-06-01")
         db.set_sync_state("github-advisory", "2024-06-02")
-        assert db.get_sync_state("nvd") is not None
-        assert db.get_sync_state("github-advisory") is not None
-        assert db.get_sync_state("nvd")[0] == "2024-06-01"
-        assert db.get_sync_state("github-advisory")[0] == "2024-06-02"
+        nvd_state = db.get_sync_state("nvd")
+        gh_state = db.get_sync_state("github-advisory")
+        assert nvd_state is not None
+        assert gh_state is not None
+        assert nvd_state[0] == "2024-06-01"
+        assert gh_state[0] == "2024-06-02"
 
     def test_default_last_mod_date(self, db: CveDatabase) -> None:
         db.set_sync_state("nvd", "2024-06-01")

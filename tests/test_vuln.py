@@ -7,8 +7,9 @@ end to end.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from helpers import make_record as make_record_base
@@ -32,7 +33,7 @@ def shipped_paths() -> list[str]:
 
 def make_config(**overrides: Any) -> NetworkEngine:
     """The shipped engine network config with the values these tests pin layered on top."""
-    fixture = {
+    fixture: dict[str, Any] = {
         "fingerprint_headers": ["Server", "X-Powered-By"],
         "suspicious_paths": [r"/wp-admin", r"/\.env", r"/admin"],
     }
@@ -59,7 +60,7 @@ def make_record(
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> CveDatabase:
+def db(tmp_path: Path) -> Iterator[CveDatabase]:
     database = CveDatabase(tmp_path / "test.db")
     database.upsert_cves(
         [
@@ -826,7 +827,7 @@ class TestLibraryCveMatch:
         libs = [Library(name="jquery", version="3.4.1", source_url="https://code.jquery.com/jquery-3.4.1.min.js")]
 
         findings = matcher.match_libraries(libs)
-        assert [f.cve.cve_id for f in findings] == ["CVE-2020-0001", "CVE-2020-0002"]
+        assert [f.cve.cve_id for f in findings if f.cve is not None] == ["CVE-2020-0001", "CVE-2020-0002"]
         assert [f.severity for f in findings] == ["critical", "low"]
 
     async def test_lookup_error_skips_only_that_library(self, db: CveDatabase) -> None:
@@ -842,7 +843,8 @@ class TestLibraryCveMatch:
                 return self._real.lookup_cves(product, version)
 
         db.upsert_cves([self._npm_row(product="npm/good", package_name="good", cve_id="CVE-2021-0001")])
-        matcher = VulnMatcher(make_config(), _HalfBrokenDB(db), risk_mapping=load_engine_config().risk_mapping)
+        broken = cast(CveDatabase, _HalfBrokenDB(db))
+        matcher = VulnMatcher(make_config(), broken, risk_mapping=load_engine_config().risk_mapping)
         libs = [
             Library(name="broken", version="1.0.0", source_url="https://cdn.example/broken.js"),
             Library(name="good", version="1.0.0", source_url="https://cdn.example/good.js"),

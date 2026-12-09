@@ -100,7 +100,7 @@ class TestSecretScanner:
 
     def test_malformed_entry_is_skipped(self, scanner: SecretScanner) -> None:
         good = make_raw()
-        bad = {"finding_type": "secret_value"}  # missing keys
+        bad: dict[str, object] = {"finding_type": "secret_value"}  # missing keys
         findings = scanner.scan([good, bad])
         assert len(findings) == 1
 

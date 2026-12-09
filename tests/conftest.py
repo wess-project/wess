@@ -39,7 +39,7 @@ MockHttp = Callable[[Callable[..., Any]], httpx.AsyncClient]
 
 
 @pytest.fixture
-def redirect_default_config(monkeypatch: pytest.MonkeyPatch):
+def redirect_default_config(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], Path]:
     """Return a helper that points the config loader at *path* and returns it.
 
     The single place shipped-file redirection happens: it patches the module
@@ -59,7 +59,7 @@ def redirect_default_config(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def write_default_config(redirect_default_config: Callable[[Path], Path], tmp_path: Path):
+def write_default_config(redirect_default_config: Callable[[Path], Path], tmp_path: Path) -> Callable[[dict], Path]:
     """Return a helper that writes *data* as a default.yaml and points the loader at it.
 
     Tests build a full config dict (usually starting from
@@ -77,7 +77,7 @@ def write_default_config(redirect_default_config: Callable[[Path], Path], tmp_pa
 
 
 @pytest.fixture
-def redirect_engine_config(monkeypatch: pytest.MonkeyPatch):
+def redirect_engine_config(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], Path]:
     """Return a helper that points the engine-config loader at *path* and returns it.
 
     The engine twin of :func:`redirect_default_config`: it patches
@@ -94,7 +94,7 @@ def redirect_engine_config(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def write_engine_config(redirect_engine_config: Callable[[Path], Path], tmp_path: Path):
+def write_engine_config(redirect_engine_config: Callable[[Path], Path], tmp_path: Path) -> Callable[..., Path]:
     """Return a helper that writes *data* as engine.yaml and points the loader at it.
 
     The engine twin of :func:`write_default_config`.  With no *data* the
@@ -178,7 +178,7 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> CveDatabase:
+def db(tmp_path: Path) -> Iterator[CveDatabase]:
     """A fresh CVE-cache database in tmp_path (closed after the test)."""
     d = CveDatabase(tmp_path / "test.db")
     yield d
@@ -209,7 +209,7 @@ def mock_http(monkeypatch: pytest.MonkeyPatch) -> MockHttp:
 
 
 @pytest.fixture
-def sync_logs() -> list[str]:
+def sync_logs() -> Iterator[list[str]]:
     """Capture ``wess.db.sync`` log records regardless of root logging config.
 
     ``setup_logging`` (called by CLI tests) leaves the ``wess`` logger with
@@ -300,7 +300,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args: Any) -> None:  # silence request logging
+    def log_message(self, _format: str, *args: Any) -> None:  # silence request logging
         pass
 
 
@@ -323,7 +323,8 @@ class FixtureServer:
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port: int = s.getsockname()[1]
+        return port
 
 
 @pytest.fixture

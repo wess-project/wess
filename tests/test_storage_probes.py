@@ -71,7 +71,7 @@ class TestWebStorageProbe:
         # The probe runner remaps the matcher's walker-shaped types to
         # storage_secret before StorageScanner sees them (the risk mapping
         # keys off the type), exactly like the cookie path.
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "storage_secret",
             "severity": "high",
             "confidence": 0.9,
@@ -105,7 +105,7 @@ class TestIndexedDbProbe:
         # The probe runner remaps the matcher's walker-shaped types to
         # storage_secret before StorageScanner sees them (the risk mapping
         # keys off the type), exactly like the Web Storage path.
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "storage_secret",
             "severity": "high",
             "confidence": 0.9,
@@ -140,7 +140,7 @@ class TestCacheProbe:
         # The suspicious-path check emits the network layer's vuln_path
         # type directly; the runner passes probe-native types through, so
         # the risk mapping keys off vuln_path, not storage_secret.
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "vuln_path",
             "severity": "medium",
             "confidence": 0.7,
@@ -189,7 +189,9 @@ class TestCacheProbe:
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_cache_probe_script() + ")("
-        handed = frame.evaluate.await_args.args[0]
+        call = frame.evaluate.await_args
+        assert call is not None
+        handed = call.args[0]
         assert handed.startswith(prefix)
         args = json.loads(handed[len(prefix) : -1])
         assert args["maxEntriesPerCache"] == 256
@@ -226,7 +228,9 @@ class TestOpfsProbe:
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_opfs_probe_script() + ")("
-        handed = frame.evaluate.await_args.args[0]
+        call = frame.evaluate.await_args
+        assert call is not None
+        handed = call.args[0]
         assert handed.startswith(prefix)
         args = json.loads(handed[len(prefix) : -1])
         assert args["maxEntries"] == 256
@@ -276,7 +280,7 @@ class TestSwProbe:
         assert [f["finding_type"] for f in findings] == ["storage_secret", "service_worker", "push_subscription"]
 
     async def test_sw_finding_converts_with_own_risk(self, risk_mapping: RiskMapping) -> None:
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "service_worker",
             "severity": "medium",
             "confidence": 0.9,
@@ -293,7 +297,7 @@ class TestSwProbe:
         assert findings[0].risk == risk_mapping.describe("service_worker")
 
     async def test_push_finding_converts_with_own_risk(self, risk_mapping: RiskMapping) -> None:
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "push_subscription",
             "severity": "medium",
             "confidence": 0.9,
@@ -320,7 +324,9 @@ class TestSwProbe:
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_sw_probe_script() + ")("
-        handed = frame.evaluate.await_args.args[0]
+        call = frame.evaluate.await_args
+        assert call is not None
+        handed = call.args[0]
         assert handed.startswith(prefix)
         args = json.loads(handed[len(prefix) : -1])
         assert args["maxRegistrations"] == 16
@@ -338,7 +344,9 @@ class TestSwProbe:
         page.frames = [frame]
         await probe_push(page, make_secrets(), ENGINE_CONFIG.probe_limits)
         prefix = "(" + build_sw_probe_script() + ")("
-        handed = frame.evaluate.await_args.args[0]
+        call = frame.evaluate.await_args
+        assert call is not None
+        handed = call.args[0]
         assert handed.startswith(prefix)
         args = json.loads(handed[len(prefix) : -1])
         assert args["maxRegistrations"] == 16
@@ -366,7 +374,9 @@ class TestPostureProbe:
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
         await probe_posture(page, ENGINE_CONFIG.posture)
-        handed = frame.evaluate.await_args.args[0]
+        call = frame.evaluate.await_args
+        assert call is not None
+        handed = call.args[0]
         expected = json.dumps(
             {"permissions": list(ENGINE_CONFIG.posture.permissions), "features": list(ENGINE_CONFIG.posture.features)}
         )
@@ -455,7 +465,7 @@ class TestQuotaInventoryProbe:
         assert out.findings[0]["finding_type"] == "storage_quota"
 
     async def test_scanner_injects_the_quota_risk_text(self, risk_mapping: RiskMapping) -> None:
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "storage_quota",
             "severity": "info",
             "confidence": 0.9,
@@ -651,7 +661,9 @@ class TestEscapeSurfaces:
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_escapes_probe_script() + ")("
-        handed = frame.evaluate.await_args.args[0]
+        call = frame.evaluate.await_args
+        assert call is not None
+        handed = call.args[0]
         assert handed.startswith(prefix)
         args = json.loads(handed[len(prefix) : -1])
         assert args["maxBlobBytes"] == ENGINE_CONFIG.probe_limits.max_blob_bytes
@@ -695,7 +707,7 @@ class TestEscapeSurfaces:
         assert findings[2]["location"] == "broadcast:sync@https://cdn.example"
 
     def test_scanner_converts_escape_findings(self, risk_mapping: RiskMapping) -> None:
-        raw = {
+        raw: dict[str, object] = {
             "finding_type": "beacon_exposure",
             "severity": "high",
             "confidence": 0.9,

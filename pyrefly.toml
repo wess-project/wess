@@ -1,0 +1,50 @@
+# Explicit pyrefly config. Without this file, `uv run pyrefly check` relies on
+# the in-memory migration of [tool.mypy] in pyproject.toml (legacy preset +
+# strict-derived overrides); that migration stops applying once a pyrefly
+# config exists, so the migrated settings are restated here verbatim.
+#
+# `tests` is added to the search path beyond the migration: pytest puts
+# tests/ itself on sys.path (rootdir insertion; tests/ has no __init__.py),
+# so test modules import each other flatly (`from helpers import ...`,
+# `from conftest import ...`). Without it pyrefly reports 33 bogus
+# missing-import errors that cannot occur under pytest.
+
+preset = "legacy"
+check-unannotated-defs = true
+infer-return-types = "never"
+python-version = "3.12"
+search-path = ["wess", "tests"]
+
+[errors]
+method-assign = "error"
+no-any-return = "error"
+redundant-cast = "warn"
+implicit-any = "error"
+unannotated-return = "error"
+implicit-any-parameter = "error"
+
+# Test-side relaxation. Pyrefly does not model pytest fixture injection, and
+# tests legitimately use duck-typed doubles, mock attribute assignment, and
+# negative constructions, so the strict top-level policy is scoped to wess/.
+# Purely structural kinds are ignored; kinds that could still flag real API
+# drift are warnings (visible in output, exit code unaffected).
+[[sub-config]]
+matches = "tests/**"
+
+[sub-config.errors]
+# Fixture parameters cannot be annotated (pyrefly cannot resolve injection);
+# empty literals and lambda parameters in test data carry no signal.
+implicit-any-parameter = "ignore"
+implicit-any-empty-container = "ignore"
+implicit-any-type-argument = "ignore"
+implicit-any-lambda = "ignore"
+# Intentional today: stubs/doubles passed to typed parameters, list
+# invariance on wire-dict fixtures, **model_dump() unpacking, mock
+# attributes, ValidationError negative tests, Any from stdlib stubs, and
+# unannotated conftest fixture helpers.
+bad-argument-type = "warn"
+missing-attribute = "warn"
+missing-argument = "warn"
+method-assign = "warn"
+no-any-return = "warn"
+unannotated-return = "warn"

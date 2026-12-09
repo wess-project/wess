@@ -259,7 +259,7 @@ def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Lib
     writer = csv.DictWriter(buf, fieldnames=_CSV_FIELDS, lineterminator="\n")
     writer.writeheader()
     for f in rest:
-        row = {k: v for k, v in asdict(f).items() if k in _CSV_FIELDS}
+        row: dict[str, object] = {k: v for k, v in asdict(f).items() if k in _CSV_FIELDS}
         row["references"] = "; ".join(f.references)
         row["third_party"] = "true" if f.third_party else "false"
         row.update(_cve_csv_row(f.cve))

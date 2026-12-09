@@ -65,25 +65,24 @@ class TestStart:
 
 class TestNavigate:
     async def test_navigate_goes_to_url_and_settles(self) -> None:
-        factory, *_ = make_mock_stack()
+        factory, _playwright, _browser, _context, page = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
             await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
             await ctrl.navigate("https://example.com/page")
-            page = ctrl.page
             page.goto.assert_awaited_once_with("https://example.com/page", wait_until="load")
             page.wait_for_load_state.assert_awaited_once_with("networkidle")
 
     async def test_navigate_tolerates_networkidle_timeout(self) -> None:
         # SPAs with long-lived connections never reach networkidle; the scan
         # must continue with the partial state instead of failing.
-        factory, *_ = make_mock_stack()
+        factory, _playwright, _browser, _context, page = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
             await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
-            ctrl.page.wait_for_load_state = AsyncMock(side_effect=PlaywrightTimeoutError("Timeout 30000ms exceeded"))
+            page.wait_for_load_state = AsyncMock(side_effect=PlaywrightTimeoutError("Timeout 30000ms exceeded"))
             await ctrl.navigate("https://example.com")  # must not raise
-            ctrl.page.goto.assert_awaited_once_with("https://example.com", wait_until="load")
+            page.goto.assert_awaited_once_with("https://example.com", wait_until="load")
 
     async def test_navigate_before_start_raises(self) -> None:
         ctrl = BrowserController()
@@ -93,11 +92,11 @@ class TestNavigate:
 
 class TestTitle:
     async def test_title_delegates_to_page(self) -> None:
-        factory, *_ = make_mock_stack()
+        factory, _playwright, _browser, _context, page = make_mock_stack()
         with patch("wess.core.browser.async_playwright", return_value=factory):
             ctrl = BrowserController()
             await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
-            ctrl.page.title = AsyncMock(return_value="Hello")
+            page.title = AsyncMock(return_value="Hello")
             assert await ctrl.title() == "Hello"
 
 

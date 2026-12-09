@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
+
+from playwright.async_api import Page
 
 from wess.core.scanner.library_signatures import (
     GLOBAL_SIGNATURES,
@@ -179,7 +181,7 @@ class TestEvaluateProbe:
                 {"name": "lodash", "version": "4.17.21"},
             ],
         )
-        found = await evaluate_library_probe(_StubPage([frame]))
+        found = await evaluate_library_probe(cast(Page, _StubPage([frame])))
         assert found == [("react", "18.2.0"), ("lodash", "4.17.21")]
 
     async def test_invalid_entries_are_skipped(self) -> None:
@@ -192,28 +194,28 @@ class TestEvaluateProbe:
                 {"name": "vue", "version": "2.7.14"},
             ],
         )
-        found = await evaluate_library_probe(_StubPage([frame]))
+        found = await evaluate_library_probe(cast(Page, _StubPage([frame])))
         assert found == [("vue", "2.7.14")]
 
     async def test_raising_frame_is_skipped(self) -> None:
         bad = _StubFrame("http://x/", raises=True)
         good = _StubFrame("http://y/", result=[{"name": "react", "version": "18.2.0"}])
-        found = await evaluate_library_probe(_StubPage([bad, good]))
+        found = await evaluate_library_probe(cast(Page, _StubPage([bad, good])))
         assert found == [("react", "18.2.0")]
 
     async def test_non_list_result_is_skipped(self) -> None:
         frame = _StubFrame("http://x/", result={"name": "react"})
-        assert await evaluate_library_probe(_StubPage([frame])) == []
+        assert await evaluate_library_probe(cast(Page, _StubPage([frame]))) == []
 
     async def test_duplicates_across_frames_fold(self) -> None:
         first = _StubFrame("http://x/", result=[{"name": "react", "version": "18.2.0"}])
         second = _StubFrame("http://y/", result=[{"name": "react", "version": "18.2.0"}])
-        found = await evaluate_library_probe(_StubPage([first, second]))
+        found = await evaluate_library_probe(cast(Page, _StubPage([first, second])))
         assert found == [("react", "18.2.0")]
 
     async def test_script_is_invoked_as_function_expression(self) -> None:
         frame = _StubFrame("http://x/", result=[])
-        await evaluate_library_probe(_StubPage([frame]))
+        await evaluate_library_probe(cast(Page, _StubPage([frame])))
         script = frame.evaluated[0]
         assert script.startswith("((() => {")
         assert script.endswith("}))()")

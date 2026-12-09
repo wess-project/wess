@@ -46,7 +46,7 @@ def _heading_section(line: str) -> str | None:
     """The section a heading documents: the empty string for the root
     ``ScanConfig`` table, the named section when a backtick token matches
     one, else ``None``."""
-    tokens = _HEADING_TOKEN.findall(line)
+    tokens: list[str] = _HEADING_TOKEN.findall(line)
     if "ScanConfig" in tokens:
         return ""
     for token in tokens:

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 from rich.console import Console
+from rich.logging import RichHandler
 
 from wess.utils.logging import get_logger, setup_logging
 
@@ -55,7 +56,9 @@ class TestSetupLogging:
         assert isinstance(console, Console)
         assert console.file is sys.stderr
         # The handler logs through the very console returned to the caller.
-        assert wess_logger.handlers[0].console is console
+        handler = wess_logger.handlers[0]
+        assert isinstance(handler, RichHandler)
+        assert handler.console is console
 
     def test_level_gates_emission(self, wess_logger: logging.Logger) -> None:
         log = get_logger("gate")
