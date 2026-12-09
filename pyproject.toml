@@ -11,6 +11,8 @@ dependencies = [
     "rich>=13.7",
     "httpx>=0.29.0",
     "packaging>=23.0",
+    "bandit>=1.9.4",
+    "pyre-check>=0.10.0",
 ]
 
 [project.scripts]

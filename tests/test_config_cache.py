@@ -66,7 +66,7 @@ class TestEngineCacheParity:
         # ScanConfig is extra="forbid": a ``cache`` key in user/CLI config is a
         # hard error, so cache values are structurally not user-overridable.
         with pytest.raises(ConfigError, match="cache"):
-            load_config(None, {"target_url": "https://example.com", "cache": {"db_path": "/tmp/x.db"}})
+            load_config(None, {"target_url": "https://example.com", "cache": {"db_path": "/tmp/x.db"}})  # nosec B108
 
     def test_show_config_omits_cache(self) -> None:
         cfg = load_config(None, {"target_url": "https://example.com"})

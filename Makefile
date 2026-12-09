@@ -1,4 +1,4 @@
-.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean
+.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit
 
 test: test-python test-js
 
@@ -44,3 +44,13 @@ format-js:
 clean:
 	@echo "\n=== Clean\n"
 	rm -rf .pytest_cache node_modules/.cache
+	rm -rf reports
+
+audit:
+	@echo "\n=== uv audit"
+	uv audit
+	@echo "\n=== bandit src code"
+	uv run bandit -r wess/
+	@echo "\n=== bandit test code"
+	uv run bandit -s B101 -r tests
+

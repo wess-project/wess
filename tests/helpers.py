@@ -40,7 +40,7 @@ HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
 #: placeholder (secrets.placeholder_patterns) and would be demoted.
 AKIA = "AKIATESTKEYFORUNITTEST"
 #: Known-format secret; base64/percent/JSON wrappers exercise the normalization views.
-ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"  # nosec B105
 
 
 def b64url(obj: Any) -> str:
@@ -53,7 +53,7 @@ def b64url(obj: Any) -> str:
 NONE_TOKEN = b64url({"alg": "none", "typ": "JWT"}) + "." + b64url({"sub": "1234567890"}) + "."
 EXPIRED_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "exp": 1600000000}) + ".c2ln"
 SENSITIVE_TOKEN = (
-    b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "api_key": "x", "password": "y"}) + ".c2ln"
+    b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "api_key": "x", "password": "y"}) + ".c2ln"  # nosec B105
 )
 CLEAN_TOKEN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "123", "exp": 4102444800}) + ".c2ln"
 
