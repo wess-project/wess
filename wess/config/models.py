@@ -94,8 +94,7 @@ def validate_js_pattern(pattern: str, field: str) -> None:
         p = p[4:]
     if _PYTHON_NAMED_GROUP.search(p):
         raise ValueError(
-            f"Pattern in '{field}' uses Python-only named groups (?P<name>). "
-            f"Use JS-compatible syntax instead: (?<name>...)."
+            f"Pattern in '{field}' uses Python-only named groups (?P<name>). Use JS-compatible syntax instead: (?<name>...)."
         )
     for flag in _PYTHON_ONLY_FLAGS:
         if flag in p:

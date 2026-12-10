@@ -396,8 +396,7 @@ def audit_cookies(
                     confidence=_FLAG_CONFIDENCE,
                     location=location,
                     detail=(
-                        f"Credential-like cookie '{name}' ({scope}) is readable by page scripts "
-                        f"(missing HttpOnly) ({provenance})"
+                        f"Credential-like cookie '{name}' ({scope}) is readable by page scripts (missing HttpOnly) ({provenance})"
                     ),
                     value_preview="",
                     matched_pattern="missing_httponly",
@@ -424,9 +423,7 @@ def audit_cookies(
                         severity=_FLAG_SEVERITY,
                         confidence=_FLAG_CONFIDENCE,
                         location=location,
-                        detail=(
-                            f"Cookie '{name}' ({scope}) is sent on cross-site requests (SameSite=None) ({provenance})"
-                        ),
+                        detail=(f"Cookie '{name}' ({scope}) is sent on cross-site requests (SameSite=None) ({provenance})"),
                         value_preview="",
                         matched_pattern="samesite_none",
                     )
@@ -485,10 +482,7 @@ def audit_cookies(
                     severity=_FLAG_SEVERITY,
                     confidence=_FLAG_CONFIDENCE,
                     location=location,
-                    detail=(
-                        f"Cookie '{name}' ({scope}) sets a broad Domain: sent to"
-                        f" every subdomain of {domain} ({provenance})"
-                    ),
+                    detail=(f"Cookie '{name}' ({scope}) sets a broad Domain: sent to every subdomain of {domain} ({provenance})"),
                     value_preview="",
                     matched_pattern="broad_domain",
                 )
@@ -576,10 +570,7 @@ def audit_cookies(
                     severity=_FLAG_SEVERITY,
                     confidence=_FLAG_CONFIDENCE,
                     location=location,
-                    detail=(
-                        f"Cookie '{name}' ({scope}) uses the __Secure- prefix"
-                        f" but is missing the Secure flag ({provenance})"
-                    ),
+                    detail=(f"Cookie '{name}' ({scope}) uses the __Secure- prefix but is missing the Secure flag ({provenance})"),
                     value_preview="",
                     matched_pattern="secure_prefix_misuse",
                 )

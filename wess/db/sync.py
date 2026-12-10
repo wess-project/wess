@@ -70,9 +70,7 @@ def _is_rate_limited(resp: httpx.Response) -> bool:
     """
     if resp.status_code == 429 or resp.status_code in _RETRYABLE_STATUS:
         return True
-    return resp.status_code == 403 and (
-        resp.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in resp.headers
-    )
+    return resp.status_code == 403 and (resp.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in resp.headers)
 
 
 def _indicated_wait(resp: httpx.Response) -> tuple[float, str] | None:
@@ -552,8 +550,7 @@ class CveSync:
                 status = f" (HTTP {exc.response.status_code})"
             result.error = f"GitHub Advisory sync failed on page {page}{status}: {exc}"
             log.warning(
-                "GitHub Advisory sync error on page %d%s: %s: %s — "
-                "re-run `wess sync-cache` to resume from the last checkpoint",
+                "GitHub Advisory sync error on page %d%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
                 page,
                 status,
                 type(exc).__name__,
@@ -646,9 +643,7 @@ class CveSync:
             if not name:
                 continue
             product = f"{ecosystem}/{name}" if ecosystem else name
-            version_min, version_max, version_max_inclusive = _parse_github_range(
-                vuln.get("vulnerable_version_range", "")
-            )
+            version_min, version_max, version_max_inclusive = _parse_github_range(vuln.get("vulnerable_version_range", ""))
             rows.append(
                 CveRow(
                     cve_id=cve_id,
@@ -998,9 +993,7 @@ class CveSync:
             try:
                 async with client.stream("GET", url) as resp:
                     if _is_rate_limited(resp):
-                        last_error = httpx.HTTPStatusError(
-                            f"HTTP {resp.status_code}", request=resp.request, response=resp
-                        )
+                        last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
                         if attempt >= feed.backoff_max_retries:
                             break
                         indicated = _indicated_wait(resp)

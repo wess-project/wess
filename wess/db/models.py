@@ -259,9 +259,7 @@ class CveDatabase:
             if product is not None:
                 return product
         row = self._conn.execute(
-            "SELECT product FROM server_cves"
-            " WHERE lower(package_name) = ? AND ecosystem IS NOT NULL AND ecosystem <> ''"
-            " LIMIT 1",
+            "SELECT product FROM server_cves WHERE lower(package_name) = ? AND ecosystem IS NOT NULL AND ecosystem <> '' LIMIT 1",
             (token,),
         ).fetchone()
         if row is not None:
@@ -462,9 +460,7 @@ class CveDatabase:
         return row["n"] if row else 0
 
     def get_sync_state(self, source: str) -> tuple[str, str] | None:
-        row = self._conn.execute(
-            "SELECT last_synced, last_mod_date FROM sync_state WHERE source = ?", (source,)
-        ).fetchone()
+        row = self._conn.execute("SELECT last_synced, last_mod_date FROM sync_state WHERE source = ?", (source,)).fetchone()
         if row is None:
             return None
         return (row["last_synced"] or "", row["last_mod_date"] or "")

@@ -44,13 +44,9 @@ from wess.core.scanner.library_signatures import VERSION, filename_candidate, is
 _AJAX_LIBS_RE = re.compile(rf"/ajax/libs/([\w.-]+)/({VERSION})(?:[/?]|$)")
 #: jsDelivr npm: ``/npm/<name>@<version>`` on any of its multi-CDN hosts
 #: (scoped names included).
-_JSDelivr_RE = re.compile(
-    rf"(?:cdn|fastly|gcore|testingcf)\.jsdelivr\.net/npm/((?:@[\w.-]+/)?[\w.-]+)@({VERSION})(?:[/?]|$)"
-)
+_JSDelivr_RE = re.compile(rf"(?:cdn|fastly|gcore|testingcf)\.jsdelivr\.net/npm/((?:@[\w.-]+/)?[\w.-]+)@({VERSION})(?:[/?]|$)")
 #: unpkg / esm.sh / esm.run / Skypack: ``<host>/<name>@<version>`` (scoped names included).
-_UNPKG_RE = re.compile(
-    rf"(?:unpkg\.com|esm\.sh|esm\.run|cdn\.skypack\.dev)/((?:@[\w.-]+/)?[\w.-]+)@({VERSION})(?:[/?]|$)"
-)
+_UNPKG_RE = re.compile(rf"(?:unpkg\.com|esm\.sh|esm\.run|cdn\.skypack\.dev)/((?:@[\w.-]+/)?[\w.-]+)@({VERSION})(?:[/?]|$)")
 #: Microsoft Ajax CDN: ``/ajax/<name>/<version>/`` (legacy, still widely referenced).
 _ASPNETCDN_RE = re.compile(rf"ajax\.aspnetcdn\.com/ajax/([\w.-]+)/({VERSION})(?:[/?]|$)")
 #: License banner: ``/*!`` + optional ``*``/``@marker`` noise + name + ``v<version>``.

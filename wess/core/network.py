@@ -168,9 +168,7 @@ class NetworkInterceptor:
         if pending is None:
             return
         try:
-            pending.response_header_list = [
-                {"name": h["name"], "value": h["value"]} for h in await response.headers_array()
-            ]
+            pending.response_header_list = [{"name": h["name"], "value": h["value"]} for h in await response.headers_array()]
         except Exception:
             # headers_array() can fail if the response was closed early;
             # the dict form is still available.

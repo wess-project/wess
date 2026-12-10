@@ -132,9 +132,7 @@ def _print_posture_finding(f: PostureFinding, console: Console) -> None:
     console.print(f"      {f.detail}")
 
 
-def render_console(
-    findings: list[Finding | PostureFinding], console: Console, libraries: Sequence[Library] = ()
-) -> None:
+def render_console(findings: list[Finding | PostureFinding], console: Console, libraries: Sequence[Library] = ()) -> None:
     """Print findings to a Rich console (current default behaviour).
 
     Posture findings are reported as a separate ``Posture Findings`` set

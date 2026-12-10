@@ -428,10 +428,7 @@ class VulnMatcher:
                             severity="medium",
                             confidence=_CONF_PATH,
                             location=record.url,
-                            detail=(
-                                f"Request to suspicious path matched pattern {pattern!r} "
-                                f"(status {record.response_status})"
-                            ),
+                            detail=(f"Request to suspicious path matched pattern {pattern!r} (status {record.response_status})"),
                             value_preview=path[:80],
                             matched_pattern=pattern,
                             source="network",

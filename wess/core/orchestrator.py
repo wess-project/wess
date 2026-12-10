@@ -366,9 +366,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             findings = drop_low_confidence(findings, config.cli.scan.min_confidence)
 
             if output_format == "console":
-                render_report(
-                    [*findings, *posture_findings], format="console", console=console, url=url, libraries=libraries
-                )
+                render_report([*findings, *posture_findings], format="console", console=console, url=url, libraries=libraries)
             else:
                 rendered = render_report(
                     [*findings, *posture_findings], format=output_format, console=console, url=url, libraries=libraries
