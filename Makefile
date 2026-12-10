@@ -24,7 +24,7 @@ lint: lint-python lint-js
 lint-python:
 	@echo "\n=== Linting python code\n"
 	uv run ruff check .
-	uv run mypy wess
+	uv run pyrefly check
 
 lint-js:
 	@echo "\n=== Linting javascript code\n"
@@ -49,8 +49,8 @@ clean:
 audit:
 	@echo "\n=== uv audit"
 	uv audit
-	@echo "\n=== bandit src code"
+	@echo "\n=== bandit scan of src code"
 	uv run bandit -r wess/
-	@echo "\n=== bandit test code"
+	@echo "\n=== bandit scan of test code"
 	uv run bandit -s B101 -r tests
 

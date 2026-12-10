@@ -905,13 +905,13 @@ node tests/node/secret_matcher.test.js
 make lint
 ```
 
-Runs `ruff check`, `mypy --strict`, `eslint`, and `prettier --check`.
+Runs `ruff check`, `pyrefly check`, `eslint`, and `prettier --check`.
 
 ### Python
 
 ```bash
 uv run ruff check .
-uv run mypy wess
+uv run pyrefly check
 ```
 
 ### JavaScript

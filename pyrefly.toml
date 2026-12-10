@@ -1,15 +1,14 @@
-# Explicit pyrefly config. Without this file, `uv run pyrefly check` relies on
-# the in-memory migration of [tool.mypy] in pyproject.toml (legacy preset +
-# strict-derived overrides); that migration stops applying once a pyrefly
-# config exists, so the migrated settings are restated here verbatim.
+# Pyrefly configuration — the project's sole type checker (mypy was removed;
+# [errors] below restate the strict policy it used to enforce, on top of the
+# `strict` baseline preset).
 #
-# `tests` is added to the search path beyond the migration: pytest puts
-# tests/ itself on sys.path (rootdir insertion; tests/ has no __init__.py),
-# so test modules import each other flatly (`from helpers import ...`,
-# `from conftest import ...`). Without it pyrefly reports 33 bogus
-# missing-import errors that cannot occur under pytest.
+# `tests` is added to the search path: pytest puts tests/ itself on sys.path
+# (rootdir insertion; tests/ has no __init__.py), so test modules import each
+# other flatly (`from helpers import ...`, `from conftest import ...`).
+# Without it pyrefly reports 33 bogus missing-import errors that cannot
+# occur under pytest.
 
-preset = "legacy"
+preset = "strict"
 check-unannotated-defs = true
 infer-return-types = "never"
 python-version = "3.12"
@@ -22,6 +21,7 @@ redundant-cast = "warn"
 implicit-any = "error"
 unannotated-return = "error"
 implicit-any-parameter = "error"
+unreachable = "warn"
 
 # Test-side relaxation. Pyrefly does not model pytest fixture injection, and
 # tests legitimately use duck-typed doubles, mock attribute assignment, and

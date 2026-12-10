@@ -268,6 +268,8 @@ class CveSync:
         total_results: int | None = None
         sleep = feed.nvd.sleep_with_key_seconds if self._api_key else feed.nvd.sleep_no_key_seconds
         max_last_modified = last_mod_date
+        # Bound before the try so the error handler can always report the page.
+        page = start_index // page_size + 1
 
         try:
             while True:

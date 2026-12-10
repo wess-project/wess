@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 import httpx
 import pytest
@@ -165,6 +165,7 @@ class _BarrierTransport(httpx.AsyncBaseTransport):
             return "osv"
         return "github-advisory"
 
+    @override
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self._arrived.add(self._source_of(str(request.url)))
         if len(self._arrived) >= self._expected:

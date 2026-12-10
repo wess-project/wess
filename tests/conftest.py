@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
@@ -220,6 +220,7 @@ def sync_logs() -> Iterator[list[str]]:
     records: list[str] = []
 
     class _Collector(logging.Handler):
+        @override
         def emit(self, record: logging.LogRecord) -> None:
             records.append(record.getMessage())
 
@@ -300,7 +301,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, _format: str, *args: Any) -> None:  # silence request logging
+    @override
+    def log_message(self, format: str, *args: Any) -> None:  # silence request logging
         pass
 
 
