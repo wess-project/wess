@@ -36,9 +36,7 @@ class TestDefaults:
         # hard-coded model values.
         cfg = load_config(None, {"target_url": "https://example.com"})
         assert cfg.timeout_seconds == 30
-        assert cfg.request_delay_ms == 500
         assert cfg.headless is True
-        assert cfg.active is False
         assert cfg.output_dir == Path("./reports")
         assert cfg.user_agent == "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
         assert cfg.walker.max_depth == 8

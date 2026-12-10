@@ -128,7 +128,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     url = config.target_url
     output_format = config.cli.scan.output_format
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
-    console.print(f"  headless={config.headless}  active={config.active}  timeout={config.timeout_seconds}s")
+    console.print(f"  headless={config.headless}  timeout={config.timeout_seconds}s")
 
     try:
         ctrl = BrowserController()

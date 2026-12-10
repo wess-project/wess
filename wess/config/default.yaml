@@ -6,9 +6,7 @@
 
 target_url: ""            # required; usually passed as the scan <url> argument
 timeout_seconds: 30       # must be > 0
-request_delay_ms: 500     # must be >= 0
 headless: true
-active: false
 output_dir: ./reports
 user_agent: "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
 

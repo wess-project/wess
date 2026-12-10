@@ -2,8 +2,7 @@
 
 Commands:
     wess scan <url> [--config PATH] [--output DIR] [--headless/--no-headless]
-                [--active/--no-active] [--timeout SECS] [--request-delay MS]
-                [--max-depth N] [--output-format console|csv|json|html]
+                [--timeout SECS] [--max-depth N] [--output-format console|csv|json|html]
                 [-v] [-vv]
     wess show-config [--config PATH]
     wess sync-cache [--source nvd|github-advisory|osv|all]
@@ -151,20 +150,10 @@ def scan(
         typer.Option("--headless/--no-headless", help="Run browser headless."),
         ConfigKey("headless"),
     ] = None,
-    active: Annotated[
-        bool | None,
-        typer.Option("--active/--no-active", help="Enable interaction mode (v0.3)."),
-        ConfigKey("active"),
-    ] = None,
     timeout: Annotated[
         int | None,
         typer.Option("--timeout", help="Page load timeout in seconds."),
         ConfigKey("timeout_seconds"),
-    ] = None,
-    request_delay: Annotated[
-        int | None,
-        typer.Option("--request-delay", help="Delay between requests (ms)."),
-        ConfigKey("request_delay_ms"),
     ] = None,
     max_depth: Annotated[
         int | None,

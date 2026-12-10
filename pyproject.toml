@@ -64,7 +64,6 @@ ignore_decorators = [
     "@pytest.fixture",
     # pydantic calls validators by field name during model_validate().
     "@field_validator",
-    "@model_validator",
     # Typer registers commands for CLI dispatch; nothing calls them by name.
     "@app.command",
 ]
@@ -85,7 +84,6 @@ ignore_names = [
     "handle_async_request",
     # scan() options consumed via _config_overrides(scan, locals()); vulture
     # only resolves locals() in format-string idioms, not as a call argument.
-    "request_delay",
     "storage_enabled",
     "storage_surface",
     # RiskMapping schema fields — one per engine.yaml risk_mapping key, read

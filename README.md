@@ -187,7 +187,7 @@ Example output:
 
 ```
 Wess scanning https://example.com
-  headless=True  active=False  timeout=30s
+  headless=True  timeout=30s
   ✓ Page loaded: Example Domain
 
 2 finding(s)
@@ -208,9 +208,7 @@ Scan complete — 1 high, 1 medium
 | `--config PATH` | Path to a YAML config file (overrides `wess/config/default.yaml`) |
 | `--output DIR` | Report output directory (default: `./reports`) |
 | `--headless` / `--no-headless` | Run browser headless (default: headless) |
-| `--active` | Enable interaction mode (v0.3) |
 | `--timeout SECS` | Page load timeout (default: 30) |
-| `--request-delay MS` | Delay between requests (default: 500) |
 | `--max-depth N` | Max JS object graph depth (default: 8) |
 | `--storage` / `--no-storage` | Run the client-side storage audit (default: on) |
 | `--storage-surface SURFACE` | Storage surface to probe; repeatable, replaces the configured `storage.surfaces` list |
@@ -537,7 +535,6 @@ YAML file passed via `--config` (accepted by `scan`, `show-config`, and
 ```yaml
 # my-config.yaml
 timeout_seconds: 60
-request_delay_ms: 1000
 headless: false
 output_dir: /tmp/wess-reports
 walker:
@@ -598,7 +595,6 @@ Constraints enforced per field:
 |---|---|
 | `target_url` | absolute `http(s)` URL |
 | `timeout_seconds` | integer > 0 |
-| `request_delay_ms` | integer >= 0 |
 | `output_dir` | writable path (created if missing) |
 | `user_agent` | non-empty string |
 | `walker.max_depth` | integer > 0 and <= 32 |

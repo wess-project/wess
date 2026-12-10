@@ -71,9 +71,7 @@ non-goals, with reasons:
 |---|---|---|---|
 | `target_url` | str | `""` (required at scan time) | The page to scan. Must be an absolute `http(s)` URL. Usually passed as the `scan <url>` argument rather than in a config file. |
 | `timeout_seconds` | int | `30` | Page load timeout (`page.goto` + the `networkidle` settle wait). Higher values help slow pages; the walk proceeds with partial state if `networkidle` never settles, so this mostly bounds the initial navigation. |
-| `request_delay_ms` | int | `500` | Delay between requests. Reserved for v0.3 active mode; has no effect in v0.2. |
 | `headless` | bool | `true` | Run Chromium headless. `false` shows the browser window (useful for debugging what the walker sees). |
-| `active` | bool | `false` | Interaction mode (clicking, form filling). Reserved for v0.3; has no effect in v0.2. |
 | `output_dir` | path | `./reports` | Directory for non-console report files. Created if missing; must be writable. |
 | `user_agent` | str | `Wess-Audit-Tool/0.1 (+https://github.com/example/wess)` | User-Agent sent by the browser. Must be non-empty. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |

@@ -289,9 +289,7 @@ class ScanConfig(BaseModel):
             raise ValueError(f"must be an absolute http(s) URL, got: {url!r}")
         return url
 
-    request_delay_ms: int = Field(ge=0)
     headless: bool
-    active: bool
     output_dir: Path
     user_agent: str = Field(min_length=1)
     walker: WalkerConfig

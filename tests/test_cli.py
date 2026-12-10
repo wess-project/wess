@@ -82,21 +82,16 @@ class TestScanFlagWiring:
         mock_scan.assert_not_awaited()
 
     def test_url_and_flags_merged_into_config(self) -> None:
-        result, mock_scan = self._scan("--timeout", "9", "--request-delay", "250", "--max-depth", "5")
+        result, mock_scan = self._scan("--timeout", "9", "--max-depth", "5")
         assert result.exit_code == 0
         cfg = mock_scan.call_args.args[0].scan
         assert cfg.target_url == "https://example.com"
         assert cfg.timeout_seconds == 9
-        assert cfg.request_delay_ms == 250
         assert cfg.walker.max_depth == 5
 
     def test_headless_flag(self) -> None:
         _result, mock_scan = self._scan("--no-headless")
         assert mock_scan.call_args.args[0].scan.headless is False
-
-    def test_active_flag(self) -> None:
-        _result, mock_scan = self._scan("--active")
-        assert mock_scan.call_args.args[0].scan.active is True
 
     def test_output_dir_flag(self, tmp_path: Path) -> None:
         _result, mock_scan = self._scan("--output", str(tmp_path / "reports"))
