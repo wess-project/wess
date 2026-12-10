@@ -25,6 +25,7 @@ dev = [
     "ruff>=0.5",
     "types-PyYAML>=6.0",  # yaml stubs consumed by pyrefly (PyYAML ships none)
     "pytest-xdist>=3.8.0",
+    "vulture>=2.16",
 ]
 
 [build-system]
@@ -47,3 +48,63 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ARG"]
+
+# Vulture's own codes (V1xx/V201), used by per-line `# noqa: V1xx`-style
+# dead-code suppressions; without this, RUF102 flags them as unknown codes.
+external = ["V101", "V102", "V103", "V104", "V105", "V106", "V107", "V201"]
+
+[tool.vulture]
+# `make dead-code` runs vulture over the repo. Everything below is a false
+# positive: code a framework calls by name or convention, with no static
+# reference for vulture to see. Entries are grouped by reason — add new ones
+# here (with the reason) as the codebase grows.
+ignore_decorators = [
+    # pytest injects fixtures by parameter name; autouse fixtures are never
+    # referenced explicitly.
+    "@pytest.fixture",
+    # pydantic calls validators by field name during model_validate().
+    "@field_validator",
+    "@model_validator",
+    # Typer registers commands for CLI dispatch; nothing calls them by name.
+    "@app.command",
+]
+ignore_names = [
+    # pydantic reads model_config by convention (BaseModel metaclass).
+    "model_config",
+    # pytest reads module-level markers by convention.
+    "pytestmark",
+    # PEP 562: the interpreter calls a module-level __getattr__ on a miss.
+    "__getattr__",
+    # sqlite3 reads the connection's row_factory internally when fetching.
+    "row_factory",
+    # http.server dispatches do_<METHOD> handlers and calls log_message per
+    # request; httpx calls handle_async_request per request through a
+    # transport.
+    "do_GET",
+    "log_message",
+    "handle_async_request",
+    # scan() options consumed via _config_overrides(scan, locals()); vulture
+    # only resolves locals() in format-string idioms, not as a call argument.
+    "request_delay",
+    "storage_enabled",
+    "storage_surface",
+    # RiskMapping schema fields — one per engine.yaml risk_mapping key, read
+    # dynamically by describe() via getattr(self, finding_type, ...). Add
+    # new finding types here.
+    "secret_key",
+    "secret_value",
+    "secret_placeholder",
+    "vuln_header",
+    "vuln_path",
+    "cve_match",
+    "storage_secret",
+    "cookie_flags",
+    "service_worker",
+    "push_subscription",
+    "token_analysis",
+    "storage_quota",
+    "beacon_exposure",
+    "cross_tab_leak",
+    "wildcard_postmessage",
+    "url_secret",
+]

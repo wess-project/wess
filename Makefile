@@ -1,4 +1,4 @@
-.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install
+.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install dead-code
 
 CURRENT_DIR := $(shell pwd)
 
@@ -10,6 +10,10 @@ install:
 	@echo "\n==== Running install\n"
 	uv sync
 	npm install
+
+dead-code:
+	@echo "\n==== Running dead-code scan\n"
+	uv run vulture --exclude ".venv/,node_modules/" .
 
 test: test-python test-js
 

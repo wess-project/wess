@@ -11,7 +11,7 @@ wess/
 ├── package.json            # npm: eslint, prettier
 ├── eslint.config.js        # ESLint flat config (JS source + tests)
 ├── .prettierrc.json        # Prettier config (printWidth 120, tabWidth 4)
-├── Makefile                # make test / lint / format
+├── Makefile                # make test / lint / format / dead-code
 ├── PLAN.md                 # Full implementation plan (v0.0 → v0.5)
 ├── README.md
 │
@@ -941,6 +941,22 @@ Or via Makefile:
 make lint-js    # eslint + prettier --check
 make format-js  # prettier --write
 ```
+
+### Dead code (vulture)
+
+```bash
+make dead-code
+```
+
+Runs `vulture` over the Python sources. Framework-dispatched code — pytest
+fixtures, pydantic validators and schema fields, Typer commands, `http.server`
+and `httpx` hooks — is called by name or convention, never by a static
+reference, so vulture reports it as unused. Those false positives are
+suppressed in `[tool.vulture]` in `pyproject.toml` (`ignore_decorators` and
+`ignore_names`, each entry commented with its reason). A name too generic to
+ignore project-wide (a test-local pydantic field, say) gets a per-line
+`# noqa: V1xx` comment instead; the `V` codes are registered in
+`[tool.ruff.lint]` `external` so ruff accepts them.
 
 ## Exit Codes
 

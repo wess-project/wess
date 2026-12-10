@@ -29,7 +29,7 @@ class TestFormatViolations:
 
     def test_value_error_uses_the_custom_message(self) -> None:
         class _M(BaseModel):
-            x: int
+            x: int  # noqa: V107 — pydantic reads the field via model_validate()
 
             @field_validator("x")
             @classmethod
