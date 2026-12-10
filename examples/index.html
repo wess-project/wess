@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<!--
+    wess example page — a self-contained demo: every finding type in the
+    risk_mapping of wess/config/engine.yaml fires against this page with
+    fake, clearly-marked canary values.  ("default" in risk_mapping is
+    fallback wording for finding types without their own entry — it is
+    not directly triggerable.)
+
+    Serve it:   make serve-example        (or: uv run python examples/serve.py)
+    Scan it:    uv run wess scan http://localhost:8000
+    cve_match demo (one-time): uv run python examples/seed_cve_cache.py
+    Afterwards, re-sync the CVE cache from scratch:
+      uv run wess sync-cache --source all --fresh
+
+    Every secret-shaped string on this page is a fake canary.  Two
+    findings are simulated by patching browser APIs in page JavaScript
+    (push_subscription, storage_quota) because the real conditions need
+    a push service / an origin holding half of a ~10 GiB quota; both are
+    marked where they happen.  Nothing here talks to any real service.
+-->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>wess example — every risk_mapping finding type</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 52em; margin: 2em auto; line-height: 1.5; }
+        section { border: 1px solid #bbb; border-radius: 6px; margin: 1em 0; padding: 0 1.2em; }
+        h1 { font-size: 1.4em; }
+        h2 { font-size: 1.05em; }
+        code { background: #f2f2f2; padding: 0 3px; }
+    </style>
+</head>
+<body>
+    <h1>wess example page</h1>
+    <p>
+        Each section below artificially triggers one finding type. Scan the page with
+        <code>uv run wess scan http://localhost:8000</code> and compare the report
+        against the section headings. All values are fake canaries.
+    </p>
+
+    <section>
+        <h2>1. secret_key / secret_value / secret_placeholder — the JS object graph</h2>
+        <p>
+            The walker reads <code>window</code> properties and matches keys against the
+            engine's key patterns and values against the value patterns, placeholder
+            patterns, and entropy tiers.
+        </p>
+        <script>
+            window.appSettings = {
+                // secret_key: the name matches the key pattern; the value is
+                // short and low-entropy, so only the key tier fires.
+                password: 'changeme',
+                // secret_value: the ghp_ value pattern fires on the value;
+                // the key name deliberately carries no credential word.
+                deployBlob: 'ghp_Kd7Rm2Vp9La4Xc8Nw1Bb6Tf0Gh5Ji3YeZuQ8', // gitleaks:allow
+                // secret_placeholder: the exact AWS-documented example key is
+                // demoted to an info-level finding instead of firing the
+                // value patterns at full confidence.
+                docsSample: 'AKIAIOSFODNN7EXAMPLE', // gitleaks:allow
+            };
+
+            // secret_value via the entropy tier: >= 16 chars, Shannon entropy
+            // >= 4.0, token-shaped, under a neutral (non-credential) key ->
+            // medium, confidence 0.4 (the gated opaque tier).
+            window.runtimeBlob = 'Xk9Qm2Pw7Ld4Vr8Tb3Yn6Hf1Zc5Jm9'; // gitleaks:allow
+        </script>
+    </section>
+
+    <section>
+        <h2>2. cookie_flags + storage_secret — cookies</h2>
+        <p>
+            A script-set cookie with no <code>HttpOnly</code>/<code>Secure</code> flags,
+            under a credential-shaped name, carrying a high-entropy value. The server
+            (see <code>examples/serve.py</code>) additionally sets a
+            <code>SameSite</code>-less cookie plus the live-detectable server-set
+            variants: long lifetime (<code>long_expiry</code>), valid
+            <code>SameSite=None</code>+<code>Secure</code> (<code>samesite_none</code>)
+            and CHIPS-partitioned (<code>chips_partitioned</code>).
+        </p>
+        <script>
+            // cookie_flags: missing HttpOnly/Secure on a script-set cookie.
+            // storage_secret: 'auth_token' matches the key pattern and the
+            // value is a high-entropy opaque token (gated tier).
+            document.cookie = 'auth_token=kL9mN2pQ5rS8tU0vW3xY6zB1dF4hJ7lN9; Path=/'; // gitleaks:allow
+        </script>
+    </section>
+
+    <section>
+        <h2>3. storage_secret — Web Storage</h2>
+        <p>
+            localStorage and sessionStorage values matched by the storage probe: a
+            credential-named AKIA-shaped key, and a base64-wrapped <code>sk-</code> key
+            (decoded views are matched too).
+        </p>
+        <script>
+            localStorage.setItem('apiKey', 'AKIAQ4MR7ZNJ3VXH6BLD'); // gitleaks:allow
+            sessionStorage.setItem('session_ref', btoa('sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz')); // gitleaks:allow
+        </script>
+    </section>
+
+    <section>
+        <h2>4. token_analysis — JWTs across surfaces</h2>
+        <p>
+            JWTs are built at runtime (no literal tokens in the source):
+            <code>alg=none</code> (high), expired <code>exp</code> (medium), and
+            sensitive claims (medium) each fire; the well-formed future-expiry token
+            stays silent. The same <code>alg=none</code> token in storage and in a
+            cookie folds into one finding, and the expired token in an
+            <code>Authorization</code> header is correlated from the network side.
+        </p>
+        <script>
+            function b64url(value) {
+                return btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            }
+            const jwtNone = b64url({ alg: 'none', typ: 'JWT' }) + '.' + b64url({ sub: 'user-1', name: 'Example User' }) + '.';
+            const jwtExpired = b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url({ sub: 'user-2', exp: 1600000000 }) + '.' + b64url({ sig: 'demo' });
+            const jwtSensitive = b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url({ sub: 'user-3', api_key: 'not-real' }) + '.' + b64url({ sig: 'demo' });
+            const jwtClean = b64url({ alg: 'HS256', typ: 'JWT' }) + '.' + b64url({ sub: 'user-4', exp: 4102444800 }) + '.' + b64url({ sig: 'demo' });
+            localStorage.setItem('jwt_none', jwtNone);
+            localStorage.setItem('jwt_sensitive', jwtSensitive);
+            localStorage.setItem('jwt_clean', jwtClean);
+            document.cookie = 'jwt_cookie=<REDACTED>';
+            // The 404 response is captured anyway: the network layer runs
+            // JWT analysis on request headers and correlates the token with
+            // its storage origin.
+            fetch('/api-auth', { headers: { Authorization: 'Bearer ' + jwtExpired } }).catch(() => {});
+        </script>
+    </section>
+
+    <section>
+        <h2>5. storage_quota — storage usage inventory</h2>
+        <p>
+            SIMULATED: the quota probe reads <code>navigator.storage.estimate()</code>.
+            A fresh headless profile reports ~0 usage of a ~10 GiB quota, far below the
+            engine's 0.5 threshold, so the page overrides <code>estimate()</code> to
+            report 60% usage — what a genuinely storage-heavy origin would look like.
+        </p>
+        <script>
+            if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+                navigator.storage.estimate = async () => ({ usage: 6442450944, quota: 10737418240 });
+            }
+        </script>
+    </section>
+
+    <section>
+        <h2>6. url_secret + vuln_path — request URLs</h2>
+        <p>
+            The network layer scans every captured request URL's query parameters
+            (credential-named, secret-shaped values become <code>url_secret</code>), and
+            flags requests to suspicious paths: the image below hits
+            <code>/wp-admin</code>, which the example server answers with 200.
+        </p>
+        <img src="/wp-admin" alt="admin path probe" width="1" height="1">
+        <script>
+            fetch('/search?q=wess-example&api_key=AKIAURL9QUERY4TEST01').catch(() => {}); // gitleaks:allow
+        </script>
+    </section>
+
+    <section>
+        <h2>7. beacon_exposure — sendBeacon payloads</h2>
+        <p>
+            The escapes probe records <code>sendBeacon</code> calls before navigation
+            and matches the endpoint query and the payload; the payload here is an
+            <code>sk-</code>-shaped key. (The endpoint response is irrelevant — the
+            recording is client-side.)
+        </p>
+        <script>
+            navigator.sendBeacon('/telemetry', 'sk-Km4Xp8Qa2Ld6Vn0Wc5Yb9Tf3Gh7Ji1Ue'); // gitleaks:allow
+        </script>
+    </section>
+
+    <section>
+        <h2>8. cross_tab_leak — BroadcastChannel + storage listeners</h2>
+        <p>
+            Data escaping to other tabs: a BroadcastChannel message carrying a
+            credential-named <code>ghp_</code>-shaped value, plus a storage-event
+            listener (reported as an observation per listener).
+        </p>
+        <script>
+            const channel = new BroadcastChannel('session-sync');
+            channel.postMessage({ access_token: 'ghp_Pz5Rc8Vn1Ld4Xa7Qe2Wm9Tb6Gh0Ji3KuYf4z' }); // gitleaks:allow
+            channel.close();
+            window.addEventListener('storage', () => {});
+        </script>
+    </section>
+
+    <section>
+        <h2>9. wildcard_postmessage — postMessage to '*'</h2>
+        <p>
+            Data sent to the <code>'*'</code> target origin that matches a secret
+            pattern; the inert <code>'ping'</code> message next to it stays quiet.
+        </p>
+        <script>
+            window.postMessage('sk-Pz5Rc8Vn1Ld4Xa7Qe2Wm9Tb6Gh0Ji3Ku', '*'); // gitleaks:allow
+            window.postMessage('ping', '*');
+        </script>
+    </section>
+
+    <section>
+        <h2>10. service_worker + push_subscription — the worker and its push half</h2>
+        <p>
+            Registering <code>sw.js</code> enumerates a registration
+            (<code>sw:&lt;scope&gt;</code>), the worker claims this page
+            (<code>sw:controller</code>), and its script is fetched and scanned — the
+            canary on its first line becomes a <code>storage_secret</code> at
+            <code>sw:&lt;script-url&gt;</code>.
+        </p>
+        <p>
+            push_subscription is SIMULATED: a real <code>PushManager.subscribe()</code>
+            needs a push service, and the probe only reads
+            <code>registration.pushManager.getSubscription()</code> — so the page hands
+            the probe a fake subscription. Nothing is sent anywhere.
+        </p>
+        <script>
+            if (typeof ServiceWorkerRegistration !== 'undefined') {
+                Object.defineProperty(ServiceWorkerRegistration.prototype, 'pushManager', {
+                    configurable: true,
+                    get() {
+                        return {
+                            getSubscription: async () => ({
+                                endpoint: 'https://push.example.org/wp/send/9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c', // gitleaks:allow
+                                options: { applicationServerKey: new Uint8Array([120, 45, 91, 200, 13, 77, 34, 189]) },
+                                subscriptionId: '9f8a7b6c5d4e3f2a',
+                            }),
+                        };
+                    },
+                });
+            }
+            navigator.serviceWorker.register('sw.js').catch(() => {});
+        </script>
+    </section>
+
+    <section>
+        <h2>11. storage_secret — IndexedDB / Cache API / OPFS</h2>
+        <p>
+            The same read-only storage discipline extends to the structured
+            surfaces: an IndexedDB record value, Cache API entries (query
+            parameter, response-body excerpt), and OPFS file contents (text-ish
+            files under the byte cap). Locations are
+            <code>indexeddb:</code> / <code>cache:</code> / <code>opfs:</code>.
+        </p>
+        <script>
+            // IndexedDB: one scalar record under a neutral key.
+            const idbReq = indexedDB.open('exampledb', 1);
+            idbReq.onupgradeneeded = () => idbReq.result.createObjectStore('kv');
+            idbReq.onsuccess = () => {
+                const tx = idbReq.result.transaction('kv', 'readwrite');
+                tx.objectStore('kv').put('sk-qRs7rpEmoKiuPKdYR7osjOrU1xxDO0Cz', 'demo_blob'); // gitleaks:allow
+            };
+            // Cache API: a query-parameter credential and a body excerpt.
+            async function seedCache() {
+                const cache = await caches.open('wess-example');
+                await cache.put(
+                    '/api/data?api_key=AKIA71HFE86Y5R215DEW', // gitleaks:allow
+                    new Response('{"theme": "dark"}', { headers: { 'Content-Type': 'application/json' } })
+                );
+                await cache.put(
+                    '/data.json',
+                    new Response('{"token": "sk-UZREN68k4tUNpfZ46pdJQIPvjiQvlb5l"}', { // gitleaks:allow
+                        headers: { 'Content-Type': 'application/json' },
+                    })
+                );
+            }
+            seedCache();
+            // OPFS: text-ish file contents under the byte cap.
+            async function seedOpfs() {
+                const root = await navigator.storage.getDirectory();
+                const notes = await root.getFileHandle('notes.txt', { create: true });
+                const w1 = await notes.createWritable();
+                await w1.write('api_key=AKIA65O6MMG2TY7O5ZIN\n'); // gitleaks:allow
+                await w1.close();
+                const config = await root.getDirectoryHandle('config', { create: true });
+                const settings = await config.getFileHandle('settings.json', { create: true });
+                const w2 = await settings.createWritable();
+                await w2.write('{"token": "sk-ZXOIgfFwD3HJoKyrbmEYYmdhQj38AruH"}'); // gitleaks:allow
+                await w2.close();
+            }
+            seedOpfs();
+        </script>
+    </section>
+
+    <section>
+        <h2>12. lazy write — the second-probe pass</h2>
+        <p>
+            Storage written after the initial snapshot: the scan snapshots the
+            value-bearing surfaces, waits <code>lazy_probe_settle_ms</code>
+            (1000&nbsp;ms), and re-probes. The <code>setTimeout</code> write
+            below lands between the two snapshots and is reported as a lazy
+            write.
+        </p>
+        <script>
+            setTimeout(() => {
+                localStorage.setItem('late_ref', 'sk-r4iwRxpVHSbKdA9u4uQgwLg6G3oT1ogm'); // gitleaks:allow
+            }, 1500);
+        </script>
+    </section>
+
+    <section>
+        <h2>13. JavaScript libraries inventory</h2>
+        <p>
+            The self-hosted versioned filename below (curated name + version)
+            fills the report's <code>JavaScript Libraries</code> section; each
+            entry is then looked up as <code>npm/&lt;name&gt;</code> in the CVE
+            cache — on a synced cache, jquery 3.3.1 matches its real advisories
+            (CVE-2019-11358, CVE-2020-11022/11023) as <code>cve_match</code>
+            findings located at the script URL.
+        </p>
+        <script src="/static/js/jquery-3.3.1.js"></script>
+    </section>
+
+    <section>
+        <h2>14. posture — feature policy in a child frame</h2>
+        <p>
+            Posture findings are a separate named set (no severity/confidence).
+            The iframe below loads a child page on a different origin
+            (<code>127.0.0.1</code> vs <code>localhost</code>) whose allow list blocks
+            camera and microphone — and, being cross-origin, the child also loses the
+            default-allowlisted features (geolocation, fullscreen, payment, usb). The
+            posture probe, run in every frame's own context, reports each blocked
+            feature. The child's
+            storage secret also demonstrates the <code>@&lt;origin&gt;</code>
+            suffix and the third-party flag.
+        </p>
+        <script>
+            const frame = document.createElement('iframe');
+            frame.src = location.protocol + '//127.0.0.1:' + location.port + '/posture_child.html';
+            frame.allow = "camera 'none'; microphone 'none'";
+            frame.width = 1;
+            frame.height = 1;
+            document.body.appendChild(frame);
+        </script>
+    </section>
+</body>
+</html>

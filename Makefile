@@ -1,4 +1,4 @@
-.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install dead-code
+.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example
 
 CURRENT_DIR := $(shell pwd)
 
@@ -75,4 +75,15 @@ audit:
 	@echo "\n=== gitleaks scan"
 	docker run -v $(CURRENT_DIR):/path:ro ghcr.io/gitleaks/gitleaks:latest dir /path --verbose
 	docker run -v $(CURRENT_DIR):/path:ro ghcr.io/gitleaks/gitleaks:latest git /path --verbose
+
+serve-example:
+	@echo "\n==== Serving the wess example page ====\n"
+	@echo "  examples/ is served at http://localhost:8000"
+	@echo "  Scan it with:  uv run wess scan http://localhost:8000"
+	@echo "  Optional (enables the cve_match demo, one-time):"
+	@echo "    uv run python examples/seed_cve_cache.py"
+	@echo "  Afterwards, re-sync the CVE cache from scratch:"
+	@echo "    uv run wess sync-cache --source all --fresh"
+	@echo ""
+	uv run python examples/serve.py
 

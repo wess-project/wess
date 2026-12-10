@@ -18,6 +18,12 @@ wess/
 ├── docs/
 │   └── config.md           # Per-field configuration reference
 │
+├── examples/               # Self-contained scan demo — see "Try the bundled example"
+│   ├── serve.py            # Demo server: Jetty banner, /wp-admin route, cookie variants, jquery stub, posture child
+│   ├── index.html          # One section per risk_mapping finding type
+│   ├── sw.js               # Service worker with a value-tier canary (scanned by the SW probe)
+│   └── seed_cve_cache.py   # Optional: seed CVE-2025-1948 into the CVE cache (cve_match demo)
+│
 ├── wess/                   # Python package
 │   ├── __init__.py         # __version__
 │   ├── cli/
@@ -148,6 +154,119 @@ uv run playwright install chromium
 # Install JS dev dependencies (eslint, prettier)
 npm install
 ```
+
+## Try the bundled example
+
+`examples/` ships a self-contained demo page: every finding type in the
+[risk mapping](#risk-mapping) fires against it with fake, clearly-marked
+canary values — no real target needed. Serve it and scan:
+
+```bash
+# Terminal 1 — serve the example page (http://localhost:8000)
+make serve-example
+
+# Terminal 2 — scan it
+uv run wess scan http://localhost:8000
+
+# Optional, one-time — enables the cve_match demo: adds the real
+# CVE-2025-1948 row (Eclipse Jetty 12.0.x, which the example
+# server's banner matches) to the CVE cache.  Skip it if you already
+# keep a synced cache (`uv run wess sync-cache`) — real feed data
+# matches identically, and the script leaves existing rows untouched.
+uv run python examples/seed_cve_cache.py
+
+# After the demo — restore a fully feed-synced CVE cache: --fresh
+# re-downloads every page from page 1, and the full NVD pass upserts
+# the feeds' own record of CVE-2025-1948 over the seeded row.
+uv run wess sync-cache --source all --fresh
+```
+
+| Finding type | How the example triggers it |
+|---|---|
+| `secret_key` | `window.appSettings.password` — credential-shaped name, low-entropy value |
+| `secret_value` | `ghp_`-shaped value under a neutral key; AKIA-shaped values in storage and the URL query; a high-entropy blob under a neutral key (entropy tier, medium 0.4) |
+| `secret_placeholder` | the exact AWS-documented example key `AKIAIOSFODNN7EXAMPLE` (demoted to info) |
+| `vuln_header` | every response carries `Server: Jetty(12.0.9)` |
+| `vuln_path` | the page requests `/wp-admin`, which the example server answers with 200 |
+| `cve_match` | the Jetty banner vs CVE-2025-1948 in the CVE cache (seed step above); the self-hosted `jquery-3.3.1.js` inventory entry matches its npm advisories on a synced cache |
+| `storage_secret` | credential-named AKIA key in localStorage, base64-wrapped `sk-` key in sessionStorage, high-entropy cookie, SW-script canary, IndexedDB record, Cache API query and body, OPFS file content, a lazy post-snapshot write, and a cross-origin frame's store (`@<origin>` suffix, third-party flag) |
+| `cookie_flags` | script-set cookie without `HttpOnly`/`Secure`; server-set cookie without `SameSite`; server-set long lifetime, `SameSite=None; Secure`, and CHIPS `Partitioned` |
+| `service_worker` | `sw.js` registration enumerated; the page it controls; its script scanned |
+| `push_subscription` | **simulated** — the page hands the probe a fake `getSubscription()` (a real one needs a push service) |
+| `token_analysis` | runtime-built JWTs: `alg=none`, expired `exp`, sensitive claims; a clean token stays silent |
+| `storage_quota` | **simulated** — `storage.estimate()` overridden to report 60% usage (a fresh profile is ~0% of ~10 GiB) |
+| `beacon_exposure` | `sendBeacon('/telemetry', <sk- shaped key>)` |
+| `cross_tab_leak` | BroadcastChannel message with a credential-named `ghp_` value, plus a storage listener |
+| `wildcard_postmessage` | `postMessage(<sk- shaped key>, '*')` |
+| `url_secret` | `?api_key=AKIA…` in a captured request URL |
+
+Excerpt of a real session (trimmed):
+
+```text
+Wess scanning http://localhost:8000
+  ✓ Page loaded: wess example — every risk_mapping finding type
+
+52 finding(s)
+  HIGH     secret_value at appSettings.deployBlob (confidence 0.9)
+  HIGH     cve_match at http://localhost:8000/ (confidence 0.9)
+      Jetty/12.0.9 is affected by CVE-2025-1948 | CVSS 7.5 | HIGH | CWE-400 | ...
+      value: Jetty(12.0.9)
+  HIGH     storage_secret at localStorage:frame_ref@http://127.0.0.1:8000 (confidence 0.9) (third-party domain)
+      Value matches known secret format
+  HIGH     storage_secret at indexeddb:exampledb/kv/demo_blob (confidence 0.9)
+  HIGH     storage_secret at localStorage:late_ref (confidence 0.9)
+      Value matches known secret format (lazy second probe: written after the initial snapshot)
+  HIGH     token_analysis at localStorage:jwt_none (confidence 0.9)
+  ...
+  MEDIUM   cve_match at http://localhost:8000/static/js/jquery-3.3.1.js (confidence 0.9)
+      jquery@3.3.1 is affected by CVE-2019-11358 | CVSS 5.0 | MODERATE | CWE-1321 | fixed in 3.4.0 | ...
+  MEDIUM   cookie_flags at cookie:partitioned_pref (confidence 0.8)
+      Cookie 'partitioned_pref' (localhost/) is CHIPS-partitioned (top-level site http://localhost): sent only within that partition (server-set)
+  MEDIUM   secret_value at runtimeBlob (confidence 0.4)
+      Opaque high-entropy value (H=4.77) under key 'runtimeBlob'
+  MEDIUM   vuln_path at http://localhost:8000/wp-admin (confidence 0.7)
+  INFO     storage_quota at quota:usage (confidence 0.9)
+  INFO     vuln_header at http://localhost:8000/ (confidence 0.8)
+  INFO     secret_placeholder at appSettings.docsSample (confidence 0.3)
+
+Posture Findings (6)
+  permission_posture at feature-policy:camera@http://127.0.0.1:8000
+      Feature 'camera' is blocked by the document's feature policy
+  ...
+
+JavaScript Libraries (1)
+  jquery 3.3.1  http://localhost:8000/static/js/jquery-3.3.1.js
+
+Scan complete — 21 high, 28 medium, 3 info
+```
+
+Notes:
+
+- `default` in `risk_mapping` is fallback wording for finding types without
+  their own entry — it is not directly triggerable.
+- The example server is not plain `python -m http.server`: that cannot set
+  response headers, and the `vuln_header`, `vuln_path`, and server-set
+  `cookie_flags` triggers need them.
+- The `Server: Jetty(12.0.9)` banner is deliberate: a famously vulnerable
+  banner drowns the report (Apache 2.4.49 matches ≈90 real CVEs in a full
+  NVD sync); Jetty 12.0.9 matches exactly one (`cve_match` stays visible
+  without burying the other finding types).
+- Two findings are simulated by patching browser APIs in page JavaScript
+  (`push_subscription`, `storage_quota`); both are marked in `index.html`
+  and in the table above. Everything else fires through wess's real
+  detection paths.
+- `posture_findings` and `libraries` are separate named report sets, not
+  risk-mapping types: the cross-origin child frame contributes six
+  blocked-feature posture findings, and the self-hosted `jquery-3.3.1.js`
+  enters the inventory — its npm advisories surface as `cve_match`
+  findings on a synced cache.
+- The lazy-write pass: `late_ref` is written 1.5 s after load and picked
+  up by the second-probe pass ("lazy second probe: written after the
+  initial snapshot").
+- Cookie variants the browser rejects at set time (`__Host-`/`__Secure-`
+  prefix misuse, `SameSite=None` without `Secure`) never reach a live
+  jar — wess reports them only for seeded state, so the example demos
+  only the live-detectable variants.
 
 ## Running the CLI
 
@@ -481,6 +600,10 @@ ecosystems already completed. The CLI prints a `resuming …` line when it
 does. Pass `--fresh` to force a full re-sync from page 1 and clear the
 checkpoint. A completed run clears its checkpoint automatically, so the
 next run starts fresh regardless.
+A `--fresh` full sync also replaces rows seeded by
+``examples/seed_cve_cache.py`` with the feeds' own records (same
+composite key — columns merge, never blank), so a demo seed never
+lingers in a properly synced cache.
 
 **Source traceability.** Every cached row records which feed(s) reported
 the CVE in a `source` column: `nvd`, `github-advisory`, `osv`, or a
