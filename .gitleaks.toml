@@ -9,3 +9,10 @@ paths = [
     '''__pycache__/.*''',
 ]
 
+# Ignore findings in generated scan reports: they embed the example
+# page's intentional fake canaries (reports/ is gitignored build output)
+[[allowlists]]
+description = "Ignore generated scan reports (example-page canaries)"
+paths = [
+    '''reports/.*''',
+]
