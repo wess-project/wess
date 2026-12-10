@@ -86,15 +86,10 @@ class TestJwtAnalysis:
     def test_garbage_no_alg_and_bad_payloads_are_skipped(self) -> None:
         matcher = SecretMatcher(make_secrets())
         assert matcher.analyze_jwt("aaaaaaaaAAAAAAAA.bbb.ccc") == []
-        assert (
-            matcher.analyze_jwt(b64url({"typ": "JWT"}) + "." + b64url({"sub": "1", "exp": 1600000000}) + ".c2ln") == []
-        )
+        assert matcher.analyze_jwt(b64url({"typ": "JWT"}) + "." + b64url({"sub": "1", "exp": 1600000000}) + ".c2ln") == []
         assert matcher.analyze_jwt(b64url([1, 2]) + "." + b64url({"sub": "1"}) + ".c2ln") == []
         assert matcher.analyze_jwt(b64url({"alg": "none"}) + "." + b64url([1, 2]) + ".c2ln") == []
-        assert (
-            matcher.analyze_jwt(b64url({"alg": "HS256"}) + "." + b64url({"sub": "1", "exp": "1600000000"}) + ".c2ln")
-            == []
-        )
+        assert matcher.analyze_jwt(b64url({"alg": "HS256"}) + "." + b64url({"sub": "1", "exp": "1600000000"}) + ".c2ln") == []
 
     def test_bearer_embed_dedupe_and_cap(self) -> None:
         matcher = SecretMatcher(make_secrets())

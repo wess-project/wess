@@ -90,9 +90,7 @@ def nvd_vuln_multi_product(
         ],
     }
     if score is not None:
-        cve["metrics"] = {
-            "cvssMetricV31": [{"type": "Primary", "cvssData": {"baseScore": score, "baseSeverity": "CRITICAL"}}]
-        }
+        cve["metrics"] = {"cvssMetricV31": [{"type": "Primary", "cvssData": {"baseScore": score, "baseSeverity": "CRITICAL"}}]}
     return {"cve": cve}
 
 

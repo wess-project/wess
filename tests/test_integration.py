@@ -54,9 +54,7 @@ pytestmark = pytest.mark.integration
 
 
 class TestBrowserIntegration:
-    async def test_title_of_fixture_page(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_title_of_fixture_page(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         async with BrowserController() as ctrl:
             await ctrl.start(cfg)
@@ -187,9 +185,7 @@ class TestFixturePages:
 class TestSecretDetection:
     """v0.1 acceptance criteria: in-browser JS secret detection."""
 
-    async def test_secret_page_finds_akia_value(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_secret_page_finds_akia_value(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """Acceptance #1: window.apiKey = 'AKIA...' -> secret_value, confidence >= 0.9."""
         cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
         console = make_console()
@@ -223,9 +219,7 @@ class TestSecretDetection:
         assert "secret_value" in output
         assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
 
-    async def test_iframe_secret_found(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_iframe_secret_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """follow_iframes: the walk crosses into a same-origin iframe's window."""
         cfg = make_cfg(f"{fixture_server.base_url}/iframe_secret.html")
         console = make_console()
@@ -250,9 +244,7 @@ class TestSecretDetection:
         assert code == 0
         assert elapsed < 5.0, f"scan took {elapsed:.1f}s (circular ref hang?)"
 
-    async def test_shadow_dom_secret_found(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_shadow_dom_secret_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """Acceptance #3: shadow DOM page with ghp_ secret -> secret found."""
         cfg = make_cfg(f"{fixture_server.base_url}/shadow.html")
         console = make_console()
@@ -492,9 +484,7 @@ class TestCookieAudit:
         assert "cookie:theme" not in text
         assert "cookie:prefs" not in text
 
-    async def test_long_lived_cookie_flagged(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_long_lived_cookie_flagged(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """cookies.html sets a max-age cookie past the 365-day limit: the expiry check flags it."""
         cfg = make_cfg(f"{fixture_server.base_url}/cookies.html")
         console = make_console()
@@ -547,9 +537,7 @@ class TestCookieAudit:
 class TestWebStorageProbe:
     """Phase 3 client-side storage audit: the Web Storage surface."""
 
-    async def test_web_storage_secrets_found(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_web_storage_secrets_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """localStorage/sessionStorage canaries across every matcher tier."""
         cfg = make_cfg(f"{fixture_server.base_url}/storage.html")
         console = make_console()
@@ -596,9 +584,7 @@ class TestWebStorageProbe:
 class TestIndexedDbProbe:
     """Phase 4 client-side storage audit: the IndexedDB surface."""
 
-    async def test_indexeddb_secrets_found(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_indexeddb_secrets_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """Record values, Blob payloads and CryptoKeys across every probe path."""
         cfg = make_cfg(f"{fixture_server.base_url}/indexeddb.html")
         console = make_console()
@@ -633,9 +619,7 @@ class TestIndexedDbProbe:
 class TestCacheProbe:
     """Phase 5 client-side storage audit: the Cache API surface."""
 
-    async def test_cache_secrets_found(
-        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
-    ) -> None:
+    async def test_cache_secrets_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """Query params, credential headers and body excerpts across every probe path."""
         cfg = make_cfg(f"{fixture_server.base_url}/cache.html")
         console = make_console()
@@ -897,13 +881,11 @@ class TestLazyStorageProbe:
             # The SPA writes after the snapshot: a new key and a rotated value.
             await ctrl.page.evaluate(
                 "() => {"
-                " sessionStorage.setItem('refresh_token', 'Q2w3e4r5t6y7u8i9o0p1a2s3d4f5g6h7j8k9l0');"
-                " localStorage.setItem('apiKey', 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B');"
+                " sessionStorage.setItem('refresh_token', 'Q2w3e4r5t6y7u8i9o0p1a2s3d4f5g6h7j8k9l0');"  # gitleaks:allow
+                " localStorage.setItem('apiKey', 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B');"  # gitleaks:allow
                 " }"
             )
-            second = await probe_lazy_storage(
-                ctrl.page, _ENGINE.secrets, _ENGINE.network, cfg.storage, _ENGINE.probe_limits
-            )
+            second = await probe_lazy_storage(ctrl.page, _ENGINE.secrets, _ENGINE.network, cfg.storage, _ENGINE.probe_limits)
             lazy = diff_lazy_findings(first, second)
             writes = [f for f in lazy if f["detail"].endswith(_LAZY_WRITE_NOTE)]
             mutations = [f for f in lazy if f["detail"].endswith(_LAZY_MUTATION_NOTE)]
@@ -911,7 +893,7 @@ class TestLazyStorageProbe:
             # location is a mutation.
             assert {f["location"] for f in writes} == {"sessionStorage:refresh_token"}
             assert {f["location"] for f in mutations} == {"localStorage:apiKey"}
-            assert any(f["value_preview"] == "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" for f in mutations)
+            assert any(f["value_preview"] == "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" for f in mutations)  # gitleaks:allow
             # Unchanged canaries are the same observation twice: skipped.
             locations = {f["location"] for f in lazy}
             assert "localStorage:buildId" not in locations
@@ -995,9 +977,7 @@ class TestEscapeSurfaces:
         # Beacon endpoint query parameter: the api_key name + the AKIA value
         # (key tier + value tier, same preview — dedup folded them).
         query = by_location["beacon:" + base + "/collect?api_key"]
-        assert any(
-            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIATESTKEYFORUNITTEST" for f in query
-        )
+        assert any(f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIATESTKEYFORUNITTEST" for f in query)
         # Beacon payload.
         payload = by_location["beacon:" + base + "/telemetry/payload"]
         assert any(
@@ -1010,7 +990,7 @@ class TestEscapeSurfaces:
         # their detail text.
         assert any("delivered to every same-origin tab" in f["detail"] for f in channel)
         assert any(
-            f["severity"] == "high" and "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" in f["value_preview"]
+            f["severity"] == "high" and "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" in f["value_preview"]  # gitleaks:allow
             for f in channel
         )
         assert any("cross-tab storage events" in f["detail"] for f in by_location["storage-event:listener"])
@@ -1040,8 +1020,7 @@ class TestEscapeSurfaces:
         data = json.loads(files[0].read_text())
         # No escape surface enabled: no instrumentation, no escape findings.
         assert not any(
-            f["location"].startswith(("beacon:", "broadcast:", "postmessage:", "storage-event:"))
-            for f in data["findings"]
+            f["location"].startswith(("beacon:", "broadcast:", "postmessage:", "storage-event:")) for f in data["findings"]
         )
         assert not any(
             f["finding_type"] in {"beacon_exposure", "cross_tab_leak", "wildcard_postmessage"} for f in data["findings"]
@@ -1074,9 +1053,7 @@ class TestUrlQueryScan:
         # The img request: key tier + value tier, same preview — folded by dedup.
         track = by_location[base + "/track?api_key"]
         assert any(
-            f["finding_type"] == "url_secret"
-            and f["value_preview"] == "AKIATESTKEYFORUNITTEST"
-            and f["severity"] == "high"
+            f["finding_type"] == "url_secret" and f["value_preview"] == "AKIATESTKEYFORUNITTEST" and f["severity"] == "high"
             for f in track
         )
         # The fetch: a JWT in a query parameter keeps token_analysis.

@@ -36,7 +36,7 @@ const initSrc = fs
 // Canary values, same shapes as the Python integration fixture.
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
 const SK = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
-const GHP = 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B';
+const GHP = 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B'; // gitleaks:allow
 
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],

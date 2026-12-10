@@ -32,9 +32,7 @@ class TestUpsert:
     def test_upsert_updates_existing(self, db: CveDatabase) -> None:
         row = CveRow("CVE-2024-0001", "Apache HTTP Server", "2.4.0", "2.4.49", 9.8, "RCE", "2024-01-01", "nvd")
         db.upsert_cves([row])
-        updated = CveRow(
-            "CVE-2024-0001", "Apache HTTP Server", "2.4.0", "2.4.50", 9.8, "RCE (updated)", "2024-01-01", "nvd"
-        )
+        updated = CveRow("CVE-2024-0001", "Apache HTTP Server", "2.4.0", "2.4.50", 9.8, "RCE (updated)", "2024-01-01", "nvd")
         db.upsert_cves([updated])
         assert db.count_cves() == 1
         results = db.lookup_cves("Apache HTTP Server", "2.4.49")
@@ -68,18 +66,14 @@ class TestProvenance:
 
     def test_dual_source_nvd_then_github(self, db: CveDatabase) -> None:
         db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "NVD desc", "", "nvd")])
-        db.upsert_cves(
-            [CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")]
-        )
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")])
         rows = db.lookup_cves("P", "1.0")
         assert len(rows) == 1
         assert rows[0].source == "nvd+github-advisory"
         assert rows[0].ghsa_id == "GHSA-abcd-efgh-ijkl"
 
     def test_dual_source_github_then_nvd(self, db: CveDatabase) -> None:
-        db.upsert_cves(
-            [CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")]
-        )
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")])
         db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "NVD desc", "", "nvd")])
         rows = db.lookup_cves("P", "1.0")
         assert len(rows) == 1
@@ -87,9 +81,7 @@ class TestProvenance:
         assert rows[0].ghsa_id == "GHSA-abcd-efgh-ijkl"
 
     def test_ghsa_id_survives_nvd_resync(self, db: CveDatabase) -> None:
-        db.upsert_cves(
-            [CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")]
-        )
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")])
         db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "NVD desc", "", "nvd")])
         db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "NVD desc v2", "", "nvd")])
         rows = db.lookup_cves("P", "1.0")
@@ -112,9 +104,7 @@ class TestProvenance:
 
     def test_dual_source_osv_then_github(self, db: CveDatabase) -> None:
         db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "OSV desc", "", "osv")])
-        db.upsert_cves(
-            [CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")]
-        )
+        db.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "GH desc", "", "github-advisory", "GHSA-abcd-efgh-ijkl")])
         rows = db.lookup_cves("P", "1.0")
         assert len(rows) == 1
         assert rows[0].source == "github-advisory+osv"
@@ -171,9 +161,7 @@ class TestLookup:
         db.upsert_cves(
             [
                 CveRow("CVE-2024-0001", "Apache HTTP Server", "2.4.0", "2.4.49", 9.8, "RCE", "2024-01-01", "nvd"),
-                CveRow(
-                    "CVE-2024-0002", "Apache HTTP Server", "2.4.49", "2.4.50", 7.5, "Auth bypass", "2024-02-01", "nvd"
-                ),
+                CveRow("CVE-2024-0002", "Apache HTTP Server", "2.4.49", "2.4.50", 7.5, "Auth bypass", "2024-02-01", "nvd"),
                 CveRow("CVE-2024-0003", "Apache HTTP Server", "", "", 5.0, "All versions", "2024-03-01", "nvd"),
                 CveRow("CVE-2024-0004", "Nginx", "1.0", "1.24", 8.1, "Nginx vuln", "2024-04-01", "nvd"),
             ]
@@ -654,9 +642,7 @@ class TestEnrichmentColumns:
 
     def test_is_cve_flag(self) -> None:
         cve = CveRow("CVE-2024-0001", "p", "", "", None, "", "", "nvd")
-        ghsa = CveRow(
-            "GHSA-xxxx-xxxx-xxxx", "p", "", "", None, "", "", "github-advisory", ghsa_id="GHSA-xxxx-xxxx-xxxx"
-        )
+        ghsa = CveRow("GHSA-xxxx-xxxx-xxxx", "p", "", "", None, "", "", "github-advisory", ghsa_id="GHSA-xxxx-xxxx-xxxx")
         assert cve.is_cve is True
         assert ghsa.is_cve is False
         assert cve.nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"

@@ -40,7 +40,7 @@ HIGH_ENTROPY = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"
 #: placeholder (secrets.placeholder_patterns) and would be demoted.
 AKIA = "AKIATESTKEYFORUNITTEST"
 #: Known-format secret; base64/percent/JSON wrappers exercise the normalization views.
-ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"  # nosec B105
+ENCODED_SECRET = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"  # nosec B105 gitleaks:allow
 
 
 def b64url(obj: Any) -> str:
@@ -146,12 +146,8 @@ def audit(
 ) -> list[dict[str, Any]]:
     """Run the cookie audit; by default the script view sees every cookie (nothing is HttpOnly)."""
     names = js_names if js_names is not None else [str(c.get("name", "")) for c in cookies]
-    observations = SetCookieObservations(
-        seen=frozenset(server_set or ()), samesite_absent=frozenset(samesite_absent or ())
-    )
-    return audit_cookies(
-        cookies, names, observations, url, storage_cfg or make_storage(), secret_cfg or make_secrets(), now
-    )
+    observations = SetCookieObservations(seen=frozenset(server_set or ()), samesite_absent=frozenset(samesite_absent or ()))
+    return audit_cookies(cookies, names, observations, url, storage_cfg or make_storage(), secret_cfg or make_secrets(), now)
 
 
 # ---------------------------------------------------------------------------

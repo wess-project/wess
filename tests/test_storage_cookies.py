@@ -207,9 +207,7 @@ class TestAuditCookiesFlags:
         # Chromium normalizes attribute-less cookies to Lax in the jar, so
         # the observable signal is the captured Set-Cookie header never
         # carrying SameSite — samesite_absent carries exactly that.
-        missing = audit(
-            [cookie("prefs", "light")], server_set=["prefs"], samesite_absent=["prefs"], url="http://example.com"
-        )
+        missing = audit([cookie("prefs", "light")], server_set=["prefs"], samesite_absent=["prefs"], url="http://example.com")
         flags = [f for f in missing if f["finding_type"] == "cookie_flags"]
         assert [f["matched_pattern"] for f in flags] == ["missing_samesite"]
         assert flags[0]["detail"] == "Cookie 'prefs' (.example.com/) has no SameSite attribute (server-set)"
@@ -276,9 +274,7 @@ class TestAuditCookiesScopeAndState:
         assert "Domain attribute" not in detail
 
     def test_host_prefix_domain_attribute_flagged(self) -> None:
-        findings = audit(
-            [cookie("__Host-prefs", "light", secure=True, domain=".example.com")], url="https://example.com"
-        )
+        findings = audit([cookie("__Host-prefs", "light", secure=True, domain=".example.com")], url="https://example.com")
         assert [f["matched_pattern"] for f in findings] == ["host_prefix_misuse"]
         assert "Domain attribute present" in findings[0]["detail"]
 
@@ -286,9 +282,7 @@ class TestAuditCookiesScopeAndState:
         assert audit([cookie("__Host-prefs", "light", secure=True, domain="example.com")]) == []
 
     def test_secure_prefix_missing_secure_flagged(self) -> None:
-        findings = audit(
-            [cookie("__Secure-prefs", "light", secure=False, domain="example.com")], url="http://example.com"
-        )
+        findings = audit([cookie("__Secure-prefs", "light", secure=False, domain="example.com")], url="http://example.com")
         assert [f["matched_pattern"] for f in findings] == ["secure_prefix_misuse"]
 
     def test_secure_prefix_with_secure_quiet(self) -> None:
@@ -319,8 +313,7 @@ class TestAuditCookiesProvenance:
         # Only the script-set cookie is script-readable -> only it is flagged;
         # and the server-set cookie's secret finding names its provenance.
         assert [f["detail"] for f in httponly] == [
-            "Credential-like cookie 'auth_token' (.example.com/) is readable by page scripts "
-            "(missing HttpOnly) (script-set)"
+            "Credential-like cookie 'auth_token' (.example.com/) is readable by page scripts (missing HttpOnly) (script-set)"
         ]
         secrets = {f["location"]: f["detail"] for f in findings if f["finding_type"] == "storage_secret"}
         assert secrets["cookie:session_token"].endswith("(server-set)")

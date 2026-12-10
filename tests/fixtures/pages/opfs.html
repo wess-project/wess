@@ -18,7 +18,7 @@
       await put(root, 'notes.txt', 'api_key=AKIATESTKEYFORUNITTEST\n');
       // Nested directory: the walk joins the path into the location.
       const config = await root.getDirectoryHandle('config', { create: true });
-      await put(config, 'settings.json', '{"token": "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"}');
+      await put(config, 'settings.json', '{"token": "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"}'); // gitleaks:allow
       // Over-cap file (8320 bytes) with the secret inside the 8192-byte cap:
       // the excerpt is matched.
       await put(root, 'big2.txt', 'y'.repeat(8100) + 'AKIATESTKEYFORUNITTEST' + 'z'.repeat(200));

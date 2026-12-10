@@ -42,9 +42,9 @@ const patterns = {
 };
 
 const HIGH_ENTROPY = 'x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAe';
-const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
+const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow
 // urlsafe base64 of DECODED_SECRET, no padding.
-const B64_SECRET = 'c2stWng5UXc3RXI0VHk2VWk4T3AyQXMxRGY1R2gzSms5THo';
+const B64_SECRET = 'c2stWng5UXc3RXI0VHk2VWk4T3AyQXMxRGY1R2gzSms5THo'; // gitleaks:allow
 
 function fakeStore(entries) {
     const keys = Object.keys(entries);

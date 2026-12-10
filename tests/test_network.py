@@ -44,9 +44,7 @@ def make_request(url: str = "http://example.com/", method: str = "GET", resource
     )
 
 
-def make_response(
-    request: Any, status: int = 200, headers: dict[str, str] | None = None, body: bytes = b"hello"
-) -> Any:
+def make_response(request: Any, status: int = 200, headers: dict[str, str] | None = None, body: bytes = b"hello") -> Any:
     h = headers or {"content-type": "text/html"}
     return SimpleNamespace(
         request=request,

@@ -430,9 +430,7 @@ class TestOsvSync:
             "https://osv.internal.example.test/dumps/PyPI/all.zip",
         ]
 
-    async def test_sleep_between_ecosystems(
-        self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch, mock_http: MockHttp
-    ) -> None:
+    async def test_sleep_between_ecosystems(self, db: CveDatabase, monkeypatch: pytest.MonkeyPatch, mock_http: MockHttp) -> None:
         slept: list[float] = []
 
         async def record(seconds: float) -> None:

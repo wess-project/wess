@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# Ignore findings in specific files
+[[allowlists]]
+description = "Ignore non-repo directories and cache directories"
+paths = [
+    '''.venv/.*''',
+    '''__pycache__/.*''',
+]
+

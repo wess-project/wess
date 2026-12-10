@@ -265,10 +265,7 @@ class TestFeedSettings:
             q = httpx.QueryParams(request.url.query)
             windows.append((q["startIndex"], q["resultsPerPage"]))
             start = int(q["startIndex"])
-            vulns = [
-                nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49")
-                for i in range(min(2, 5 - start))
-            ]
+            vulns = [nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49") for i in range(min(2, 5 - start))]
             return httpx.Response(200, json=nvd_page(vulns, total=5))
 
         client = mock_http(handler)
@@ -297,9 +294,7 @@ class TestFeedSettings:
         assert result.error is None
         assert urls == ["https://nvd.internal.example.test/rest/json/cves/2.0"]
 
-    async def test_github_seed_url_uses_configured_endpoint_and_page_size(
-        self, db: CveDatabase, mock_http: MockHttp
-    ) -> None:
+    async def test_github_seed_url_uses_configured_endpoint_and_page_size(self, db: CveDatabase, mock_http: MockHttp) -> None:
         urls: list[str] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -329,10 +324,7 @@ class TestFeedSettings:
         def handler(request: httpx.Request) -> httpx.Response:
             q = httpx.QueryParams(request.url.query)
             start = int(q["startIndex"])
-            vulns = [
-                nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49")
-                for i in range(min(2, 5 - start))
-            ]
+            vulns = [nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49") for i in range(min(2, 5 - start))]
             return httpx.Response(200, json=nvd_page(vulns, total=5))
 
         client = mock_http(handler)
@@ -358,10 +350,7 @@ class TestFeedSettings:
         def handler(request: httpx.Request) -> httpx.Response:
             q = httpx.QueryParams(request.url.query)
             start = int(q["startIndex"])
-            vulns = [
-                nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49")
-                for i in range(min(2, 5 - start))
-            ]
+            vulns = [nvd_vuln(f"CVE-2024-{start + i:04d}", "apache", "http-server", "2.4.49") for i in range(min(2, 5 - start))]
             return httpx.Response(200, json=nvd_page(vulns, total=5))
 
         client = mock_http(handler)
@@ -485,10 +474,7 @@ class TestParseLinkNext:
         assert _parse_link_next(link) == "https://api.github.com/advisories?page=2"
 
     def test_prev_and_next(self) -> None:
-        link = (
-            '<https://api.github.com/advisories?page=1>; rel="prev", '
-            '<https://api.github.com/advisories?page=3>; rel="next"'
-        )
+        link = '<https://api.github.com/advisories?page=1>; rel="prev", <https://api.github.com/advisories?page=3>; rel="next"'
         assert _parse_link_next(link) == "https://api.github.com/advisories?page=3"
 
     def test_no_next(self) -> None:

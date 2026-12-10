@@ -15,7 +15,7 @@
       const sessions = db.createObjectStore('sessions');
       // Object record with a secret under a credential key: key + value tiers.
       sessions.put({ id: 'u1', token: 'AKIATESTKEYFORUNITTEST', theme: 'dark' }, 'u1');
-      sessions.put({ id: 'u2', apiKey: 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz' }, 'u2');
+      sessions.put({ id: 'u2', apiKey: 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz' }, 'u2'); // gitleaks:allow
       // Scalar record value: matched at the record location.
       db.createObjectStore('tokens').put('sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz', 'raw');
       // Blob payload: sliced under the byte cap, then matched.

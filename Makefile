@@ -1,5 +1,7 @@
 .PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install
 
+CURRENT_DIR := $(shell pwd)
+
 setup:
 	@echo "\n==== Running setup\n"
 	docker pull ghcr.io/gitleaks/gitleaks:latest
@@ -62,4 +64,7 @@ audit:
 	uv run bandit -r wess/
 	@echo "\n=== bandit scan of test code"
 	uv run bandit -s B101 -r tests
+	@echo "\n=== gitleaks scan"
+	docker run -v $(CURRENT_DIR):/path ghcr.io/gitleaks/gitleaks:latest dir /path --verbose
+	docker run -v $(CURRENT_DIR):/path ghcr.io/gitleaks/gitleaks:latest git /path --verbose
 

@@ -41,7 +41,7 @@ const patterns = {
     entropyMinLength: 16,
 };
 
-const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
+const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
 
 // Fake OPFS: the handles mirror the FileSystem API shape the probe uses —

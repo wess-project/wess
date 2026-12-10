@@ -12,7 +12,7 @@
     //    tab receives it — plus a storage-event listener: every storage
     //    write is broadcast to all same-origin tabs.
     const channel = new BroadcastChannel('session-sync');
-    channel.postMessage({ access_token: 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B' });
+    channel.postMessage({ access_token: 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B' }); // gitleaks:allow
     window.addEventListener('storage', () => {});
     // 4. postMessage with wildcard '*': one matching message, one inert.
     window.postMessage('sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz', '*');

@@ -92,9 +92,7 @@ class TestSyncCacheCLI:
         assert result.exit_code == 2
         assert "cache.sync.nvd.page_size" in result.output
 
-    def test_engine_config_sets_the_feed_endpoint(
-        self, tmp_path: Path, mock_http: MockHttp, write_engine_config
-    ) -> None:
+    def test_engine_config_sets_the_feed_endpoint(self, tmp_path: Path, mock_http: MockHttp, write_engine_config) -> None:
         requested: list[str] = []
 
         def handler(request: httpx.Request) -> httpx.Response:

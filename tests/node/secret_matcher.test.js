@@ -133,7 +133,7 @@ test('entropy confidence scales with H: the strong bucket takes the tier ceiling
     assert.strictEqual(opaqueHit.confidence, 0.6);
 });
 
-const ENCODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
+const ENCODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow
 const B64_BLOB = Buffer.from(ENCODED_SECRET).toString('base64url');
 
 test('base64-encoded secret found via decoded view', () => {

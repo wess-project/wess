@@ -41,7 +41,7 @@ const patterns = {
     entropyMinLength: 16,
 };
 
-const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
+const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow
 // 42 chars, mixed case + digits + symbols: well over the 4.0 threshold.
 const HIGH_ENTROPY = 'x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAeQ1rS8tU4vW7xY2z';
 

@@ -346,9 +346,7 @@ class TestScanUrlQueryParams:
         assert self.scan(["http://example.com/p", "http://example.com/p#frag"]) == []
 
     def test_dedup_folds_the_same_parameter_across_urls(self, risk_mapping: RiskMapping) -> None:
-        raw = self.scan(
-            ["http://a.example/track?api_key=" + self.AKIA, "http://b.example/collect?api_key=" + self.AKIA]
-        )
+        raw = self.scan(["http://a.example/track?api_key=" + self.AKIA, "http://b.example/collect?api_key=" + self.AKIA])
         out = dedup_findings(SecretScanner(risk_mapping).scan(raw))
         assert len(out) == 1
         assert out[0].finding_type == "url_secret"

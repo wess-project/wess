@@ -552,9 +552,7 @@ class TestLazyProbe:
             "matched_pattern": "missing_httponly",
             "source": "storage",
         }
-        secure = dict(
-            httponly, detail="Cookie 'auth_token' is missing the Secure flag", matched_pattern="missing_secure"
-        )
+        secure = dict(httponly, detail="Cookie 'auth_token' is missing the Secure flag", matched_pattern="missing_secure")
         out = diff_lazy_findings([httponly], [httponly, secure])
         assert len(out) == 1
         assert out[0]["matched_pattern"] == "missing_secure"
@@ -594,9 +592,7 @@ class TestLazyProbe:
         monkeypatch.setattr(storage_mod, "probe_cache_api", cache)
         monkeypatch.setattr(storage_mod, "probe_opfs", opfs)
         cfg = make_storage(surfaces=["web_storage", "opfs"], lazy_probe_settle_ms=3000)
-        out = await probe_lazy_storage(
-            AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits
-        )
+        out = await probe_lazy_storage(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits)
         assert out == []
         # The settle delay is waited, then only the enabled surfaces re-probe.
         assert sleeps == [3.0]
