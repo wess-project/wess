@@ -5,6 +5,7 @@ CURRENT_DIR := $(shell pwd)
 setup:
 	@echo "\n==== Running setup\n"
 	docker pull ghcr.io/gitleaks/gitleaks:latest
+	docker pull ghcr.io/google/osv-scanner:latest
 
 install:
 	@echo "\n==== Running install\n"
@@ -64,11 +65,14 @@ clean:
 audit:
 	@echo "\n=== uv audit"
 	uv audit
+	@echo "\n=== osv-scanner (lockfile vulnerabilities via OSV)"
+	docker run --rm -v $(CURRENT_DIR):/path:ro ghcr.io/google/osv-scanner:latest \
+	scan source --recursive /path
 	@echo "\n=== bandit scan of src code"
 	uv run bandit -r wess/
 	@echo "\n=== bandit scan of test code"
 	uv run bandit -s B101 -r tests
 	@echo "\n=== gitleaks scan"
-	docker run -v $(CURRENT_DIR):/path ghcr.io/gitleaks/gitleaks:latest dir /path --verbose
-	docker run -v $(CURRENT_DIR):/path ghcr.io/gitleaks/gitleaks:latest git /path --verbose
+	docker run -v $(CURRENT_DIR):/path:ro ghcr.io/gitleaks/gitleaks:latest dir /path --verbose
+	docker run -v $(CURRENT_DIR):/path:ro ghcr.io/gitleaks/gitleaks:latest git /path --verbose
 
