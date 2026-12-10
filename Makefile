@@ -1,4 +1,13 @@
-.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit
+.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install
+
+setup:
+	@echo "\n==== Running setup\n"
+	docker pull ghcr.io/gitleaks/gitleaks:latest
+
+install:
+	@echo "\n==== Running install\n"
+	uv sync
+	npm install
 
 test: test-python test-js
 
