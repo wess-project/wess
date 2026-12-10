@@ -69,6 +69,9 @@ external = ["V101", "V102", "V103", "V104", "V105", "V106", "V107", "V201"]
 "tests/*" = ["INP001"]
 
 [tool.vulture]
+# Path filters: virtualenv and npm dependencies are not part of the codebase.
+exclude = [".venv/", "node_modules/"]
+
 # `make dead-code` runs vulture over the repo. Everything below is a false
 # positive: code a framework calls by name or convention, with no static
 # reference for vulture to see. Entries are grouped by reason — add new ones
@@ -101,21 +104,18 @@ ignore_names = [
     # only resolves locals() in format-string idioms, not as a call argument.
     "storage_enabled",
     "storage_surface",
-    # RiskMapping schema fields — one per engine.yaml risk_mapping key, read
-    # dynamically by describe() via getattr(self, finding_type, ...). Add
-    # new finding types here.
+    # RiskMapping schema fields — read dynamically by describe() via
+    # getattr(self, finding_type, ...). Add new finding types here, unless
+    # something already references them statically (a test reading
+    # risk_mapping.X counts as usage for vulture).
     "secret_key",
     "secret_value",
     "secret_placeholder",
     "vuln_header",
     "vuln_path",
     "cve_match",
-    "storage_secret",
-    "cookie_flags",
     "service_worker",
     "push_subscription",
-    "token_analysis",
-    "storage_quota",
     "beacon_exposure",
     "cross_tab_leak",
     "wildcard_postmessage",

@@ -13,7 +13,7 @@ install:
 
 dead-code:
 	@echo "\n==== Running dead-code scan\n"
-	uv run vulture --exclude ".venv/,node_modules/" .
+	uv run vulture .
 
 test: test-python test-js
 
