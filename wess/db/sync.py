@@ -231,10 +231,9 @@ class CveSync:
         """Run one named feed — the dispatcher :meth:`sync` fans out over."""
         if name == "nvd":
             return await self._sync_nvd(client, progress, resume=resume)
-        elif name == "github-advisory":
+        if name == "github-advisory":
             return await self._sync_github(client, progress, resume=resume)
-        else:
-            return await self._sync_osv(client, progress, resume=resume)
+        return await self._sync_osv(client, progress, resume=resume)
 
     # -- NVD -----------------------------------------------------------------
 
@@ -319,7 +318,6 @@ class CveSync:
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("nvd", now, max_last_modified)
-            return result
         except httpx.HTTPError as exc:
             status = ""
             if isinstance(exc, httpx.HTTPStatusError):
@@ -332,7 +330,7 @@ class CveSync:
                 type(exc).__name__,
                 exc,
             )
-            return result
+        return result
 
     @staticmethod
     def _map_nvd_vuln(vuln: dict[str, Any], max_references: int) -> list[CveRow]:
@@ -543,7 +541,6 @@ class CveSync:
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("github-advisory", now)
             self._db.clear_resume_point("github-advisory")
-            return result
         except httpx.HTTPError as exc:
             status = ""
             if isinstance(exc, httpx.HTTPStatusError):
@@ -556,7 +553,7 @@ class CveSync:
                 type(exc).__name__,
                 exc,
             )
-            return result
+        return result
 
     @staticmethod
     def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
@@ -726,7 +723,6 @@ class CveSync:
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("osv", now)
             self._db.clear_resume_point("osv")
-            return result
         except (httpx.HTTPError, zipfile.BadZipFile, OSError) as exc:
             status = ""
             if isinstance(exc, httpx.HTTPStatusError):
@@ -740,7 +736,7 @@ class CveSync:
                 type(exc).__name__,
                 exc,
             )
-            return result
+        return result
 
     async def _fetch_osv_ecosystems(self, client: httpx.AsyncClient) -> list[str]:
         """Fetch the OSV dump's ecosystem list (``ecosystems.txt``).
@@ -783,7 +779,11 @@ class CveSync:
                     rows.extend(self._map_osv_vuln(rec, self._max_feed_references))
             return fetched, rows
         finally:
-            tmp_path.unlink(missing_ok=True)
+            # Deliberately synchronous: an awaited offload here could be skipped by
+            # a re-delivered CancelledError (leaking the temp file), and the unlink
+            # is a sub-millisecond syscall — the dump parse above is this function's
+            # real blocking weight, and zipfile/json are outside ASYNC240's scope.
+            tmp_path.unlink(missing_ok=True)  # noqa: ASYNC240
 
     @staticmethod
     def _map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
@@ -1017,7 +1017,6 @@ class CveSync:
                     with dest.open("wb") as fh:
                         async for chunk in resp.aiter_bytes():
                             fh.write(chunk)
-                return
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
                 last_error = exc
                 if attempt >= feed.retry_max:
@@ -1033,6 +1032,8 @@ class CveSync:
                 await _sleep(retry_delay)
                 retry_delay *= 2
                 continue
+            else:
+                return
         if last_error is not None:
             raise last_error
 

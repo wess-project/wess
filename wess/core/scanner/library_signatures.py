@@ -31,10 +31,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 from urllib.parse import urlsplit
 
-from playwright.async_api import Page
+from playwright.async_api import Error, Page
 
 from wess.config.loading import load_engine_config
 from wess.config.models import LibrariesEngine
@@ -59,15 +60,12 @@ def is_version(value: str) -> bool:
 #: of ``wess/config/engine.yaml``), loaded once and cached for the process
 #: lifetime.  It is maintainer-curated data, not a user knob, so there is no
 #: per-call reload: the shipped table is the table.
-_libraries_cache: LibrariesEngine | None = None
 
 
+@cache
 def _libraries() -> LibrariesEngine:
     """The engine ``libraries`` section, loaded lazily and cached."""
-    global _libraries_cache
-    if _libraries_cache is None:
-        _libraries_cache = load_engine_config().libraries
-    return _libraries_cache
+    return load_engine_config().libraries
 
 
 def normalize_name(name: str) -> str:
@@ -103,18 +101,15 @@ class GlobalSignature:
 #: version, or a failed read simply yields no detection.  The table is
 #: engine-curated data (``libraries.signatures``), converted once to the
 #: frozen :class:`GlobalSignature` shape and cached.
-_global_signatures_cache: tuple[GlobalSignature, ...] | None = None
 
 
+@cache
 def _global_signatures() -> tuple[GlobalSignature, ...]:
     """The curated runtime-global signatures, loaded lazily and cached."""
-    global _global_signatures_cache
-    if _global_signatures_cache is None:
-        _global_signatures_cache = tuple(
-            GlobalSignature(name=spec.name, global_path=spec.global_path, version_parts=tuple(spec.version_parts))
-            for spec in _libraries().signatures
-        )
-    return _global_signatures_cache
+    return tuple(
+        GlobalSignature(name=spec.name, global_path=spec.global_path, version_parts=tuple(spec.version_parts))
+        for spec in _libraries().signatures
+    )
 
 
 def render_probe_script() -> str:
@@ -190,18 +185,15 @@ def _filename_names() -> frozenset[str]:
 #: ``<curated-name>[-_<version>]`` on the URL basename's stem, with the
 #: known minify/build suffixes stripped first.  Built lazily (the curated
 #: names come from the engine config) and cached.
-_filename_re_cache: re.Pattern[str] | None = None
 
 
+@cache
 def _filename_re() -> re.Pattern[str]:
     """The versioned-filename matcher, compiled from the curated names."""
-    global _filename_re_cache
-    if _filename_re_cache is None:
-        _filename_re_cache = re.compile(
-            r"(" + "|".join(re.escape(name) for name in sorted(_filename_names(), key=len, reverse=True)) + r")"
-            r"[-_](\d+\.\d+[\w.-]*)$"
-        )
-    return _filename_re_cache
+    return re.compile(
+        r"(" + "|".join(re.escape(name) for name in sorted(_filename_names(), key=len, reverse=True)) + r")"
+        r"[-_](\d+\.\d+[\w.-]*)$"
+    )
 
 
 #: Known minify/build suffixes between the version and ``.js``.
@@ -239,7 +231,7 @@ async def evaluate_library_probe(page: Page) -> list[tuple[str, str]]:
     for frame in page.frames:
         try:
             result = await frame.evaluate(f"({script})()")
-        except Exception as e:
+        except Error as e:
             # Detached frame, navigation in flight, or an opaque origin.
             log.debug("library probe skipped frame %s: %s", frame.url, e)
             continue

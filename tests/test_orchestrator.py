@@ -7,7 +7,7 @@ pins the pure helper behavior in isolation.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -47,13 +47,13 @@ class TestSeveritySummary:
 
 class TestReportFilename:
     def test_format_and_timestamp(self) -> None:
-        ts = datetime(2026, 12, 8, 14, 30, 45)
+        ts = datetime(2026, 12, 8, 14, 30, 45, tzinfo=UTC)
         assert _report_filename("csv", ts) == "2026-12-08-14-30-45-scan-report.csv"
 
     @pytest.mark.parametrize("fmt", ["csv", "json", "html"])
     def test_matches_the_integration_file_pattern(self, fmt: str) -> None:
         # The same shape test_integration.py's file-output tests regex-pin.
-        name = _report_filename(fmt, datetime(2026, 1, 2, 3, 4, 5))
+        name = _report_filename(fmt, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-scan-report\." + fmt, name)
 
 
@@ -69,5 +69,5 @@ class TestWriteReport:
     def test_unwritable_output_dir_raises(self, tmp_path: Path) -> None:
         blocker = tmp_path / "blocked"
         blocker.write_text("not a directory")
-        with pytest.raises(OSError):
+        with pytest.raises(FileExistsError, match="File exists"):
             _write_report(blocker, "r.csv", "x", Console(record=True, file=None))

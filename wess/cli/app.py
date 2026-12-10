@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -283,7 +284,7 @@ def sync_cache(
     db_path_resolved = engine.cache.db_path
     try:
         db = CveDatabase(db_path_resolved)
-    except Exception as e:
+    except (OSError, sqlite3.Error) as e:
         console.print(f"[bold red]error:[/bold red] cannot open cache DB at {db_path_resolved}: {e}")
         raise typer.Exit(code=2) from None
 
@@ -351,7 +352,7 @@ def sync_cache(
         with CveDatabase(db_path_resolved) as rdb:
             total = rdb.count_cves()
             state = rdb.get_sync_state(result.source if result.source != "all" else "nvd")
-    except Exception:
+    except (OSError, sqlite3.Error):
         total = -1
         state = None
     console.print(f"[bold]Total CVEs in cache:[/bold] {total}")
@@ -381,16 +382,14 @@ def sync_cache(
                 if sample is not None
                 else None
             )
-    except Exception:
+    except (OSError, sqlite3.Error):
         by_source = {}
         sample_row = None
     if by_source:
         console.print("[dim]sources:[/dim] " + ", ".join(f"{src}={n}" for src, n in sorted(by_source.items())))
     if sample_row is not None:
         urls = [sample_row.nvd_url()] if sample_row.is_cve else []
-        for url in (sample_row.github_advisory_url(), sample_row.osv_url()):
-            if url:
-                urls.append(url)
+        urls.extend(url for url in (sample_row.github_advisory_url(), sample_row.osv_url()) if url)
         if urls:
             console.print(f"[dim]e.g. {sample_row.cve_id} → {urls[0]}[/dim]")
             for extra in urls[1:]:

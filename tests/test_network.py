@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from playwright.async_api import Error
 
 from wess.config.loading import load_engine_config
 from wess.config.models import NetworkEngine
@@ -50,7 +51,7 @@ def make_response(request: Any, status: int = 200, headers: dict[str, str] | Non
         request=request,
         status=status,
         headers=h,
-        headers_array=AsyncMock(return_value=[SimpleNamespace(name=k, value=v) for k, v in h.items()]),
+        headers_array=AsyncMock(return_value=[{"name": k, "value": v} for k, v in h.items()]),
         body=AsyncMock(return_value=body),
     )
 
@@ -236,7 +237,7 @@ class TestBodyCapture:
 
         request = make_request()
         response = make_response(request)
-        response.body = AsyncMock(side_effect=Exception("stream closed"))
+        response.body = AsyncMock(side_effect=Error("stream closed"))
         await _drive(interceptor, request, response)
 
         assert interceptor.records[0].response_body_preview == ""

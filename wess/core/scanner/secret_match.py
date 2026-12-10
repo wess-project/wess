@@ -320,19 +320,18 @@ class SecretMatcher:
         """
         if any(compiled.regex.search(key) or compiled.regex.search(value) for compiled in self._exclusion_re):
             return []
-        matches: list[SecretMatch] = []
-        for compiled in self._key_re:
-            if compiled.regex.search(key):
-                matches.append(
-                    SecretMatch(
-                        finding_type="secret_key",
-                        severity="medium",
-                        confidence=0.5,
-                        detail=f"Key '{key}' matches secret pattern",
-                        value_preview=value[:PREVIEW_LIMIT],
-                        matched_pattern=compiled.source,
-                    )
-                )
+        matches: list[SecretMatch] = [
+            SecretMatch(
+                finding_type="secret_key",
+                severity="medium",
+                confidence=0.5,
+                detail=f"Key '{key}' matches secret pattern",
+                value_preview=value[:PREVIEW_LIMIT],
+                matched_pattern=compiled.source,
+            )
+            for compiled in self._key_re
+            if compiled.regex.search(key)
+        ]
         views = _normalized_views(value)
         # Placeholder guard: a view that exactly matches a vendor-documented
         # dummy (placeholder_patterns) is demoted to an info-level finding and

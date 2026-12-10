@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from playwright.async_api import Page
+from playwright.async_api import Error, Page
 
 from wess.core.scanner.library_signatures import (
     GLOBAL_SIGNATURES,
@@ -163,7 +163,7 @@ class _StubFrame:
     async def evaluate(self, script: str) -> Any:
         self.evaluated.append(script)
         if self._raises:
-            raise RuntimeError("detached")
+            raise Error("detached")
         return self._result
 
 

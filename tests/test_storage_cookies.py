@@ -29,6 +29,7 @@ from helpers import (
 from helpers import (
     make_record as make_record_base,
 )
+from playwright.async_api import Error
 
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret_match import PREVIEW_LIMIT
@@ -171,7 +172,8 @@ class TestAuditCookiesFlags:
         findings = audit([cookie("session_token", "abc123")])
         flags = [f for f in findings if f["finding_type"] == "cookie_flags"]
         assert [f["matched_pattern"] for f in flags] == ["missing_httponly"]
-        assert flags[0]["severity"] == "medium" and flags[0]["confidence"] == 0.8
+        assert flags[0]["severity"] == "medium"
+        assert flags[0]["confidence"] == 0.8
         assert flags[0]["value_preview"] == ""
         assert "readable by page scripts" in flags[0]["detail"]
 
@@ -333,7 +335,7 @@ class TestScriptCookieNames:
 
     async def test_evaluation_failure_degrades_to_empty(self) -> None:
         page = AsyncMock()
-        page.evaluate = AsyncMock(side_effect=RuntimeError("closed"))
+        page.evaluate = AsyncMock(side_effect=Error("closed"))
         assert await script_cookie_names(page) == []
 
     async def test_non_list_result_degrades_to_empty(self) -> None:

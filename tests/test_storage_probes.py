@@ -57,7 +57,8 @@ class TestWebStorageProbe:
         assert "buildMatcher" in script
         assert "module.exports" not in script
         assert "__MATCHER_BODY__" not in script
-        assert "localStorage" in script and "sessionStorage" in script
+        assert "localStorage" in script
+        assert "sessionStorage" in script
 
     def test_origin_of_normalizes_http_origins(self) -> None:
         assert _origin_of("http://example.com:8080/a/b?c=d") == "http://example.com:8080"

@@ -30,7 +30,7 @@ Exit codes:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -366,13 +366,15 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             findings = drop_low_confidence(findings, config.cli.scan.min_confidence)
 
             if output_format == "console":
-                render_report([*findings, *posture_findings], format="console", console=console, url=url, libraries=libraries)
+                render_report(
+                    [*findings, *posture_findings], output_format="console", console=console, url=url, libraries=libraries
+                )
             else:
                 rendered = render_report(
-                    [*findings, *posture_findings], format=output_format, console=console, url=url, libraries=libraries
+                    [*findings, *posture_findings], output_format=output_format, console=console, url=url, libraries=libraries
                 )
                 if rendered is not None:
-                    filename = _report_filename(output_format, datetime.now())
+                    filename = _report_filename(output_format, datetime.now(UTC))
                     _write_report(config.output_dir, filename, rendered, console)
 
             console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(findings)}")

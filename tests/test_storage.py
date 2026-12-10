@@ -57,7 +57,9 @@ class TestStorageScanner:
         assert len(findings) == 1
 
     def test_shipped_risk_texts_cover_storage_types(self, risk_mapping: RiskMapping) -> None:
-        assert risk_mapping.storage_secret and risk_mapping.cookie_flags and risk_mapping.storage_quota
+        assert risk_mapping.storage_secret
+        assert risk_mapping.cookie_flags
+        assert risk_mapping.storage_quota
 
 
 class TestJwtAnalysis:

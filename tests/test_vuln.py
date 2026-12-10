@@ -7,6 +7,7 @@ end to end.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -507,7 +508,8 @@ class TestCveSeverityLabels:
         assert "high" in severities
         assert "medium" in severities
         assert "critical" in severities  # UNKNOWN label -> CVSS 9.1 >= 9.0
-        assert "HIGH" not in severities and "MODERATE" not in severities
+        assert "HIGH" not in severities
+        assert "MODERATE" not in severities
 
     async def test_cache_labels_sort_with_canonical_severities(self, db: CveDatabase) -> None:
         # A HIGH-cached CVE must be emitted before the lowercase-label mediums.
@@ -554,23 +556,23 @@ class TestCveEnrichment:
 
     @staticmethod
     def _enriched_row(**overrides: Any) -> CveRow:
-        kwargs: dict[str, Any] = dict(
-            cve_id="CVE-2024-0099",
-            product="Apache HTTP Server",
-            version_min="2.4.49",
-            version_max="2.4.49",
-            cvss_score=9.8,
-            description="mod_xss overflow",
-            published_date="2024-02-01",
-            source="nvd",
-            cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:L",
-            cwe_id="CWE-787",
-            cwe_name="Out-of-bounds Write",
-            fixed_version="2.4.50",
-            epss_score=0.00684,
-            epss_percentile=0.47777,
-            references=("https://bug.example/1", "https://cert.example/advisory"),
-        )
+        kwargs: dict[str, Any] = {
+            "cve_id": "CVE-2024-0099",
+            "product": "Apache HTTP Server",
+            "version_min": "2.4.49",
+            "version_max": "2.4.49",
+            "cvss_score": 9.8,
+            "description": "mod_xss overflow",
+            "published_date": "2024-02-01",
+            "source": "nvd",
+            "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:L",
+            "cwe_id": "CWE-787",
+            "cwe_name": "Out-of-bounds Write",
+            "fixed_version": "2.4.50",
+            "epss_score": 0.00684,
+            "epss_percentile": 0.47777,
+            "references": ("https://bug.example/1", "https://cert.example/advisory"),
+        }
         kwargs.update(overrides)
         return CveRow(**kwargs)
 
@@ -754,7 +756,8 @@ class TestLibraryCveMatch:
         assert f.matched_pattern == "npm/jquery"
         assert f.source == "library"
         assert f.references == ("https://nvd.nist.gov/vuln/detail/CVE-2020-11022",)
-        assert f.cve is not None and f.cve.cve_id == "CVE-2020-11022"
+        assert f.cve is not None
+        assert f.cve.cve_id == "CVE-2020-11022"
 
     async def test_safe_version_yields_nothing(self, db: CveDatabase) -> None:
         # 3.5.0 is the exclusive max bound: outside the range.
@@ -789,7 +792,8 @@ class TestLibraryCveMatch:
             "https://github.com/advisories/GHSA-9999-8888-7777",
             "https://osv.dev/vulnerability/GHSA-9999-8888-7777",
         )
-        assert findings[0].cve is not None and findings[0].cve.source == "osv"
+        assert findings[0].cve is not None
+        assert findings[0].cve.source == "osv"
         assert findings[0].severity == "medium"  # no label, no CVSS score → the fallback band
 
     async def test_scoped_package_matches(self, db: CveDatabase) -> None:
@@ -839,7 +843,7 @@ class TestLibraryCveMatch:
 
             def lookup_cves(self, product: str, version: str) -> list[CveRow]:
                 if product == "npm/broken":
-                    raise OSError("database disk image is malformed")
+                    raise sqlite3.DatabaseError("database disk image is malformed")
                 return self._real.lookup_cves(product, version)
 
         db.upsert_cves([self._npm_row(product="npm/good", package_name="good", cve_id="CVE-2021-0001")])

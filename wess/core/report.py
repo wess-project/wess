@@ -96,7 +96,7 @@ def _split_posture(findings: list[Finding | PostureFinding]) -> tuple[list[Findi
 
 
 # ---------------------------------------------------------------------------
-# Console (default)
+# Console output (default)
 # ---------------------------------------------------------------------------
 
 
@@ -212,7 +212,7 @@ _LIBRARY_CSV_FIELDS = ("name", "version", "source_url")
 def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
     """Flatten a :class:`CveDetail` into the CVE CSV columns (all empty when absent)."""
     if cve is None:
-        return {k: "" for k in _CVE_CSV_FIELDS}
+        return dict.fromkeys(_CVE_CSV_FIELDS, "")
     return {
         "cve_id": cve.cve_id,
         "ghsa_id": cve.ghsa_id or "",
@@ -281,6 +281,9 @@ def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Lib
 # JSON
 # ---------------------------------------------------------------------------
 
+#: Finding fields excluded from the JSON rendering (matcher-internal provenance).
+_JSON_EXCLUDED_FIELDS = {"matched_pattern", "source"}
+
 
 def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Library] = ()) -> str:
     """Render findings as pretty-printed JSON (excludes matched_pattern, source).
@@ -300,11 +303,10 @@ def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Li
     ``"cve": null``.  Posture finding
     objects carry only ``finding_type``, ``location``, and ``detail``.
     """
-    _EXCLUDED = {"matched_pattern", "source"}
     rest, posture = _split_posture(findings)
 
     def serialize(items: list[Finding] | list[PostureFinding]) -> list[dict[str, object]]:
-        return [{k: v for k, v in asdict(f).items() if k not in _EXCLUDED} for f in items]
+        return [{k: v for k, v in asdict(f).items() if k not in _JSON_EXCLUDED_FIELDS} for f in items]
 
     data = {
         "findings": serialize(rest),
@@ -553,21 +555,20 @@ def _cve_cells_html(cve: CveDetail | None) -> str:
 def _table_html(findings: list[Finding]) -> str:
     """Render the regular findings table (header + rows, including the sortable Third-party column)."""
     esc = _html.escape
-    rows = []
-    for f in findings:
-        rows.append(
-            "<tr>"
-            f'<td data-sort="{severity_rank(f.severity)}" '
-            f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
-            f"<td>{esc(f.finding_type)}</td>"
-            f'<td data-sort="{1 if f.third_party else 0}">{"yes" if f.third_party else "no"}</td>'
-            f"<td>{f.confidence:.1f}</td>"
-            f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
-            f"<td>{esc(f.detail)}</td>"
-            f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
-            f"<td>{esc(f.risk)}</td>"
-            f"<td>{_references_html(f.references)}</td>" + _cve_cells_html(f.cve) + "</tr>"
-        )
+    rows = [
+        "<tr>"
+        f'<td data-sort="{severity_rank(f.severity)}" '
+        f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
+        f"<td>{esc(f.finding_type)}</td>"
+        f'<td data-sort="{1 if f.third_party else 0}">{"yes" if f.third_party else "no"}</td>'
+        f"<td>{f.confidence:.1f}</td>"
+        f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
+        f"<td>{esc(f.detail)}</td>"
+        f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
+        f"<td>{esc(f.risk)}</td>"
+        f"<td>{_references_html(f.references)}</td>" + _cve_cells_html(f.cve) + "</tr>"
+        for f in findings
+    ]
     return (
         "<table>\n<thead><tr>"
         "<th>Severity</th><th>Type</th><th>Third-party</th><th>Confidence</th><th>Location</th>"
@@ -585,15 +586,10 @@ def _posture_table_html(findings: list[PostureFinding]) -> str:
     confidence to rank by, so the table is static markup.
     """
     esc = _html.escape
-    rows = []
-    for f in findings:
-        rows.append(
-            "<tr>"
-            f"<td>{esc(f.finding_type)}</td>"
-            f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
-            f"<td>{esc(f.detail)}</td>"
-            "</tr>"
-        )
+    rows = [
+        f'<tr><td>{esc(f.finding_type)}</td><td style="word-wrap: anywhere;">{esc(f.location)}</td><td>{esc(f.detail)}</td></tr>'
+        for f in findings
+    ]
     return (
         "<table>\n<thead><tr><th>Type</th><th>Location</th><th>Detail</th></tr></thead>\n<tbody>\n"
         + "\n".join(rows)
@@ -604,15 +600,14 @@ def _posture_table_html(findings: list[PostureFinding]) -> str:
 def _libraries_table_html(libraries: Sequence[Library]) -> str:
     """Render the JS library inventory table: static Name/Version/Source rows."""
     esc = _html.escape
-    rows = []
-    for lib in libraries:
-        rows.append(
-            "<tr>"
-            f"<td>{esc(lib.name)}</td>"
-            f"<td>{esc(lib.version)}</td>"
-            f'<td style="word-wrap: anywhere;"><a href="{esc(lib.source_url)}">{esc(lib.source_url)}</a></td>'
-            "</tr>"
-        )
+    rows = [
+        "<tr>"
+        f"<td>{esc(lib.name)}</td>"
+        f"<td>{esc(lib.version)}</td>"
+        f'<td style="word-wrap: anywhere;"><a href="{esc(lib.source_url)}">{esc(lib.source_url)}</a></td>'
+        "</tr>"
+        for lib in libraries
+    ]
     return (
         "<table>\n<thead><tr><th>Name</th><th>Version</th><th>Source</th></tr></thead>\n<tbody>\n"
         + "\n".join(rows)
@@ -679,7 +674,7 @@ def render_html(findings: list[Finding | PostureFinding], url: str, libraries: S
 def render_report(
     findings: list[Finding | PostureFinding],
     *,
-    format: str,
+    output_format: str,
     console: Console,
     url: str,
     libraries: Sequence[Library] = (),
@@ -696,16 +691,16 @@ def render_report(
     :func:`wess.core.scanner.libraries.identify_libraries`) — reported
     alongside the findings in every format, never mixed into them.
     """
-    if format == "console":
+    if output_format == "console":
         render_console(findings, console, libraries)
         return None
-    if format == "csv":
+    if output_format == "csv":
         return render_csv(findings, libraries)
-    if format == "json":
+    if output_format == "json":
         return render_json(findings, libraries)
-    if format == "html":
+    if output_format == "html":
         return render_html(findings, url, libraries)
-    raise ValueError(f"unknown output format: {format!r}")
+    raise ValueError(f"unknown output format: {output_format!r}")
 
 
 __all__ = ["render_console", "render_csv", "render_html", "render_json", "render_report"]

@@ -8,7 +8,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from playwright.async_api import Browser, BrowserContext, Cookie, Page, Playwright, TimeoutError, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Cookie,
+    Page,
+    Playwright,
+    async_playwright,
+)
+from playwright.async_api import (
+    TimeoutError as PlaywrightTimeoutError,
+)
 
 from wess.config.models import ScanConfig
 from wess.utils.logging import get_logger
@@ -59,7 +69,7 @@ class BrowserController:
         await page.goto(url, wait_until="load")
         try:
             await page.wait_for_load_state("networkidle")
-        except TimeoutError:
+        except PlaywrightTimeoutError:
             log.warning("networkidle not reached; continuing with partial state")
 
     async def title(self) -> str:

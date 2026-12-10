@@ -89,9 +89,7 @@ def validate_js_pattern(pattern: str, field: str) -> None:
     Raises ``ValueError`` with a clear message identifying the offending
     construct and the config field it came from.
     """
-    p = pattern
-    if p.startswith("(?i)"):
-        p = p[4:]
+    p = pattern.removeprefix("(?i)")
     if _PYTHON_NAMED_GROUP.search(p):
         raise ValueError(
             f"Pattern in '{field}' uses Python-only named groups (?P<name>). Use JS-compatible syntax instead: (?<name>...)."

@@ -33,6 +33,7 @@ return nothing (PLAN §3.4).
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -305,14 +306,14 @@ class VulnMatcher:
             return []
         try:
             rows = self._db.lookup_cves(product, fp.version)
-        except Exception as e:  # corrupt/locked DB: degrade to no CVE findings
+        except sqlite3.Error as e:  # corrupt/locked DB: degrade to no CVE findings
             log.warning("CVE lookup failed for %s/%s: %s", fp.product, fp.version, e)
             return []
         if not rows:
             # No exact match: check for adjacent-version (±1 patch) hits.
             return self._adjacent_findings(record, fp, product)
         rows.sort(key=lambda r: (severity_rank(_severity_for(r)), -(r.cvss_score or 0)))
-        findings = [
+        return [
             Finding(
                 finding_type="cve_match",
                 severity=_severity_for(row),
@@ -328,14 +329,13 @@ class VulnMatcher:
             )
             for row in rows
         ]
-        return findings
 
     def _adjacent_findings(self, record: NetworkRecord, fp: _Fingerprint, product: str) -> list[Finding]:
         if self._db is None:
             return []
         try:
             rows = self._db.lookup_product(product)
-        except Exception as e:
+        except sqlite3.Error as e:
             log.warning("CVE product lookup failed for %s: %s", product, e)
             return []
         return [
@@ -385,7 +385,7 @@ class VulnMatcher:
             product = f"npm/{lib.name}"
             try:
                 rows = self._db.lookup_cves(product, lib.version)
-            except Exception as e:  # corrupt/locked DB: degrade to no CVE findings
+            except sqlite3.Error as e:  # corrupt/locked DB: degrade to no CVE findings
                 log.warning("CVE lookup failed for %s/%s: %s", product, lib.version, e)
                 continue
             if not rows:
@@ -451,7 +451,7 @@ def open_cve_db(db_path: Path) -> CveDatabase | None:
         return None
     try:
         return CveDatabase(db_path)
-    except Exception as e:  # any sqlite failure degrades to no CVE data
+    except (OSError, sqlite3.Error) as e:  # any sqlite/FS failure degrades to no CVE data
         log.warning("CVE cache at %s is unusable (%s); CVE lookups disabled", db_path, e)
         return None
 

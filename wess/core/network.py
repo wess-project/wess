@@ -27,7 +27,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from playwright.async_api import Page, Request, Response
+from playwright.async_api import Error, Page, Request, Response
 
 from wess.config.models import NetworkEngine
 from wess.utils.logging import get_logger
@@ -169,7 +169,7 @@ class NetworkInterceptor:
             return
         try:
             pending.response_header_list = [{"name": h["name"], "value": h["value"]} for h in await response.headers_array()]
-        except Exception:
+        except Error:
             # headers_array() can fail if the response was closed early;
             # the dict form is still available.
             pending.response_header_list = [{"name": k, "value": v} for k, v in pending.response_headers.items()]
@@ -198,7 +198,7 @@ class NetworkInterceptor:
         content_type = response.headers.get("content-type", "")
         try:
             body = await response.body()
-        except Exception as e:
+        except Error as e:
             log.debug("body capture failed for %s: %s", response.request.url, e)
             return ""
         if _is_binary(content_type, self._binary_prefixes, self._binary_exact):

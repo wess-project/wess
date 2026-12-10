@@ -650,28 +650,28 @@ class TestOsvProvenance:
 class TestRenderReport:
     def test_console_returns_none(self) -> None:
         console = make_console()
-        result = render_report([make_finding()], format="console", console=console, url="https://x.com")
+        result = render_report([make_finding()], output_format="console", console=console, url="https://x.com")
         assert result is None
         assert "1 finding(s)" in console.export_text()
 
     def test_csv_returns_string(self) -> None:
-        result = render_report([make_finding()], format="csv", console=make_console(), url="https://x.com")
+        result = render_report([make_finding()], output_format="csv", console=make_console(), url="https://x.com")
         assert result is not None
         assert "finding_type" in result
 
     def test_json_returns_string(self) -> None:
-        result = render_report([make_finding()], format="json", console=make_console(), url="https://x.com")
+        result = render_report([make_finding()], output_format="json", console=make_console(), url="https://x.com")
         assert result is not None
         json.loads(result)
 
     def test_html_returns_string(self) -> None:
-        result = render_report([make_finding()], format="html", console=make_console(), url="https://x.com")
+        result = render_report([make_finding()], output_format="html", console=make_console(), url="https://x.com")
         assert result is not None
         assert "<!DOCTYPE html>" in result
 
     def test_unknown_format_raises(self) -> None:
         with pytest.raises(ValueError, match="unknown output format"):
-            render_report([], format="xml", console=make_console(), url="https://x.com")
+            render_report([], output_format="xml", console=make_console(), url="https://x.com")
 
     def test_output_formats_tuple(self) -> None:
         assert OUTPUT_FORMATS == ("console", "csv", "json", "html")
@@ -679,9 +679,9 @@ class TestRenderReport:
     def test_libraries_reach_every_renderer(self) -> None:
         libs = [make_library()]
         console = make_console()
-        render_report([], format="console", console=console, url="https://x.com", libraries=libs)
+        render_report([], output_format="console", console=console, url="https://x.com", libraries=libs)
         assert "JavaScript Libraries (1)" in console.export_text()
         for fmt in ("csv", "json", "html"):
-            result = render_report([], format=fmt, console=console, url="https://x.com", libraries=libs)
+            result = render_report([], output_format=fmt, console=console, url="https://x.com", libraries=libs)
             assert result is not None
             assert "jquery" in result

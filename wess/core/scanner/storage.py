@@ -160,7 +160,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from playwright.async_api import Page
+from playwright.async_api import Error, Page
 
 from wess.config.defaults import read_text
 from wess.config.models import NetworkEngine, PostureEngine, ProbeLimits, RiskMapping, SecretPatterns, StorageConfig
@@ -229,7 +229,7 @@ async def script_cookie_names(page: Page) -> list[str]:
     """
     try:
         names = await page.evaluate(_SCRIPT_COOKIE_NAMES_JS)
-    except Exception as e:
+    except Error as e:
         log.debug("script cookie read failed: %s", e)
         return []
     return [str(name) for name in names] if isinstance(names, list) else []
@@ -366,18 +366,18 @@ def audit_cookies(
         # (Python side — cookie values never enter the page): alg=none /
         # expired / sensitive-claim signals, the same engine as the
         # storage probes' in-browser analyzeJwt.
-        for match in matcher.analyze_jwt(value, clock):
-            findings.append(
-                _finding(
-                    finding_type=match.finding_type,
-                    severity=match.severity,
-                    confidence=match.confidence,
-                    location=location,
-                    detail=f"{match.detail} ({provenance})",
-                    value_preview=match.value_preview,
-                    matched_pattern=match.matched_pattern,
-                )
+        findings.extend(
+            _finding(
+                finding_type=match.finding_type,
+                severity=match.severity,
+                confidence=match.confidence,
+                location=location,
+                detail=f"{match.detail} ({provenance})",
+                value_preview=match.value_preview,
+                matched_pattern=match.matched_pattern,
             )
+            for match in matcher.analyze_jwt(value, clock)
+        )
 
         if not storage_cfg.cookie_check_flags:
             continue
@@ -626,8 +626,7 @@ def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
     matcher_js = read_text(_MATCHER_JS_PATH, label="Matcher script", cached=True)
     matcher_body = matcher_js.replace("module.exports = { buildMatcher };", "").strip()
     probe_js = read_text(probe_js_path, label=probe_label, cached=True).strip()
-    if probe_js.endswith(";"):
-        probe_js = probe_js[:-1]
+    probe_js = probe_js.removesuffix(";")
     return probe_js.replace("__MATCHER_BODY__", matcher_body)
 
 
@@ -661,9 +660,7 @@ def build_posture_probe_script() -> str:
     match no secrets, so the asset is read straight and its trailing ``;``
     stripped, like every other probe asset."""
     script = read_text(_POSTURE_PROBE_JS_PATH, label="Posture probe script", cached=True).strip()
-    if script.endswith(";"):
-        script = script[:-1]
-    return script
+    return script.removesuffix(";")
 
 
 def build_quota_probe_script() -> str:
@@ -672,9 +669,7 @@ def build_quota_probe_script() -> str:
     straight and its trailing ``;`` stripped, like every other probe
     asset."""
     script = read_text(_QUOTA_PROBE_JS_PATH, label="Quota probe script", cached=True).strip()
-    if script.endswith(";"):
-        script = script[:-1]
-    return script
+    return script.removesuffix(";")
 
 
 #: The escape surfaces (the plan's "where stored data escapes" scope):
@@ -768,7 +763,7 @@ async def _run_frame_probe(
         seen_origins.add(origin)
         try:
             result = await frame.evaluate(f"({script})({args})")
-        except Exception as e:
+        except Error as e:
             # Detached frame, navigation in flight, or an opaque origin.
             log.debug("%s probe skipped frame %s: %s", surface_label, frame.url, e)
             continue

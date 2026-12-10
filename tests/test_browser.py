@@ -166,13 +166,17 @@ class TestStop:
 
     async def test_context_manager_closes_on_exception(self) -> None:
         factory, playwright, browser, context, _ = make_mock_stack()
-        with (
-            patch("wess.core.browser.async_playwright", return_value=factory),
-            pytest.raises(ValueError),
-        ):
+
+        async def start_then_raise() -> None:
             async with BrowserController() as ctrl:
                 await ctrl.start(load_config(None, {"target_url": "https://example.com"}))
                 raise ValueError("boom")
+
+        with (
+            patch("wess.core.browser.async_playwright", return_value=factory),
+            pytest.raises(ValueError, match="boom"),
+        ):
+            await start_then_raise()
         context.close.assert_awaited_once()
         browser.close.assert_awaited_once()
         playwright.stop.assert_awaited_once()
