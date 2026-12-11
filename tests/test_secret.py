@@ -210,6 +210,16 @@ class TestDropLowConfidence:
         findings = [make_finding(severity="medium", confidence=0.6)]
         assert len(drop_low_confidence(findings, 0.6)) == 1
 
+    def test_threshold_above_every_confidence_drops_all(self) -> None:
+        # The config allows thresholds up to 1.0 but the engine never emits
+        # it: a 1.0 threshold empties the report.
+        findings = [
+            make_finding(confidence=0.9),
+            make_finding(confidence=0.5),
+            make_finding(confidence=0.3),
+        ]
+        assert drop_low_confidence(findings, 1.0) == []
+
 
 class TestNormalizeSeverity:
     """CVE-cache severity labels mapped onto the canonical report scale."""

@@ -9,15 +9,19 @@ import re
 from typing import Any
 
 import pytest
-from helpers import make_console, make_finding
+from helpers import ENGINE_CONFIG, make_console, make_finding
 from rich.console import Console
 
 from wess.config.models import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
-from wess.core.report import render_console, render_csv, render_html, render_json, render_report
+from wess.core.report import confidence_label, render_console, render_csv, render_html, render_json, render_report
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding
+
+#: The shipped engine band table — what the human-facing renderers receive
+#: unless a test overrides it.
+BANDS = ENGINE_CONFIG.confidence_bands
 
 
 def make_posture_finding(
@@ -67,10 +71,47 @@ def make_cve(**overrides: Any) -> CveDetail:
     return CveDetail(**kwargs)
 
 
+class TestConfidenceLabel:
+    """The score -> band-label mapping the human-facing reports render."""
+
+    def test_shipped_band_floors_are_inclusive(self) -> None:
+        assert confidence_label(0.9, BANDS) == "high"
+        assert confidence_label(0.8, BANDS) == "high"  # at the floor: high
+        assert confidence_label(0.79, BANDS) == "medium"
+        assert confidence_label(0.5, BANDS) == "medium"  # at the floor: medium
+        assert confidence_label(0.49, BANDS) == "low"
+        assert confidence_label(0.3, BANDS) == "low"
+
+    def test_score_below_every_floor_takes_the_lowest_band(self) -> None:
+        bands = {"likely": 0.5, "maybe": 0.3}
+        assert confidence_label(0.8, bands) == "likely"
+        assert confidence_label(0.4, bands) == "maybe"
+        assert confidence_label(0.1, bands) == "maybe"  # below every floor
+
+    def test_mapping_order_is_irrelevant(self) -> None:
+        # The YAML file may list bands in any order (tooling may sort
+        # keys): matching is by floor, not by position.
+        bands = {"maybe": 0.3, "likely": 0.5}
+        assert confidence_label(0.8, bands) == "likely"
+        assert confidence_label(0.4, bands) == "maybe"
+        assert confidence_label(0.1, bands) == "maybe"
+
+    def test_console_renders_configured_labels(self) -> None:
+        console = make_console()
+        render_console([make_finding(confidence=0.6)], console, bands={"certain": 0.6, "uncertain": 0.0})
+        assert "confidence certain" in console.export_text()
+
+    def test_html_cell_keeps_the_score_as_its_sort_key(self) -> None:
+        # The label is display-only; the cell's data-sort carries the numeric
+        # score, so the column's sort order survives the label swap.
+        html = render_html([make_finding(confidence=0.6)], "https://example.com", bands={"certain": 0.6, "uncertain": 0.0})
+        assert '<td data-sort="0.6">certain</td>' in html
+
+
 class TestRenderConsole:
     def test_prints_findings(self) -> None:
         console = make_console()
-        render_console([make_finding()], console)
+        render_console([make_finding()], console, bands=BANDS)
         text = console.export_text()
         assert "1 finding(s)" in text
         assert "HIGH" in text
@@ -80,43 +121,54 @@ class TestRenderConsole:
         assert "risk:" in text
         assert "A live secret value was exposed" in text
 
+    def test_confidence_printed(self) -> None:
+        # The finding line shows the band label, not the raw score — the
+        # surface human readers triage on.  A second value pins the label
+        # tracks the finding rather than a fixed word.
+        console = make_console()
+        render_console([make_finding()], console, bands=BANDS)
+        assert "confidence high" in console.export_text()
+        console = make_console()
+        render_console([make_finding(confidence=0.4)], console, bands=BANDS)
+        assert "confidence low" in console.export_text()
+
     def test_empty_findings(self) -> None:
         console = make_console()
-        render_console([], console)
+        render_console([], console, bands=BANDS)
         assert "No security findings detected" in console.export_text()
 
     def test_severity_colors(self) -> None:
         console = make_console()
-        render_console([make_finding(severity="critical")], console)
+        render_console([make_finding(severity="critical")], console, bands=BANDS)
         assert "CRITICAL" in console.export_text()
 
     def test_references_printed(self) -> None:
         console = make_console()
         f = make_finding(references=("https://nvd.nist.gov/vuln/detail/CVE-2024-0001",))
-        render_console([f], console)
+        render_console([f], console, bands=BANDS)
         text = console.export_text()
         assert "refs:" in text
         assert "https://nvd.nist.gov/vuln/detail/CVE-2024-0001" in text
 
     def test_no_refs_line_without_references(self) -> None:
         console = make_console()
-        render_console([make_finding()], console)
+        render_console([make_finding()], console, bands=BANDS)
         assert "refs:" not in console.export_text()
 
     def test_third_party_marker_printed(self) -> None:
         console = make_console()
-        render_console([make_finding(third_party=True)], console)
+        render_console([make_finding(third_party=True)], console, bands=BANDS)
         assert "(third-party domain)" in console.export_text()
 
     def test_no_third_party_marker_when_first_party(self) -> None:
         console = make_console()
-        render_console([make_finding()], console)
+        render_console([make_finding()], console, bands=BANDS)
         assert "third-party" not in console.export_text()
 
     def test_cve_summary_line(self) -> None:
         console = Console(record=True, file=None, width=400)
         f = make_finding(finding_type="cve_match", cve=make_cve())
-        render_console([f], console)
+        render_console([f], console, bands=BANDS)
         text = console.export_text()
         assert "cve:" in text
         assert "CVE-2024-0099" in text
@@ -139,7 +191,7 @@ class TestRenderConsole:
             version_min="",
             version_max="",
         )
-        render_console([make_finding(finding_type="cve_match", cve=cve)], console)
+        render_console([make_finding(finding_type="cve_match", cve=cve)], console, bands=BANDS)
         text = console.export_text()
         assert "cve: CVE-2024-0099  ·  feed=nvd+github-advisory  ·  product=Apache HTTP Server" in text
         for absent in ("EPSS", "percentile", "published", "vector", "affected", "GHSA"):
@@ -147,13 +199,13 @@ class TestRenderConsole:
 
     def test_no_cve_line_without_detail(self) -> None:
         console = make_console()
-        render_console([make_finding()], console)
+        render_console([make_finding()], console, bands=BANDS)
         assert "cve:" not in console.export_text()
 
     def test_posture_findings_separate_section(self) -> None:
         posture = make_posture_finding()
         console = make_console()
-        render_console([make_finding(), posture], console)
+        render_console([make_finding(), posture], console, bands=BANDS)
         text = console.export_text()
         assert "1 finding(s)" in text
         assert "Posture Findings (1)" in text
@@ -166,7 +218,7 @@ class TestRenderConsole:
     def test_posture_only_renders_posture_section(self) -> None:
         posture = make_posture_finding()
         console = make_console()
-        render_console([posture], console)
+        render_console([posture], console, bands=BANDS)
         text = console.export_text()
         assert "Posture Findings (1)" in text
         assert "1 finding(s)" not in text
@@ -178,7 +230,7 @@ class TestRenderConsole:
 
     def test_libraries_section(self) -> None:
         console = make_console()
-        render_console([make_finding()], console, libraries=[make_library()])
+        render_console([make_finding()], console, libraries=[make_library()], bands=BANDS)
         text = console.export_text()
         assert "JavaScript Libraries (1)" in text
         # The inventory renders below the findings, never mixed into them.
@@ -189,7 +241,7 @@ class TestRenderConsole:
 
     def test_libraries_without_findings(self) -> None:
         console = make_console()
-        render_console([], console, libraries=[make_library()])
+        render_console([], console, libraries=[make_library()], bands=BANDS)
         text = console.export_text()
         assert "JavaScript Libraries (1)" in text
         assert "1 finding(s)" not in text
@@ -430,7 +482,7 @@ class TestRenderJson:
 
 class TestRenderHtml:
     def test_contains_table_with_findings(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert "<table>" in html
         assert "HIGH" in html
         assert "secret_value" in html
@@ -440,14 +492,22 @@ class TestRenderHtml:
         assert "<th>Risk</th>" in html
         assert "A live secret value was exposed" in html
 
+    def test_confidence_column_and_cells(self) -> None:
+        # The Confidence column shows the band label; the cell keeps the
+        # numeric score as its sort key so column sorting stays numeric.
+        html = render_html([make_finding(), make_finding(confidence=0.4)], "https://example.com", bands=BANDS)
+        assert "<th>Confidence</th>" in html
+        assert '<td data-sort="0.9">high</td>' in html
+        assert '<td data-sort="0.4">low</td>' in html
+
     def test_sort_and_search_controls_present(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert 'id="wess-search"' in html
         assert 'id="wess-status"' in html
         assert "<script>" in html
 
     def test_script_is_inline_only(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert "<script src" not in html.lower()
         assert "<script>" in html
         # Sorting and filtering read the rendered cells, so the script must not
@@ -460,13 +520,14 @@ class TestRenderHtml:
         html = render_html(
             [make_finding(severity="info"), make_finding(severity="critical")],
             "https://example.com",
+            bands=BANDS,
         )
         # Each severity cell advertises the rank JS sorts on, so an ascending
         # severity sort ranks like sort_findings (critical first), not A-Z.
         assert re.findall(r'<td data-sort="(\d+)" style', html) == ["4", "0"]
 
     def test_empty_findings(self) -> None:
-        html = render_html([], "https://example.com")
+        html = render_html([], "https://example.com", bands=BANDS)
         assert "No security findings detected" in html
         assert "<table>" not in html
         assert 'id="wess-search"' not in html
@@ -474,12 +535,12 @@ class TestRenderHtml:
 
     def test_html_escaping(self) -> None:
         f = make_finding(location="<script>alert(1)</script>")
-        html = render_html([f], "https://example.com")
+        html = render_html([f], "https://example.com", bands=BANDS)
         assert "<script>alert(1)</script>" not in html
         assert "&lt;script&gt;" in html
 
     def test_self_contained(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert html.startswith("<!DOCTYPE html>")
         assert "</html>" in html
         # No external resources
@@ -487,20 +548,20 @@ class TestRenderHtml:
         assert 'href="http' not in html.replace('href="https://example.com"', "")
 
     def test_severity_colors_present(self) -> None:
-        html = render_html([make_finding(severity="critical")], "https://example.com")
+        html = render_html([make_finding(severity="critical")], "https://example.com", bands=BANDS)
         assert "#dc2626" in html  # critical red
 
     def test_pattern_column_excluded(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert "<th>Pattern</th>" not in html
         assert "AKIA[A-Z0-9]{16}" not in html
 
     def test_source_column_excluded(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert "<th>Source</th>" not in html
 
     def test_third_party_column(self) -> None:
-        html = render_html([make_finding(third_party=True), make_finding()], "https://example.com")
+        html = render_html([make_finding(third_party=True), make_finding()], "https://example.com", bands=BANDS)
         assert "<th>Third-party</th>" in html
         # Yes/no cells carry numeric sort keys so the table script orders
         # third-party findings together.
@@ -516,7 +577,7 @@ class TestRenderHtml:
                 "https://sec.example/details/CVE-2020-1234",
             )
         )
-        html = render_html([f], "https://example.com")
+        html = render_html([f], "https://example.com", bands=BANDS)
         assert "<th>References</th>" in html
         # Known feed sources carry their bracketed prefix …
         assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2024-0001">[NVD] CVE-2024-0001</a>' in html
@@ -526,12 +587,12 @@ class TestRenderHtml:
         assert '<a href="https://sec.example/details/CVE-2020-1234">CVE-2020-1234</a>' in html
 
     def test_references_empty_placeholder(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         assert "<th>References</th>" in html
         assert "<td>—</td></tr>" in html  # references cell placeholder, no links
 
     def test_cve_columns_in_header(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         for column in (
             "<th>CVE</th>",
             "<th>Product</th>",
@@ -546,7 +607,7 @@ class TestRenderHtml:
 
     def test_cve_cells_populated(self) -> None:
         f = make_finding(finding_type="cve_match", cve=make_cve())
-        html = render_html([f], "https://example.com")
+        html = render_html([f], "https://example.com", bands=BANDS)
         assert "<td>CVE-2024-0099<br>GHSA-aaaa-bbbb-cccc</td>" in html
         assert "<td>Apache HTTP Server</td>" in html
         assert "&gt;=2.4.0 &lt;2.4.50" in html
@@ -559,13 +620,13 @@ class TestRenderHtml:
         assert "<td>2024-02-01</td>" in html
 
     def test_cve_cells_placeholder_without_detail(self) -> None:
-        html = render_html([make_finding()], "https://example.com")
+        html = render_html([make_finding()], "https://example.com", bands=BANDS)
         # References plus the eight CVE columns collapse to em-dash placeholders.
         assert "<td>—</td>" * 9 + "</tr>" in html
 
     def test_posture_section_separate_table(self) -> None:
         posture = make_posture_finding()
-        html = render_html([make_finding(), posture], "https://example.com")
+        html = render_html([make_finding(), posture], "https://example.com", bands=BANDS)
         assert "<h2>Posture Findings</h2>" in html
         # Two tables: the findings table and the separate posture table.
         assert html.count("<table>") == 2
@@ -575,15 +636,16 @@ class TestRenderHtml:
         assert "<th>Type</th><th>Location</th><th>Detail</th></tr></thead>" in html
         assert html.count("<th>Severity</th>") == 1
         assert html.count("<th>Risk</th>") == 1
-        # Sortable cells live in the regular table only: the severity rank and
-        # the third-party flag; the posture table stays static.
-        assert html.count("<td data-sort=") == 2
+        # Sortable cells live in the regular table only: the severity rank,
+        # the third-party flag, and the confidence score key; the posture
+        # table stays static.
+        assert html.count("<td data-sort=") == 3
         # The meta count covers the regular findings only.
         assert "&mdash; 1 finding(s)" in html
 
     def test_posture_only_renders_static_section(self) -> None:
         posture = make_posture_finding()
-        html = render_html([posture], "https://example.com")
+        html = render_html([posture], "https://example.com", bands=BANDS)
         assert "<h2>Posture Findings</h2>" in html
         assert html.count("<table>") == 1
         assert "<th>Severity</th>" not in html
@@ -593,13 +655,13 @@ class TestRenderHtml:
         assert "<script>" not in html
 
     def test_libraries_section_separate_table(self) -> None:
-        html = render_html([make_finding()], "https://example.com", libraries=[make_library()])
+        html = render_html([make_finding()], "https://example.com", libraries=[make_library()], bands=BANDS)
         assert "<h2>JavaScript Libraries</h2>" in html
         assert "<th>Name</th><th>Version</th><th>Source</th>" in html
         assert "jquery" in html
         assert "cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js" in html
-        # The inventory table stays static: no sort ranks leak into it.
-        assert html.count("<td data-sort=") == 2
+        # The inventory table stays static: no sort keys leak into it.
+        assert html.count("<td data-sort=") == 3
 
 
 class TestOsvProvenance:
@@ -627,7 +689,7 @@ class TestOsvProvenance:
 
     def test_console_shows_feed_and_osv_reference(self) -> None:
         console = Console(record=True, file=None, width=400)
-        render_console([self.make_osv_finding()], console)
+        render_console([self.make_osv_finding()], console, bands=BANDS)
         text = console.export_text()
         assert "feed=nvd+osv" in text
         assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in text
@@ -643,35 +705,35 @@ class TestOsvProvenance:
         assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in data["references"]
 
     def test_html_links_osv_reference(self) -> None:
-        html = render_html([self.make_osv_finding()], "https://example.com")
+        html = render_html([self.make_osv_finding()], "https://example.com", bands=BANDS)
         assert '<a href="https://osv.dev/vulnerability/PYSEC-2024-0099">[OSV] PYSEC-2024-0099</a>' in html
 
 
 class TestRenderReport:
     def test_console_returns_none(self) -> None:
         console = make_console()
-        result = render_report([make_finding()], output_format="console", console=console, url="https://x.com")
+        result = render_report([make_finding()], output_format="console", console=console, url="https://x.com", bands=BANDS)
         assert result is None
         assert "1 finding(s)" in console.export_text()
 
     def test_csv_returns_string(self) -> None:
-        result = render_report([make_finding()], output_format="csv", console=make_console(), url="https://x.com")
+        result = render_report([make_finding()], output_format="csv", console=make_console(), url="https://x.com", bands=BANDS)
         assert result is not None
         assert "finding_type" in result
 
     def test_json_returns_string(self) -> None:
-        result = render_report([make_finding()], output_format="json", console=make_console(), url="https://x.com")
+        result = render_report([make_finding()], output_format="json", console=make_console(), url="https://x.com", bands=BANDS)
         assert result is not None
         json.loads(result)
 
     def test_html_returns_string(self) -> None:
-        result = render_report([make_finding()], output_format="html", console=make_console(), url="https://x.com")
+        result = render_report([make_finding()], output_format="html", console=make_console(), url="https://x.com", bands=BANDS)
         assert result is not None
         assert "<!DOCTYPE html>" in result
 
     def test_unknown_format_raises(self) -> None:
         with pytest.raises(ValueError, match="unknown output format"):
-            render_report([], output_format="xml", console=make_console(), url="https://x.com")
+            render_report([], output_format="xml", console=make_console(), url="https://x.com", bands=BANDS)
 
     def test_output_formats_tuple(self) -> None:
         assert OUTPUT_FORMATS == ("console", "csv", "json", "html")
@@ -679,9 +741,9 @@ class TestRenderReport:
     def test_libraries_reach_every_renderer(self) -> None:
         libs = [make_library()]
         console = make_console()
-        render_report([], output_format="console", console=console, url="https://x.com", libraries=libs)
+        render_report([], output_format="console", console=console, url="https://x.com", libraries=libs, bands=BANDS)
         assert "JavaScript Libraries (1)" in console.export_text()
         for fmt in ("csv", "json", "html"):
-            result = render_report([], output_format=fmt, console=console, url="https://x.com", libraries=libs)
+            result = render_report([], output_format=fmt, console=console, url="https://x.com", libraries=libs, bands=BANDS)
             assert result is not None
             assert "jquery" in result

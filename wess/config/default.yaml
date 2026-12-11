@@ -88,7 +88,7 @@ storage:
 cli:
   scan:
     output_format: console  # one of: console, csv, json, html
-    min_confidence: 0.0  # drop findings below this confidence (0.0-1.0) from the report
+    min_confidence: low  # confidence band to keep and above (engine confidence_bands label)
   sync_cache:
     source: all  # CVE feeds: nvd, github-advisory, osv, all
     fresh: false  # true: ignore the stored checkpoint (full re-sync)

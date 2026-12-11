@@ -137,10 +137,40 @@ wess/
 
 ## Prerequisites
 
-- **Python ≥ 3.12** (managed by [uv](https://docs.astral.sh/uv/))
-- **Node.js** (for the JS matcher tests, ESLint, Prettier)
-- **GNU Make** (for the `Makefile` targets)
-- Chromium (installed automatically via Playwright)
+**Runtime** — everything needed to run `wess`:
+
+- **Python ≥ 3.12** (`requires-python` in `pyproject.toml`). CPython
+  also ships the `sqlite3` module the CVE cache uses — no separate
+  database server to install.
+- **[uv](https://docs.astral.sh/uv/)** — creates the virtualenv
+  (`uv sync`), resolves dependencies, and runs every tool
+  (`uv run pytest`, `uv run ruff`, `uv run wess …`, `uv audit`).
+- **Chromium** — installed once via Playwright
+  (`uv run playwright install chromium`); wess drives it headless.
+
+**Development** — tests, linting, formatting, security audits:
+
+- **Node.js ≥ 20.19** (22.13+ or 24+ also fine; npm is bundled) — the
+  JS matcher/probe tests run directly on Node (`make test-js`), and
+  ESLint 10 (`make lint-js`) requires `^20.19.0 || ^22.13.0 || >=24`;
+  Prettier works on much older versions, so ESLint is the binding
+  constraint.
+- **GNU Make** — the `Makefile` targets (`test`, `lint`, `format`,
+  `dead-code`, `audit`, `setup`, `serve-example`); the targets assume
+  a POSIX shell.
+- **Docker** — `make audit` and `make setup` run gitleaks and
+  osv-scanner as prebuilt containers (`ghcr.io/gitleaks/gitleaks`,
+  `ghcr.io/google/osv-scanner`).
+
+**Network access** is needed for the one-time installs (`uv sync`,
+`playwright install chromium`, `npm install`) and for
+`wess sync-cache` (NVD, GitHub Advisory, OSV feeds). The scan itself
+needs no network — the CVE cache only adds offline CVE lookups (a scan
+proceeds without it when the cache DB does not exist).
+
+Go is **not** a prerequisite: the security tools written in Go
+(gitleaks, osv-scanner) run here as Docker images — nothing in the
+repository builds or shells out to a Go toolchain.
 
 ## Setup
 
@@ -207,27 +237,27 @@ Wess scanning http://localhost:8000
   ✓ Page loaded: wess example — every risk_mapping finding type
 
 52 finding(s)
-  HIGH     secret_value at appSettings.deployBlob (confidence 0.9)
-  HIGH     cve_match at http://localhost:8000/ (confidence 0.9)
+  HIGH     secret_value at appSettings.deployBlob (confidence high)
+  HIGH     cve_match at http://localhost:8000/ (confidence high)
       Jetty/12.0.9 is affected by CVE-2025-1948 | CVSS 7.5 | HIGH | CWE-400 | ...
       value: Jetty(12.0.9)
-  HIGH     storage_secret at localStorage:frame_ref@http://127.0.0.1:8000 (confidence 0.9) (third-party domain)
+  HIGH     storage_secret at localStorage:frame_ref@http://127.0.0.1:8000 (confidence high) (third-party domain)
       Value matches known secret format
-  HIGH     storage_secret at indexeddb:exampledb/kv/demo_blob (confidence 0.9)
-  HIGH     storage_secret at localStorage:late_ref (confidence 0.9)
+  HIGH     storage_secret at indexeddb:exampledb/kv/demo_blob (confidence high)
+  HIGH     storage_secret at localStorage:late_ref (confidence high)
       Value matches known secret format (lazy second probe: written after the initial snapshot)
-  HIGH     token_analysis at localStorage:jwt_none (confidence 0.9)
+  HIGH     token_analysis at localStorage:jwt_none (confidence high)
   ...
-  MEDIUM   cve_match at http://localhost:8000/static/js/jquery-3.3.1.js (confidence 0.9)
+  MEDIUM   cve_match at http://localhost:8000/static/js/jquery-3.3.1.js (confidence high)
       jquery@3.3.1 is affected by CVE-2019-11358 | CVSS 5.0 | MODERATE | CWE-1321 | fixed in 3.4.0 | ...
-  MEDIUM   cookie_flags at cookie:partitioned_pref (confidence 0.8)
+  MEDIUM   cookie_flags at cookie:partitioned_pref (confidence high)
       Cookie 'partitioned_pref' (localhost/) is CHIPS-partitioned (top-level site http://localhost): sent only within that partition (server-set)
-  MEDIUM   secret_value at runtimeBlob (confidence 0.4)
+  MEDIUM   secret_value at runtimeBlob (confidence low)
       Opaque high-entropy value (H=4.77) under key 'runtimeBlob'
-  MEDIUM   vuln_path at http://localhost:8000/wp-admin (confidence 0.7)
-  INFO     storage_quota at quota:usage (confidence 0.9)
-  INFO     vuln_header at http://localhost:8000/ (confidence 0.8)
-  INFO     secret_placeholder at appSettings.docsSample (confidence 0.3)
+  MEDIUM   vuln_path at http://localhost:8000/wp-admin (confidence medium)
+  INFO     storage_quota at quota:usage (confidence high)
+  INFO     vuln_header at http://localhost:8000/ (confidence high)
+  INFO     secret_placeholder at appSettings.docsSample (confidence low)
 
 Posture Findings (6)
   permission_posture at feature-policy:camera@http://127.0.0.1:8000
@@ -310,11 +340,11 @@ Wess scanning https://example.com
   ✓ Page loaded: Example Domain
 
 2 finding(s)
-  HIGH     secret_value at apiKey (confidence 0.9)
+  HIGH     secret_value at apiKey (confidence high)
       Value matches known secret format
       value: AKIAIOSFODNN7EXAMPLE
       risk: A live secret value (API key, token, or private key) was exposed in the page's JS object graph and can be used directly for unauthorized access.
-  MEDIUM   secret_key at apiKey (confidence 0.5)
+  MEDIUM   secret_key at apiKey (confidence medium)
       Key 'apiKey' matches secret pattern
       value: AKIAIOSFODNN7EXAMPLE
       risk: A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client.
@@ -332,7 +362,7 @@ Scan complete — 1 high, 1 medium
 | `--storage` / `--no-storage` | Run the client-side storage audit (default: on) |
 | `--storage-surface SURFACE` | Storage surface to probe; repeatable, replaces the configured `storage.surfaces` list |
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
-| `--min-confidence F` | Drop findings below this confidence (0.0–1.0) from the report (default: 0.0 — keep everything) |
+| `--min-confidence BAND` | Keep findings at or above this confidence band — an engine `confidence_bands` label (`high`, `medium`, `low`; default: `low` — keep everything) |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
@@ -364,6 +394,12 @@ confidence first. Severity dominates confidence, so a `high` finding at
 confidence 0.7 is listed above a `low` finding at confidence 0.9. Findings
 unknown to the severity scale sort last within their confidence order. All
 four formats list findings in this order.
+
+The console and HTML reports render the score as a band label — `high`,
+`medium`, or `low` under the shipped table — instead of the raw number;
+the score-to-label mapping is engine-managed data in
+`wess/config/engine.yaml`.  CSV and JSON carry the numeric score, and
+ranking and `--min-confidence` always compare scores.
 
 A value that exactly matches a documented placeholder (an engine-managed
 `placeholder_patterns` entry) is demoted to info level (confidence 0.3)

@@ -96,6 +96,49 @@ class TestEngineConfig:
         with pytest.raises(ConfigError, match="entropy_threshold"):
             load_engine_config()
 
+    def test_shipped_confidence_bands(self) -> None:
+        # The human-facing band labels and their floors are engine data:
+        # the shipped table is pinned here so a silent change fails loudly.
+        engine = load_engine_config()
+        assert engine.confidence_bands == {"high": 0.8, "medium": 0.5, "low": 0.0}
+
+    @pytest.mark.parametrize(
+        "bands",
+        [
+            {},  # no band to render
+            {"high": 1.5, "low": 0.0},  # floor above the score scale
+            {"high": 0.8, "low": -0.1},  # floor below the score scale
+            {"high": 0.8, "medium": 0.8},  # equal floors: ambiguous match
+            {"": 0.5},  # blank label
+        ],
+        ids=["empty", "floor-above-scale", "floor-below-scale", "equal-floors", "blank-label"],
+    )
+    def test_invalid_confidence_bands_raise(self, bands: dict[str, float], write_engine_config) -> None:
+        data = load_engine_default_data()
+        data["confidence_bands"] = bands
+        write_engine_config(data)
+        with pytest.raises(ConfigError, match="confidence_bands"):
+            load_engine_config()
+
+    def test_band_order_in_file_is_irrelevant(self, write_engine_config) -> None:
+        # YAML mappings are unordered — tooling may sort keys on a
+        # round-trip — so any key order loads; matching is by floor, not
+        # by position.
+        data = load_engine_default_data()
+        data["confidence_bands"] = {"low": 0.0, "medium": 0.5, "high": 0.8}
+        write_engine_config(data)
+        engine = load_engine_config()
+        assert engine.confidence_bands == {"low": 0.0, "medium": 0.5, "high": 0.8}
+
+    def test_engine_yaml_missing_confidence_bands_raises(self, write_engine_config) -> None:
+        # The band table is part of the engine parity contract: a section
+        # missing from the shipped file is a hard error, not a default.
+        data = load_engine_default_data()
+        del data["confidence_bands"]
+        write_engine_config(data)
+        with pytest.raises(ConfigError, match="confidence_bands"):
+            load_engine_config()
+
 
 class TestAppConfig:
     def test_composes_scan_and_engine(self) -> None:

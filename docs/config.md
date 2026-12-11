@@ -19,14 +19,29 @@ precedence rules and the validation constraints table.
 ## How findings are scored
 
 Every regular finding carries two fixed scores: a **severity** (how much
-impact the finding has) and a **confidence** (how sure the detector is that
-the finding is real).  Both are set per detection rule — the one exception
+impact the finding has) and a **confidence** (how strongly the evidence points
+to a real security problem).  Both are set per detection rule — the one exception
 is entropy-tier confidence, which scales with the measured Shannon entropy
 in two coarse buckets (below) — and every report ranks findings by
 `(severity, confidence)`: severity always dominates, confidence only
 orders findings within one level.  `scan --min-confidence` (config
-`cli.scan.min_confidence`) drops findings below a threshold from the
-report; the ranking of what remains is unchanged.
+`cli.scan.min_confidence`) names an engine confidence band — one of the
+`confidence_bands` labels — and drops findings below that band's floor
+from the report; the ranking of what remains is unchanged.
+
+Confidence ranks findings by how strongly they point to a real, actionable
+problem — not by how mechanically the detector fired.  The two diverge in
+both directions.  A placeholder match is a 100% certain fact — the value is
+exactly a vendor-documented dummy — yet it scores lowest (0.3): certainty of
+detection says nothing about whether the value is a real exposure, and the
+finding stays visible only so a human can confirm.  A stored ``CryptoKey``
+is the mirror case: the ``instanceof`` check is as deterministic as the 0.8
+cookie-flag audit, but whether client-side key storage is a problem depends
+on context — an extractable key is exportable credential material, a
+non-extractable one is recommended practice — so it sits at the suggestive
+tier (0.5).  In short: direct evidence with an unambiguous problem inference
+scores high; solid facts whose relevance a reviewer must confirm score mid;
+indirect signals and known dummies score low.
 
 | Confidence | Meaning | Rules that use it |
 |---|---|---|
@@ -34,7 +49,7 @@ report; the ranking of what remains is unchanged.
 | 0.8 | a deterministic structural check; the strongest entropy evidence | cookie flag violations; server-header product/version fingerprints (`vuln_header`); a strong entropy signal under a credential-like key (`H ≥ entropy_threshold + 1.5`) |
 | 0.7 | a strong heuristic | an expired or sensitive-claim JWT; a suspicious path hit |
 | 0.6 | a moderate heuristic | an entropy signal at its bucket edge: a barely-qualified gated hit (`H < entropy_threshold + 1.5`), or a strong opaque token (`H ≥ entropy_threshold + 1.5`) |
-| 0.5 | a suggestive signal | a credential-bearing key name (`secret_key`) |
+| 0.5 | a suggestive signal | a credential-bearing key name (`secret_key`); a CryptoKey object stored in IndexedDB (`storage_secret` — presence only, key material is never read) |
 | 0.4 | circumstantial evidence | a version adjacent (±1 patch) to a vulnerable CVE range; a barely-qualified opaque token (`H < entropy_threshold + 1.5`) |
 | 0.3 | a known dummy | a value exactly matching an engine-managed placeholder pattern — a vendor-documented example, demoted instead of reported at full confidence |
 
@@ -44,6 +59,18 @@ gated and opaque tiers each pick between a floor and a ceiling bucket at
 reads as a function of it.  Two coarse buckets keep the numbers ordinal,
 and the severity-dominant ordering means the buckets never compete across
 tiers (gated is `high`, opaque `medium`).
+
+Human-facing reports show the score as a band label rather than the raw
+number: the console line reads ``(confidence high)`` and the HTML table's
+Confidence column shows the label (its cell keeps the numeric score as the
+column's sort key).  The label-to-score mapping — which floors make
+``high`` vs ``medium`` vs ``low`` — is maintainer-managed engine data
+(``wess/config/engine.yaml``): a label-to-floor table — the order of keys
+in the file is irrelevant; a finding takes the highest band whose floor it
+reaches (inclusive), and a score below every floor takes the lowest band.
+Machine-readable output keeps the number — CSV and JSON
+carry the score, and ranking, dedup, and ``--min-confidence`` always
+compare scores, never labels.
 
 Posture findings carry no severity or confidence: they are deterministic
 API state, not inferences.
@@ -320,7 +347,7 @@ option you left out.
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. Posture findings (`permission_posture`) are reported as a separate "Posture Findings" set in every format (JSON: a `postureFindings` key beside `findings`; CSV: a second labelled section). |
-| `min_confidence` | float | `0.0` | Findings below this confidence (0.0–1.0) are dropped from the report after sorting; the ranking is unchanged. Flag: `scan --min-confidence`. Posture findings carry no confidence and are never dropped. |
+| `min_confidence` | str | `low` | The confidence band to keep and above — a label from the engine's `confidence_bands` table; findings below that band's floor are dropped from the report after sorting, the ranking unchanged. `low` keeps every finding. Flag: `scan --min-confidence`. Posture findings carry no confidence and are never dropped. |
 
 ### `cli.sync_cache` (`CliSyncCacheSettings`)
 

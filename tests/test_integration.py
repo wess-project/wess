@@ -139,19 +139,30 @@ class TestOrchestratorIntegration:
     async def test_min_confidence_filters_through_the_pipeline(
         self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
     ) -> None:
-        """cli.scan.min_confidence drops low-confidence findings from the report."""
-        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", **{"cli.scan.min_confidence": 0.85})
+        """cli.scan.min_confidence names a band; findings below its floor drop."""
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", **{"cli.scan.min_confidence": "high"})
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
         output = console.export_text()
-        # Value-tier findings (0.9 confidence) survive the threshold...
+        # The high band's floor (0.8) keeps the 0.9 value-tier findings...
         assert "AKIATESTKEYFORUNITTEST" in output
         assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
         # ...while the key tier (0.5), the AWS-example placeholder (0.3) and
         # the opaque-entropy blob (0.4) on the same page are dropped.
         assert "secret_key" not in output
         assert "wJalrXUtnFEMI" not in output
+
+    async def test_unknown_min_confidence_band_exits_2(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        # The label is resolved against the engine's confidence_bands table
+        # before any scan work: an unknown band fails fast, exit 2.
+        cfg = make_cfg("https://example.com", **{"cli.scan.min_confidence": "bogus"})
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 2
+        output = console.export_text()
+        assert "unknown confidence band 'bogus'" in output
+        assert "high, medium, low" in output
 
 
 class _BoomFactory:

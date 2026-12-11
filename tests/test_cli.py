@@ -107,16 +107,21 @@ class TestScanFlagWiring:
         assert mock_scan.call_args.args[0].scan.cli.scan.output_format == "console"
 
     def test_min_confidence_flag(self) -> None:
-        _result, mock_scan = self._scan("--min-confidence", "0.6")
-        assert mock_scan.call_args.args[0].scan.cli.scan.min_confidence == 0.6
+        _result, mock_scan = self._scan("--min-confidence", "medium")
+        assert mock_scan.call_args.args[0].scan.cli.scan.min_confidence == "medium"
 
-    def test_min_confidence_default_is_zero(self) -> None:
+    def test_min_confidence_default_is_low(self) -> None:
         _result, mock_scan = self._scan()
-        assert mock_scan.call_args.args[0].scan.cli.scan.min_confidence == 0.0
+        assert mock_scan.call_args.args[0].scan.cli.scan.min_confidence == "low"
 
-    def test_min_confidence_out_of_range_exits_2(self) -> None:
-        result, mock_scan = self._scan("--min-confidence", "1.5")
+    def test_numeric_min_confidence_config_exits_2(self, tmp_path: Path) -> None:
+        # The band-label switch is breaking: a config still holding the old
+        # numeric threshold fails validation instead of scanning.
+        p = tmp_path / "c.yaml"
+        p.write_text("cli:\n  scan:\n    min_confidence: 0.6\n")
+        result, mock_scan = self._scan("--config", str(p))
         assert result.exit_code == 2
+        assert "confidence band label" in result.output
         mock_scan.assert_not_awaited()
 
     def test_config_file_merged(self, tmp_path: Path) -> None:

@@ -216,13 +216,25 @@ class CliScanSettings(SectionModel):
     SECTION: ClassVar[str] = "cli.scan"
 
     output_format: str
-    min_confidence: float = Field(ge=0.0, le=1.0)
+    min_confidence: str
 
     @field_validator("output_format")
     @classmethod
     def _validate_output_format(cls, value: str) -> str:
         if value not in OUTPUT_FORMATS:
             raise ValueError(f"must be one of {', '.join(OUTPUT_FORMATS)}, got: {value!r}")
+        return value
+
+    @field_validator("min_confidence", mode="before")
+    @classmethod
+    def _validate_min_confidence(cls, value: object) -> str:
+        # The knob takes an engine confidence_bands label; a leftover numeric
+        # threshold (the pre-band format) fails here with a migration-clear
+        # message.  ValueError is required: pydantic only converts it (and
+        # AssertionError) into a validation error — any other exception type
+        # propagates raw and would break the exit-2 contract.
+        if not isinstance(value, str):
+            raise ValueError(f"must be a confidence band label, not {type(value).__name__}")  # noqa: TRY004
         return value
 
 
@@ -618,7 +630,7 @@ class CacheEngine(BaseModel):
 
 
 class EngineConfig(BaseModel):
-    """The engine-only config: bounds, name lists, secret-detection patterns and curated knowledge.
+    """The engine-only config: bounds, name lists, secret-detection patterns, confidence band labels and curated knowledge.
 
     Values come only from ``wess/config/engine.yaml``, loaded by
     :func:`wess.config.loading.load_engine_config`.  Never merged with the
@@ -637,6 +649,29 @@ class EngineConfig(BaseModel):
     cache: CacheEngine
     libraries: LibrariesEngine
     risk_mapping: RiskMapping
+    #: Label -> floor: the band table the human-facing reports (console,
+    #: HTML) render each finding's confidence score as.  The float score
+    #: stays the source of truth — ranking, dedup and ``--min-confidence``
+    #: compare scores, and CSV/JSON carry them.  Mapping order in the file
+    #: is irrelevant: bands match by floor, highest first (see
+    #: :func:`wess.core.report.confidence_label`).
+    confidence_bands: dict[str, float]
+
+    @field_validator("confidence_bands")
+    @classmethod
+    def _validate_confidence_bands(cls, bands: dict[str, float]) -> dict[str, float]:
+        """Bands are non-empty, labelled, uniquely floored, and within 0.0-1.0."""
+        if not bands:
+            raise ValueError("must name at least one band")
+        for label, floor in bands.items():
+            if not label.strip():
+                raise ValueError(f"band label {label!r} must not be blank")
+            if not 0.0 <= floor <= 1.0:
+                raise ValueError(f"floor for band {label!r} must be within 0.0-1.0, got {floor}")
+        floors = list(bands.values())
+        if len(set(floors)) != len(floors):
+            raise ValueError("band floors must be unique")
+        return bands
 
 
 class AppConfig(BaseModel):

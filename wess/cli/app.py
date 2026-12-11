@@ -185,8 +185,14 @@ def scan(
         ConfigKey("cli.scan.output_format"),
     ] = None,
     min_confidence: Annotated[
-        float | None,
-        typer.Option("--min-confidence", help="Drop findings below this confidence (0.0-1.0) from the report."),
+        str | None,
+        typer.Option(
+            "--min-confidence",
+            help=(
+                "Keep findings at or above this confidence band — a label from the engine's "
+                "confidence_bands table (shipped: high, medium, low). Defaults to cli.scan.min_confidence."
+            ),
+        ),
         ConfigKey("cli.scan.min_confidence"),
     ] = None,
     verbose: VerboseOption = 0,

@@ -37,10 +37,7 @@ _ADMIN_BODY = b"<html><head><title>wp-admin</title></head><body>admin</body></ht
 
 #: Library-inventory stub: the curated name + version in the filename are
 #: what the fingerprinter reads; the body carries no banner on purpose.
-_JQUERY_BODY = (
-    b"/* wess example: fake jQuery stand-in for the library-inventory demo "
-    b"(the URL filename is the fingerprint). */\n"
-)
+_JQUERY_BODY = b"/* wess example: fake jQuery stand-in for the library-inventory demo (the URL filename is the fingerprint). */\n"
 
 #: Posture child frame: a different origin (127.0.0.1 vs localhost) whose
 #: feature policy blocks camera/microphone via the parent iframe's allow
@@ -132,8 +129,7 @@ def main() -> None:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), _ExampleHandler)
     except OSError as exc:
         sys.stderr.write(
-            f"error: cannot bind 127.0.0.1:{args.port} ({exc.strerror}) — "
-            f"stop the other server or pass --port <other>\n"
+            f"error: cannot bind 127.0.0.1:{args.port} ({exc.strerror}) — stop the other server or pass --port <other>\n"
         )
         raise SystemExit(1) from exc
     sys.stdout.write(f"wess example page: examples/ served at http://localhost:{args.port}/ (Ctrl-C to stop)\n")

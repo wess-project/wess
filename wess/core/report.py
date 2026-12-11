@@ -12,6 +12,10 @@ provenance, package identifiers); all four formats surface them.
 The JS library inventory (:class:`~wess.core.scanner.libraries.Library`)
 is reported alongside the findings as a separate ``libraries`` set in
 every format — an inventory, not a finding set.
+
+The human-facing renderers (console, HTML) show each finding's confidence
+score as a band label from the engine's ``confidence_bands`` table; the
+machine formats (CSV, JSON) carry the numeric score.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import csv
 import html as _html
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from urllib.parse import urlsplit
 
@@ -95,19 +99,35 @@ def _split_posture(findings: list[Finding | PostureFinding]) -> tuple[list[Findi
     return rest, posture
 
 
+def confidence_label(confidence: float, bands: Mapping[str, float]) -> str:
+    """The human-facing band label for *confidence* under the engine's *bands*.
+
+    *bands* maps label -> floor.  A finding takes the highest band whose
+    floor it reaches (inclusive); a score below every floor takes the
+    lowest band.  Mapping order is irrelevant — the engine-config
+    validator guarantees a non-empty mapping with unique floors within
+    0.0-1.0.
+    """
+    ordered = sorted(bands.items(), key=lambda kv: kv[1], reverse=True)
+    for label, floor in ordered:
+        if confidence >= floor:
+            return label
+    return ordered[-1][0]
+
+
 # ---------------------------------------------------------------------------
 # Console output (default)
 # ---------------------------------------------------------------------------
 
 
-def _print_finding(f: Finding, console: Console) -> None:
+def _print_finding(f: Finding, console: Console, bands: Mapping[str, float]) -> None:
     """Print one finding's lines to the Rich console."""
     sev_color = _severity_color(f.severity)
     line = (
         f"  [{sev_color}]{f.severity.upper():<8}[/{sev_color}] "
         f"[{sev_color}]{f.finding_type}[/{sev_color}] "
         f"at [cyan]{f.location}[/cyan] "
-        f"(confidence {f.confidence:.1f})"
+        f"(confidence {confidence_label(f.confidence, bands)})"
     )
     if f.third_party:
         line += " [magenta](third-party domain)[/magenta]"
@@ -132,7 +152,9 @@ def _print_posture_finding(f: PostureFinding, console: Console) -> None:
     console.print(f"      {f.detail}")
 
 
-def render_console(findings: list[Finding | PostureFinding], console: Console, libraries: Sequence[Library] = ()) -> None:
+def render_console(
+    findings: list[Finding | PostureFinding], console: Console, libraries: Sequence[Library] = (), *, bands: Mapping[str, float]
+) -> None:
     """Print findings to a Rich console (current default behaviour).
 
     Posture findings are reported as a separate ``Posture Findings`` set
@@ -146,7 +168,7 @@ def render_console(findings: list[Finding | PostureFinding], console: Console, l
     if rest:
         console.print(f"\n[bold yellow]{len(rest)} finding(s)[/bold yellow]")
         for f in rest:
-            _print_finding(f, console)
+            _print_finding(f, console, bands)
     if posture:
         console.print(f"\n[bold]Posture Findings[/bold] [dim]({len(posture)})[/dim]")
         for pf in posture:
@@ -552,7 +574,7 @@ def _cve_cells_html(cve: CveDetail | None) -> str:
     )
 
 
-def _table_html(findings: list[Finding]) -> str:
+def _table_html(findings: list[Finding], bands: Mapping[str, float]) -> str:
     """Render the regular findings table (header + rows, including the sortable Third-party column)."""
     esc = _html.escape
     rows = [
@@ -561,7 +583,7 @@ def _table_html(findings: list[Finding]) -> str:
         f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
         f"<td>{esc(f.finding_type)}</td>"
         f'<td data-sort="{1 if f.third_party else 0}">{"yes" if f.third_party else "no"}</td>'
-        f"<td>{f.confidence:.1f}</td>"
+        f'<td data-sort="{f.confidence}">{esc(confidence_label(f.confidence, bands))}</td>'
         f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
         f"<td>{esc(f.detail)}</td>"
         f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
@@ -615,7 +637,9 @@ def _libraries_table_html(libraries: Sequence[Library]) -> str:
     )
 
 
-def render_html(findings: list[Finding | PostureFinding], url: str, libraries: Sequence[Library] = ()) -> str:
+def render_html(
+    findings: list[Finding | PostureFinding], url: str, libraries: Sequence[Library] = (), *, bands: Mapping[str, float]
+) -> str:
     """Render findings as a self-contained HTML document.
 
     The regular findings table is sortable (click or keyboard-activate a
@@ -641,7 +665,7 @@ def render_html(findings: list[Finding | PostureFinding], url: str, libraries: S
             'placeholder="Filter by severity, type, location, value, risk…">\n'
             "</div>\n"
             f'<p id="wess-status" role="status">Showing {len(rest)} of {len(rest)} finding(s).</p>\n'
-            '<p class="hint">Click a column header to sort.</p>\n' + _table_html(rest) + "\n"
+            '<p class="hint">Click a column header to sort.</p>\n' + _table_html(rest, bands) + "\n"
             '<p id="wess-nomatch" hidden>No findings match the filter.</p>'
         )
     if posture:
@@ -678,6 +702,7 @@ def render_report(
     console: Console,
     url: str,
     libraries: Sequence[Library] = (),
+    bands: Mapping[str, float],
 ) -> str | None:
     """Render findings in the requested format.
 
@@ -690,17 +715,21 @@ def render_report(
     ``libraries`` is the JS library inventory (see
     :func:`wess.core.scanner.libraries.identify_libraries`) — reported
     alongside the findings in every format, never mixed into them.
+
+    ``bands`` is the engine's confidence band table (label -> floor,
+    matched highest-floor-first): the console and HTML renderers show each finding's
+    score as its band label; the CSV and JSON renderers keep the number.
     """
     if output_format == "console":
-        render_console(findings, console, libraries)
+        render_console(findings, console, libraries, bands=bands)
         return None
     if output_format == "csv":
         return render_csv(findings, libraries)
     if output_format == "json":
         return render_json(findings, libraries)
     if output_format == "html":
-        return render_html(findings, url, libraries)
+        return render_html(findings, url, libraries, bands=bands)
     raise ValueError(f"unknown output format: {output_format!r}")
 
 
-__all__ = ["render_console", "render_csv", "render_html", "render_json", "render_report"]
+__all__ = ["confidence_label", "render_console", "render_csv", "render_html", "render_json", "render_report"]

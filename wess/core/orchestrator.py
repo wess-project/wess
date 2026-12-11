@@ -119,6 +119,10 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     prints to *console*; "csv", "json", "html" write a report file named
     ``<timestamp>-scan-report.<format>`` into ``config.output_dir``.
 
+    ``config.cli.scan.min_confidence`` names the engine confidence band whose
+    floor filters the report; a label the engine's table does not define
+    fails fast (exit 2) before the scan starts.
+
     ``engine.risk_mapping`` supplies every finding's ``risk`` text; it is
     validated with the engine config before the scan starts, so no
     scanner reads a file while the scan runs.
@@ -127,6 +131,16 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     engine = app_config.engine
     url = config.target_url
     output_format = config.cli.scan.output_format
+    # Resolve the report filter's band before any scan work: a label the
+    # engine's confidence_bands table does not define fails fast (exit 2)
+    # instead of after the browser has run.
+    bands = engine.confidence_bands
+    band = config.cli.scan.min_confidence
+    if band not in bands:
+        console.print(f"[bold red]error:[/bold red] unknown confidence band {band!r}; engine bands: {', '.join(bands)}")
+        return 2
+    min_confidence = bands[band]
+
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
     console.print(f"  headless={config.headless}  timeout={config.timeout_seconds}s")
 
@@ -360,18 +374,29 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
 
             sort_findings(findings)
 
-            # The report filter: cli.scan.min_confidence drops findings the
-            # report would otherwise show.  Posture findings carry no
-            # confidence and pass through untouched.
-            findings = drop_low_confidence(findings, config.cli.scan.min_confidence)
+            # The report filter: the resolved confidence floor (the band named
+            # by cli.scan.min_confidence) drops findings the report would
+            # otherwise show.  Posture findings carry no confidence and pass
+            # through untouched.
+            findings = drop_low_confidence(findings, min_confidence)
 
             if output_format == "console":
                 render_report(
-                    [*findings, *posture_findings], output_format="console", console=console, url=url, libraries=libraries
+                    [*findings, *posture_findings],
+                    output_format="console",
+                    console=console,
+                    url=url,
+                    libraries=libraries,
+                    bands=engine.confidence_bands,
                 )
             else:
                 rendered = render_report(
-                    [*findings, *posture_findings], output_format=output_format, console=console, url=url, libraries=libraries
+                    [*findings, *posture_findings],
+                    output_format=output_format,
+                    console=console,
+                    url=url,
+                    libraries=libraries,
+                    bands=engine.confidence_bands,
                 )
                 if rendered is not None:
                     filename = _report_filename(output_format, datetime.now(UTC))
