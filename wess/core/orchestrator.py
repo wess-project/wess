@@ -51,7 +51,14 @@ from wess.core.scanner.postprocess import (
     scan_url_query_params,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
-from wess.core.scanner.secret import Finding, SecretScanner, drop_low_confidence, severity_rank, sort_findings
+from wess.core.scanner.secret import (
+    Finding,
+    SecretScanner,
+    drop_below_severity,
+    drop_low_confidence,
+    severity_rank,
+    sort_findings,
+)
 from wess.core.scanner.secret_match import SecretMatcher
 from wess.core.scanner.storage import (
     InventoryResult,
@@ -121,7 +128,9 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
 
     ``config.cli.scan.min_confidence`` names the engine confidence band whose
     floor filters the report; a label the engine's table does not define
-    fails fast (exit 2) before the scan starts.
+    fails fast (exit 2) before the scan starts.  ``config.cli.scan.min_severity``
+    keeps findings at or above that severity level; the scale is fixed in
+    code, so an invalid level fails config validation instead.
 
     ``engine.risk_mapping`` supplies every finding's ``risk`` text; it is
     validated with the engine config before the scan starts, so no
@@ -374,11 +383,13 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
 
             sort_findings(findings)
 
-            # The report filter: the resolved confidence floor (the band named
-            # by cli.scan.min_confidence) drops findings the report would
-            # otherwise show.  Posture findings carry no confidence and pass
-            # through untouched.
+            # The report filters: the resolved confidence floor (the band named
+            # by cli.scan.min_confidence) and the severity level named by
+            # cli.scan.min_severity each drop findings the report would
+            # otherwise show.  Posture findings carry no severity or confidence
+            # and pass through untouched.
             findings = drop_low_confidence(findings, min_confidence)
+            findings = drop_below_severity(findings, config.cli.scan.min_severity)
 
             if output_format == "console":
                 render_report(

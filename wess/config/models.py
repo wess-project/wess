@@ -39,6 +39,11 @@ from wess.config.defaults import ConfigError, default_section_model
 #: ``cli.scan`` model can enforce them like every other knob.
 OUTPUT_FORMATS = ("console", "csv", "json", "html")
 
+#: Canonical severity scale, most severe first.  Declared here (not in
+#: :mod:`wess.core.scanner.secret`, which ranks with it) so the CLI's
+#: ``cli.scan`` model can enforce ``--min-severity`` like every other knob.
+SEVERITY_LEVELS = ("critical", "high", "medium", "low", "info")
+
 #: Accepted ``sync-cache --source`` values: which CVE feeds to pull.
 CVE_SOURCES = ("nvd", "github-advisory", "osv", "all")
 
@@ -217,6 +222,7 @@ class CliScanSettings(SectionModel):
 
     output_format: str
     min_confidence: str
+    min_severity: str
 
     @field_validator("output_format")
     @classmethod
@@ -235,6 +241,13 @@ class CliScanSettings(SectionModel):
         # propagates raw and would break the exit-2 contract.
         if not isinstance(value, str):
             raise ValueError(f"must be a confidence band label, not {type(value).__name__}")  # noqa: TRY004
+        return value
+
+    @field_validator("min_severity")
+    @classmethod
+    def _validate_min_severity(cls, value: str) -> str:
+        if value not in SEVERITY_LEVELS:
+            raise ValueError(f"must be one of {', '.join(SEVERITY_LEVELS)}, got: {value!r}")
         return value
 
 

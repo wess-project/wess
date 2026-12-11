@@ -10,6 +10,7 @@ from wess.config.models import RiskMapping
 from wess.core.scanner.secret import (
     Finding,
     SecretScanner,
+    drop_below_severity,
     drop_low_confidence,
     normalize_severity,
     severity_rank,
@@ -219,6 +220,41 @@ class TestDropLowConfidence:
             make_finding(confidence=0.3),
         ]
         assert drop_low_confidence(findings, 1.0) == []
+
+
+class TestDropBelowSeverity:
+    """The report filter behind scan --min-severity (cli.scan.min_severity)."""
+
+    def test_lowest_level_keeps_everything(self) -> None:
+        findings = [make_finding(severity="info", confidence=0.3), make_finding(severity="critical", confidence=0.9)]
+        assert drop_below_severity(findings, "info") == findings
+
+    def test_findings_below_the_level_are_dropped(self) -> None:
+        findings = [
+            make_finding(severity="critical", confidence=0.9, location="keep"),
+            make_finding(severity="high", confidence=0.3, location="keep"),
+            make_finding(severity="medium", confidence=0.9, location="drop"),
+        ]
+        assert [f.location for f in drop_below_severity(findings, "high")] == ["keep", "keep"]
+
+    def test_level_is_inclusive(self) -> None:
+        findings = [make_finding(severity="medium", confidence=0.6)]
+        assert len(drop_below_severity(findings, "medium")) == 1
+
+    def test_the_two_report_filters_compose(self) -> None:
+        # --min-confidence and --min-severity apply together: a finding
+        # survives only when it clears BOTH bars.  Each side must drop what
+        # the other would keep, and the filter order cannot matter.
+        findings = [
+            make_finding(severity="high", confidence=0.9, location="both"),
+            make_finding(severity="high", confidence=0.3, location="confidence-drops"),
+            make_finding(severity="info", confidence=0.9, location="severity-drops"),
+            make_finding(severity="info", confidence=0.3, location="neither"),
+        ]
+        confidence_first = drop_below_severity(drop_low_confidence(findings, 0.5), "high")
+        severity_first = drop_low_confidence(drop_below_severity(findings, "high"), 0.5)
+        assert [f.location for f in confidence_first] == ["both"]
+        assert [f.location for f in severity_first] == ["both"]
 
 
 class TestNormalizeSeverity:

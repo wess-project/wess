@@ -164,6 +164,44 @@ class TestOrchestratorIntegration:
         assert "unknown confidence band 'bogus'" in output
         assert "high, medium, low" in output
 
+    async def test_min_severity_filters_through_the_pipeline(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        """cli.scan.min_severity drops findings below the named level."""
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", **{"cli.scan.min_severity": "high"})
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        # The high-severity value-tier findings (0.9 confidence) survive...
+        assert "AKIATESTKEYFORUNITTEST" in output
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
+        # ...while the key tier (medium, 0.5), the opaque-entropy blob
+        # (medium, 0.4) and the AWS-example placeholder (info, 0.3) drop.
+        assert "secret_key" not in output
+        assert "wJalrXUtnFEMI" not in output
+
+    async def test_min_confidence_and_min_severity_combine_through_the_pipeline(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        """Both report filters apply: a finding survives only when it clears BOTH bars."""
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            **{"cli.scan.min_confidence": "medium", "cli.scan.min_severity": "high"},
+        )
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        # The value tier (high, 0.9) clears both bars and survives...
+        assert "AKIATESTKEYFORUNITTEST" in output
+        # ...the key tier (medium, 0.5) clears the confidence bar — the medium
+        # band's floor is 0.5, inclusive — but not the severity one, so the
+        # severity filter is what drops it here.
+        assert "secret_key" not in output
+        # The placeholder (info, 0.3) fails both bars.
+        assert "wJalrXUtnFEMI" not in output
+
 
 class _BoomFactory:
     def __init__(self, start_fn: Any) -> None:

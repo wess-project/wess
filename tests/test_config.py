@@ -381,12 +381,18 @@ class TestCliSettings:
     def test_shipped_values(self) -> None:
         cfg = load_config(None, {"target_url": "https://example.com"})
         assert cfg.cli.scan.output_format == "console"
+        assert cfg.cli.scan.min_severity == "info"
         assert cfg.cli.sync_cache.source == "all"
         assert cfg.cli.sync_cache.fresh is False
 
     def test_output_format_must_be_known(self) -> None:
         bad = {"target_url": "https://example.com", "cli": {"scan": {"output_format": "bogus"}}}
         with pytest.raises(ConfigError, match=r"cli\.scan\.output_format"):
+            load_config(None, bad)
+
+    def test_min_severity_must_be_known(self) -> None:
+        bad = {"target_url": "https://example.com", "cli": {"scan": {"min_severity": "bogus"}}}
+        with pytest.raises(ConfigError, match=r"cli\.scan\.min_severity"):
             load_config(None, bad)
 
     def test_sync_source_must_be_known(self) -> None:

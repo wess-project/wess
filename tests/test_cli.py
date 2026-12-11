@@ -124,6 +124,28 @@ class TestScanFlagWiring:
         assert "confidence band label" in result.output
         mock_scan.assert_not_awaited()
 
+    def test_min_severity_flag(self) -> None:
+        _result, mock_scan = self._scan("--min-severity", "high")
+        assert mock_scan.call_args.args[0].scan.cli.scan.min_severity == "high"
+
+    def test_min_severity_default_is_info(self) -> None:
+        _result, mock_scan = self._scan()
+        assert mock_scan.call_args.args[0].scan.cli.scan.min_severity == "info"
+
+    def test_unknown_min_severity_exits_2(self) -> None:
+        # The scale is fixed in code, so an unknown level fails config
+        # validation at load — no scan starts.
+        result, mock_scan = self._scan("--min-severity", "bogus")
+        assert result.exit_code == 2
+        assert "must be one of" in result.output
+        mock_scan.assert_not_awaited()
+
+    def test_min_confidence_and_min_severity_combine(self) -> None:
+        _result, mock_scan = self._scan("--min-confidence", "high", "--min-severity", "medium")
+        cfg = mock_scan.call_args.args[0].scan
+        assert cfg.cli.scan.min_confidence == "high"
+        assert cfg.cli.scan.min_severity == "medium"
+
     def test_config_file_merged(self, tmp_path: Path) -> None:
         p = tmp_path / "c.yaml"
         p.write_text("timeout_seconds: 42\n")

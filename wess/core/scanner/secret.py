@@ -16,15 +16,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from wess.config.models import RiskMapping
+from wess.config.models import SEVERITY_LEVELS, RiskMapping
 from wess.core.cve import CveDetail
 from wess.utils.logging import get_logger
 
 log = get_logger("secret")
 
-#: Severity ranking used to order findings: lower rank = more severe.
-#: Severities are canonical (lowercase); see :func:`normalize_severity`.
-_SEVERITY_ORDER: dict[str, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+#: Severity ranking used to order findings: lower rank = more severe.  Derived
+#: from the canonical scale (``SEVERITY_LEVELS``, declared in the config model
+#: so ``--min-severity`` validates against the same vocabulary); severities are
+#: canonical (lowercase), see :func:`normalize_severity`.
+_SEVERITY_ORDER: dict[str, int] = {level: rank for rank, level in enumerate(SEVERITY_LEVELS)}
 
 #: Upstream feed spellings that mean a canonical severity under another name.
 _SEVERITY_ALIASES: dict[str, str] = {"moderate": "medium", "informational": "info"}
@@ -106,6 +108,19 @@ def drop_low_confidence(findings: list[Finding], min_confidence: float) -> list[
     return [f for f in findings if f.confidence >= min_confidence]
 
 
+def drop_below_severity(findings: list[Finding], min_severity: str) -> list[Finding]:
+    """Drop findings whose severity ranks below *min_severity*.
+
+    The report filter behind ``scan --min-severity`` (config
+    ``cli.scan.min_severity``): the lowest level (``info``) keeps everything.
+    Severity dominates the report's ranking — dropping never re-ranks what
+    remains.  The scale is fixed, and config validation rejects an
+    unrecognised level before a scan starts, so only canonical levels arrive.
+    """
+    floor = severity_rank(min_severity)
+    return [f for f in findings if severity_rank(f.severity) <= floor]
+
+
 class SecretScanner:
     """Thin adapter: converts in-browser JS finding dicts into Finding dataclasses.
 
@@ -154,4 +169,12 @@ class SecretScanner:
         return findings
 
 
-__all__ = ["Finding", "SecretScanner", "drop_low_confidence", "normalize_severity", "severity_rank", "sort_findings"]
+__all__ = [
+    "Finding",
+    "SecretScanner",
+    "drop_below_severity",
+    "drop_low_confidence",
+    "normalize_severity",
+    "severity_rank",
+    "sort_findings",
+]

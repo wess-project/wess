@@ -363,10 +363,12 @@ Scan complete — 1 high, 1 medium
 | `--storage-surface SURFACE` | Storage surface to probe; repeatable, replaces the configured `storage.surfaces` list |
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--min-confidence BAND` | Keep findings at or above this confidence band — an engine `confidence_bands` label (`high`, `medium`, `low`; default: `low` — keep everything) |
+| `--min-severity LEVEL` | Keep findings at or above this severity level — `critical`, `high`, `medium`, `low` or `info` (default: `info` — keep everything) |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
 for `--output-format`, `cli.scan.min_confidence` for `--min-confidence`,
+`cli.scan.min_severity` for `--min-severity`,
 `walker.max_depth` for `--max-depth`,
 `storage.enabled` / `storage.surfaces` for the storage flags, and the
 top-level keys for the rest — so `--config` can change any of them and

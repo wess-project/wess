@@ -195,6 +195,17 @@ def scan(
         ),
         ConfigKey("cli.scan.min_confidence"),
     ] = None,
+    min_severity: Annotated[
+        str | None,
+        typer.Option(
+            "--min-severity",
+            help=(
+                "Keep findings at or above this severity level — one of critical, high, "
+                "medium, low, info (default: info — keep everything). Defaults to cli.scan.min_severity."
+            ),
+        ),
+        ConfigKey("cli.scan.min_severity"),
+    ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
     """Scan a single page (plus its iframes/shadow roots)."""

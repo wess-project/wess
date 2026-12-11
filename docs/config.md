@@ -28,6 +28,9 @@ orders findings within one level.  `scan --min-confidence` (config
 `cli.scan.min_confidence`) names an engine confidence band — one of the
 `confidence_bands` labels — and drops findings below that band's floor
 from the report; the ranking of what remains is unchanged.
+`scan --min-severity` (config `cli.scan.min_severity`) works the same
+way on the fixed severity scale — `critical`, `high`, `medium`, `low`,
+`info` — and keeps findings at or above the named level.
 
 Confidence ranks findings by how strongly they point to a real, actionable
 problem — not by how mechanically the detector fired.  The two diverge in
@@ -348,6 +351,7 @@ option you left out.
 |---|---|---|---|
 | `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. Posture findings (`permission_posture`) are reported as a separate "Posture Findings" set in every format (JSON: a `postureFindings` key beside `findings`; CSV: a second labelled section). |
 | `min_confidence` | str | `low` | The confidence band to keep and above — a label from the engine's `confidence_bands` table; findings below that band's floor are dropped from the report after sorting, the ranking unchanged. `low` keeps every finding. Flag: `scan --min-confidence`. Posture findings carry no confidence and are never dropped. |
+| `min_severity` | str | `info` | The severity level to keep and above — one of `critical`, `high`, `medium`, `low`, `info` (the canonical scale, fixed in code, not engine data); findings below that level are dropped from the report after sorting, the ranking unchanged. `info` keeps every finding. Flag: `scan --min-severity`. Posture findings carry no severity and are never dropped. |
 
 ### `cli.sync_cache` (`CliSyncCacheSettings`)
 
