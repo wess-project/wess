@@ -156,8 +156,11 @@ wess/
   Prettier works on much older versions, so ESLint is the binding
   constraint.
 - **GNU Make** — the `Makefile` targets (`test`, `lint`, `format`,
-  `dead-code`, `audit`, `setup`, `serve-example`); the targets assume
-  a POSIX shell.
+  `clean`, `install`, `setup`, `dead-code`, `audit`, `serve-example`);
+  each recipe wraps the `uv`/`node`/`npx`/`docker` commands above and
+  assumes a POSIX shell — on Windows, use WSL or Git Bash, or run a
+  target's commands directly (every recipe in the `Makefile` is its
+  complete command list, e.g. `test-python` = `uv run pytest -q -n auto`).
 - **Docker** — `make audit` and `make setup` run gitleaks and
   osv-scanner as prebuilt containers (`ghcr.io/gitleaks/gitleaks`,
   `ghcr.io/google/osv-scanner`).

@@ -1,6 +1,12 @@
+# wess task targets — thin wrappers around the project's tools (uv, node,
+# npx, docker, npm).  The recipes assume a POSIX shell (sh, rm): on
+# Windows, run make under WSL or Git Bash, or skip make and invoke a
+# target's commands directly — each recipe below is its complete command
+# list (e.g. test-python is `uv run pytest -q -n auto`).
+
 .PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example
 
-CURRENT_DIR := $(shell pwd)
+CURRENT_DIR := $(CURDIR)
 
 setup:
 	@echo "\n==== Running setup\n"
@@ -66,8 +72,7 @@ audit:
 	@echo "\n=== uv audit"
 	uv audit
 	@echo "\n=== osv-scanner (lockfile vulnerabilities via OSV)"
-	docker run --rm -v $(CURRENT_DIR):/path:ro ghcr.io/google/osv-scanner:latest \
-	scan source --recursive /path
+	docker run --rm -v $(CURRENT_DIR):/path:ro ghcr.io/google/osv-scanner:latest scan source --recursive /path
 	@echo "\n=== bandit scan of src code"
 	uv run bandit -r wess/
 	@echo "\n=== bandit scan of test code"

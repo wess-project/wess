@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import shutil
-import subprocess
+import subprocess  # nosec B404
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +72,7 @@ def _run_harness(tmp_path: Path) -> dict[str, Any]:
     }
     cases_path = tmp_path / "cases.json"
     cases_path.write_text(json.dumps(cases))
-    proc = subprocess.run(
+    proc = subprocess.run(  # nosec B603 B607
         ["node", str(HARNESS), str(cases_path)],
         capture_output=True,
         text=True,

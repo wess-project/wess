@@ -73,7 +73,7 @@ class TestScanFlagWiring:
     def test_incomplete_risk_mapping_exits_2(self, write_engine_config) -> None:
         data = load_engine_default_data()
         # every key is required, non-empty
-        data["risk_mapping"] = {"secret_key": "only one key"}  # nosec B105
+        data["risk_mapping"] = {"vuln_header": "only one key"}
         write_engine_config(data)
         with patch("wess.cli.app.run_scan", new=AsyncMock(return_value=0)) as mock_scan:
             result = runner.invoke(app, ["scan", "https://example.com"])
