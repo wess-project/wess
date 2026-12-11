@@ -179,7 +179,7 @@ def scan(
         str | None,
         typer.Option(
             "--output-format",
-            help=f"Output format: {', '.join(OUTPUT_FORMATS)}. Defaults to cli.scan.output_format.",
+            help=f"Output format: {', '.join(OUTPUT_FORMATS)} (default: console).",
             show_default=False,
         ),
         ConfigKey("cli.scan.output_format"),
@@ -190,7 +190,7 @@ def scan(
             "--min-confidence",
             help=(
                 "Keep findings at or above this confidence band — a label from the engine's "
-                "confidence_bands table (shipped: high, medium, low). Defaults to cli.scan.min_confidence."
+                "confidence_bands table (shipped: high, medium, low; default: low — keep everything)."
             ),
         ),
         ConfigKey("cli.scan.min_confidence"),
@@ -201,7 +201,7 @@ def scan(
             "--min-severity",
             help=(
                 "Keep findings at or above this severity level — one of critical, high, "
-                "medium, low, info (default: info — keep everything). Defaults to cli.scan.min_severity."
+                "medium, low, info (default: info — keep everything)."
             ),
         ),
         ConfigKey("cli.scan.min_severity"),
@@ -256,7 +256,7 @@ def sync_cache(
         str | None,
         typer.Option(
             "--source",
-            help="CVE data source: nvd, github-advisory, osv, or all. Defaults to cli.sync_cache.source.",
+            help="CVE data source: nvd, github-advisory, osv, or all (default: all).",
             show_default=False,
         ),
         ConfigKey("cli.sync_cache.source"),
