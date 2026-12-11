@@ -18,7 +18,7 @@ from helpers import make_console
 from playwright.async_api import Error as PlaywrightError
 from rich.console import Console
 
-from wess.config.defaults import load_engine_default_data
+from wess.config.defaults import load_default_config_data, load_engine_default_data
 from wess.config.loading import load_engine_config
 from wess.config.models import AppConfig, ScanConfig
 from wess.core import browser as browser_mod
@@ -51,6 +51,26 @@ async def run_scan(cfg: ScanConfig, console: Console) -> int:
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def _zero_lazy_settle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero the shipped lazy-probe settle delay for every scan in this module.
+
+    The fixture pages are static — only ``lazy_storage.html`` writes late,
+    and that test sets ``lazy_probe_settle_ms`` explicitly, so its override
+    still wins over the patched base value.  Every other scan still runs
+    the second-probe pass, just immediately: static pages have no lazy
+    writes to catch, so the shipped 1 s sleep is pure test overhead.
+    Mirrors conftest's ``_zero_sync_sleeps`` for the sync feeds.
+    """
+
+    def _fast_default_data() -> dict[str, Any]:
+        data = load_default_config_data()
+        data["storage"]["lazy_probe_settle_ms"] = 0
+        return data
+
+    monkeypatch.setattr("wess.config.loading.load_default_config_data", _fast_default_data)
 
 
 class TestBrowserIntegration:
