@@ -243,9 +243,11 @@ def show_config(
     # (empty) target_url; only the scan command requires one.
     overrides: dict[str, object] = {}
     cfg = _load_or_exit(config, overrides, console)
-    # soft_wrap: the YAML must reach stdout byte-exact (long risk texts and
-    # pattern lists must not be word-wrapped into unparseable lines).
-    console.print(config_to_yaml(cfg), soft_wrap=True)
+    # Data, not a log line: the YAML goes to stdout (diagnostics above stay
+    # on the logging console's stderr).  soft_wrap keeps it byte-exact — long
+    # risk texts and pattern lists must not be word-wrapped into unparseable
+    # lines.
+    Console().print(config_to_yaml(cfg), soft_wrap=True)
 
 
 @app.command("sync-cache")
