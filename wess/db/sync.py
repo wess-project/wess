@@ -293,7 +293,10 @@ class CveSync:
                 rows: list[CveRow] = []
                 for v in vulns:
                     rows.extend(self._map_nvd_vuln(v, self._max_feed_references))
-                    mod = v.get("lastModified", "")
+                    # The API wraps each CVE's fields (including lastModified)
+                    # in a "cve" object.
+                    cve = v.get("cve")
+                    mod = cve.get("lastModified", "") if isinstance(cve, dict) else ""
                     if mod and mod > max_last_modified:
                         max_last_modified = mod
 

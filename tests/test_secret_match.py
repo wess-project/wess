@@ -13,7 +13,16 @@ import json
 import pytest
 from helpers import AKIA, ENCODED_SECRET, HIGH_ENTROPY, make_secrets
 
-from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher, _entropy_confidence
+from wess.core.scanner.secret_match import (
+    MAX_VIEWS,
+    PREVIEW_LIMIT,
+    SecretMatcher,
+    _collect_json_leaves,
+    _entropy_confidence,
+    _json_views,
+    _normalized_views,
+    _percent_decode,
+)
 
 
 class TestSecretMatcher:
@@ -170,3 +179,49 @@ class TestSecretMatcher:
         # below min_length the matcher returns 0.
         assert SecretMatcher.entropy("abcd", 1) == pytest.approx(2.0)
         assert SecretMatcher.entropy("abcd", 16) == 0.0
+
+
+class TestDecodePaths:
+    """Direct unit tests for the view-decode helpers: percent, JSON,
+    base64, and the rounded breadth-first set."""
+
+    def test_percent_decode_returns_none_for_truncated_escape(self) -> None:
+        # A truncated multi-byte escape raises inside unquote(errors="strict").
+        assert _percent_decode("%C3") is None
+        assert _percent_decode("%E2%82") is None
+
+    def test_json_views_reject_non_json_constants(self) -> None:
+        assert _json_views('{"a": NaN}') == []
+        assert _json_views('{"a": Infinity}') == []
+
+    def test_json_views_returns_nothing_for_invalid_json(self) -> None:
+        assert _json_views("{invalid") == []
+
+    def test_json_leaves_honour_the_depth_limit(self) -> None:
+        # A string more than JSON_LEAF_DEPTH levels below the root is dropped.
+        node = {"a": {"b": {"c": {"d": "x"}}}}
+        assert _collect_json_leaves(node) == []
+
+    def test_json_leaves_collect_strings_below_the_limit(self) -> None:
+        # ...but leaves at the depth limit are kept.
+        node = {"a": {"b": {"c": "x"}}}
+        assert _collect_json_leaves(node) == ["x"]
+
+    def test_json_leaves_walk_lists(self) -> None:
+        assert _collect_json_leaves({"list": ["a", "b"]}) == ["a", "b"]
+
+    def test_json_leaves_skip_non_string_nodes(self) -> None:
+        # Scalars (numbers, booleans, null) contribute nothing.
+        assert _collect_json_leaves({"a": 42, "b": [1, "c"]}) == ["c"]
+
+    def test_normalized_views_are_capped_at_max_views(self) -> None:
+        leaves = [f'"v{i}"' for i in range(20)]
+        value = "[" + ",".join(leaves) + "]"
+        views = _normalized_views(value)
+        assert len(views) == MAX_VIEWS
+        assert value in views
+
+    def test_normalized_views_deduplicate_repeated_leaves(self) -> None:
+        value = '["dup", "dup"]'
+        views = _normalized_views(value)
+        assert views == [value, "dup"]

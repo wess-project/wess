@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Deep Graph Fixture</title></head>
+<body>
+  <h1>Deep Graph</h1>
+  <script>
+    // Three levels under window: the canary sits at a.b.c.apiKey, so a walk
+    // pruned at max_depth 2 never reaches it (the default depth of 8 does).
+    window.a = { b: { c: { apiKey: "AKIATESTKEYFORUNITTEST" } } };
+  </script>
+</body>
+</html>

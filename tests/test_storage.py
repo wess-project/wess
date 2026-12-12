@@ -85,6 +85,12 @@ class TestJwtAnalysis:
     def test_clean_token_stays_silent(self) -> None:
         assert SecretMatcher(make_secrets()).analyze_jwt(CLEAN_TOKEN, now=1700000000.0) == []
 
+    def test_unparseable_header_is_skipped(self) -> None:
+        # The token matches the shape and decodes to textual text, but the
+        # header is not JSON: the token yields no match.
+        matcher = SecretMatcher(make_secrets())
+        assert matcher.analyze_jwt("bm90IGpzb24h.eyJhbGciOiJIUzI1NiJ9.c2ln") == []
+
     def test_garbage_no_alg_and_bad_payloads_are_skipped(self) -> None:
         matcher = SecretMatcher(make_secrets())
         assert matcher.analyze_jwt("aaaaaaaaAAAAAAAA.bbb.ccc") == []

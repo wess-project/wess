@@ -9,7 +9,7 @@ from builders import gh_advisory
 from helpers import make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync import _parse_github_range
+from wess.db.sync import CveSync, _parse_github_range
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -399,3 +399,108 @@ class TestGithubMultiPackage:
         assert express[0].ecosystem == "npm"
         assert requests[0].ecosystem == "pip"
         assert express[0].severity_label == "HIGH"
+
+
+# ---------------------------------------------------------------------------
+# Resume=False and mapping/error edge cases
+# ---------------------------------------------------------------------------
+
+
+class TestGithubResumeFalse:
+    """``resume=False`` discards the stored checkpoint before the first page."""
+
+    async def test_resume_false_clears_stored_checkpoint(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        url2 = "https://api.github.com/advisories?per_page=100&after=TOKEN_PAGE2"
+        db.set_resume_point("github-advisory", 1, url2)
+
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(200, json=[gh_advisory("CVE-2024-0002", "lodash", "npm", "*")])
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("github-advisory", resume=False)
+
+        assert result.error is None
+        # The first request is the seed URL, not the stored cursor.
+        assert seen == ["https://api.github.com/advisories?per_page=100"]
+        assert db.get_resume_point("github-advisory") is None
+
+
+class TestGithubErrorShape:
+    """JSON-shape and connection-error paths in the sync loop."""
+
+    async def test_non_list_json_sets_error(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            # A bare object instead of the array the loop expects.
+            return httpx.Response(200, json={"message": "Bad Request"})
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("github-advisory")
+
+        assert result.error == "GitHub Advisory returned unexpected JSON"
+        assert result.fetched == 0
+
+    async def test_non_dict_advisory_is_skipped(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json=[gh_advisory("CVE-2024-0001", "express", "npm", ">= 1.0.0"), "not-a-dict"],
+            )
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("github-advisory")
+
+        assert result.error is None
+        assert result.fetched == 2  # the malformed entry counts as fetched…
+        assert result.inserted == 1  # …but produces no row
+        assert db.count_cves() == 1
+
+    async def test_connection_error_reports_no_status_suffix(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused")
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("github-advisory")
+
+        assert result.error is not None
+        assert "GitHub Advisory sync failed on page 1" in result.error
+        assert "(HTTP" not in result.error  # no status to report for a connection error
+
+
+class TestGithubMappingEdges:
+    """Direct advisory-mapping edge cases the sync loop relies on."""
+
+    def test_identifiers_fallback_supplies_cve_id(self) -> None:
+        adv = {
+            "ghsa_id": "GHSA-xxxx-xxxx-xxxx",
+            "identifiers": [{"type": "CVE", "value": "CVE-2024-0001"}],
+            "severity": "high",
+            "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "express"}, "vulnerable_version_range": ">= 1.0.0"}],
+        }
+        rows = CveSync._map_github_advisory(adv)
+        assert len(rows) == 1
+        assert rows[0].cve_id == "CVE-2024-0001"
+        assert rows[0].ghsa_id == "GHSA-xxxx-xxxx-xxxx"
+
+    def test_no_id_at_all_returns_empty(self) -> None:
+        adv = {"vulnerabilities": [{"package": {"ecosystem": "npm", "name": "express"}}]}
+        assert CveSync._map_github_advisory(adv) == []
+
+    def test_no_vulnerabilities_returns_empty(self) -> None:
+        adv = {"cve_id": "CVE-2024-0001", "ghsa_id": "GHSA-xxxx-xxxx-xxxx", "vulnerabilities": []}
+        assert CveSync._map_github_advisory(adv) == []
+
+    def test_package_name_missing_skips_entry(self) -> None:
+        adv = {
+            "cve_id": "CVE-2024-0001",
+            "ghsa_id": "GHSA-xxxx-xxxx-xxxx",
+            "vulnerabilities": [
+                {"package": {"ecosystem": "npm"}, "vulnerable_version_range": ">= 1.0.0"},
+                {"package": {"ecosystem": "npm", "name": "lodash"}, "vulnerable_version_range": ">= 1.0.0"},
+            ],
+        }
+        rows = CveSync._map_github_advisory(adv)
+        assert len(rows) == 1
+        assert rows[0].package_name == "lodash"

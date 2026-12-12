@@ -20,7 +20,8 @@ const probeSrc = fs
     .replace(/;$/, '');
 // The probe asset is a single arrow function, not a CommonJS module: evaluate
 // it the way the Python runner hands it to frame.evaluate().
-const probe = eval(`(${probeSrc})`);
+const probe = eval(`(${probeSrc})
+//# sourceURL=${path.join(scannerDir, 'storage_probe.js')}`);
 
 // Mirrors the shipped default.yaml secrets section, with an exclusion added
 // to exercise the exclusion path and placeholder rules emptied so the

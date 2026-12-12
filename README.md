@@ -94,7 +94,8 @@ wess/
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
     │       ├── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
     │       ├── iframe_secret.html   # Same-origin iframe parent (walker follow_iframes)
-    │       └── iframe_child_secret.html # Iframe child: AKIA canary only the walk can reach
+    │       ├── iframe_child_secret.html # Iframe child: AKIA canary only the walk can reach
+    │       └── deep.html            # Three-level nested window graph (max_depth pruning)
     ├── node/
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
@@ -132,7 +133,7 @@ wess/
     ├── test_orchestrator.py # Scan orchestration helper tests (severity summary)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup, library matching)
     ├── test_walker.py      # Walker bridge tests (mocked page)
-    └── test_integration.py # Real Chromium tests (@pytest.mark.integration)
+    └── test_integration.py # Real Chromium tests: scan pipeline, report formats, CLI entry point (@pytest.mark.integration)
 ```
 
 ## Prerequisites
@@ -1044,7 +1045,7 @@ uv run pytest -q -n auto
 # Unit tests only (skip real Chromium, ~0.5s)
 uv run pytest -m "not integration" -q
 
-# Integration tests only (real Chromium + local fixture server, ~25s)
+# Integration tests only (real Chromium + local fixture server + CLI entry point, ~30s)
 uv run pytest -m integration -q
 
 # A single test file

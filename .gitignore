@@ -1,4 +1,6 @@
 .vscode/
+coverage/
+.coverage
 __pycache__/
 node_modules/
 reports/

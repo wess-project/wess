@@ -22,7 +22,8 @@ const probeSrc = fs
     .replace('__MATCHER_BODY__', matcherSrc)
     .trim()
     .replace(/;$/, '');
-const probe = eval(`(${probeSrc})`);
+const probe = eval(`(${probeSrc})
+//# sourceURL=${path.join(scannerDir, 'escapes_probe.js')}`);
 const initSrc = fs
     .readFileSync(path.join(scannerDir, 'escapes_init.js'), 'utf8')
     .trim()
@@ -91,7 +92,8 @@ function installGlobals() {
 // the page's own escape calls now accumulate into.
 function runInit() {
     installGlobals();
-    eval(initSrc);
+    eval(`${initSrc}
+//# sourceURL=${path.join(scannerDir, 'escapes_init.js')}`);
     return globalThis.window.__wessEscapes;
 }
 
@@ -345,7 +347,8 @@ async function main() {
         assert.strictEqual(beaconCalls[0][0], '/a');
         // Re-running the instrumentation is a no-op: the guard sees the
         // recording and the APIs are not wrapped twice.
-        eval(initSrc);
+        eval(`${initSrc}
+//# sourceURL=${path.join(scannerDir, 'escapes_init.js')}`);
         assert.strictEqual(globalThis.window.__wessEscapes, rec);
         navigator.sendBeacon('/b', 'data');
         assert.strictEqual(beaconCalls.length, 2);

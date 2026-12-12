@@ -19,7 +19,15 @@ from wess.config.loading import load_engine_config
 from wess.config.models import NetworkEngine
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library
-from wess.core.scanner.vuln import VulnMatcher, fingerprint_header, open_cve_db
+from wess.core.scanner.vuln import (
+    VulnMatcher,
+    _cve_brief,
+    _is_adjacent,
+    _rewrite_osvdb,
+    _severity_for,
+    fingerprint_header,
+    open_cve_db,
+)
 from wess.db.models import CveDatabase, CveRow
 
 
@@ -442,6 +450,94 @@ class TestCveLookup:
         cve_findings = [f for f in findings if f.finding_type == "cve_match"]
         assert len(cve_findings) == 1
         assert cve_findings[0].severity == "critical"  # 9.5 >= 9.0
+
+
+class TestCvssBands:
+    """The CVSS-score fallback bands: an unrecognised or missing label ranks by score."""
+
+    @staticmethod
+    def _row(score: float | None, label: str | None = None) -> CveRow:
+        return CveRow(
+            "CVE-2024-0099",
+            "Test Product",
+            "1.0.0",
+            "2.0.0",
+            score,
+            "band test",
+            "2024-01-01",
+            "nvd",
+            vendor="Test",
+            product_name="Product",
+            severity_label=label,
+        )
+
+    @pytest.mark.parametrize(
+        ("score", "expected"),
+        [
+            (10.0, "critical"),
+            (9.0, "critical"),  # band boundary: >= 9.0
+            (8.9, "high"),  # just below the critical band
+            (7.0, "high"),  # band boundary: >= 7.0
+            (6.9, "medium"),  # just below the high band
+            (4.0, "medium"),  # band boundary: >= 4.0
+            (3.9, "low"),  # just below the medium band
+            (0.5, "low"),
+            (None, "medium"),  # no label and no score
+        ],
+    )
+    def test_fallback_band_selection(self, score: float | None, expected: str) -> None:
+        assert _severity_for(self._row(score)) == expected
+
+    def test_unrecognised_label_falls_back_to_band(self) -> None:
+        # "UNKNOWN" maps to no canonical severity, so the score band decides.
+        assert _severity_for(self._row(4.0, label="UNKNOWN")) == "medium"
+
+
+class TestCveBrief:
+    """``_cve_brief`` joins the optional CVE fields, skipping absent ones."""
+
+    @staticmethod
+    def _row(**overrides: Any) -> CveRow:
+        kwargs: dict[str, Any] = {
+            "cve_id": "CVE-2024-0099",
+            "product": "Test Product",
+            "version_min": "1.0.0",
+            "version_max": "2.0.0",
+            "cvss_score": None,
+            "description": "",
+            "published_date": "2024-01-01",
+            "source": "nvd",
+            "vendor": "Test",
+            "product_name": "Product",
+        }
+        kwargs.update(overrides)
+        return CveRow(**kwargs)
+
+    def test_minimal_row_is_the_cve_id_alone(self) -> None:
+        assert _cve_brief(self._row()) == "CVE-2024-0099"
+
+    def test_all_optional_fields_present(self) -> None:
+        row = self._row(
+            cvss_score=5.5,
+            description="moderately severe",
+            severity_label="MODERATE",
+            cwe_id="CWE-100",
+            cwe_name="Null Pointer",
+            fixed_version="2.0.1",
+            epss_score=0.1,
+        )
+        assert (
+            _cve_brief(row)
+            == "CVE-2024-0099 | CVSS 5.5 | MODERATE | CWE-100 Null Pointer | fixed in 2.0.1 | EPSS 10.0% | moderately severe"
+        )
+
+    def test_cwe_without_name_still_lists_the_id(self) -> None:
+        row = self._row(cwe_id="CWE-100")
+        assert _cve_brief(row) == "CVE-2024-0099 | CWE-100"
+
+    def test_description_truncated_at_120_chars(self) -> None:
+        row = self._row(description="x" * 200)
+        assert _cve_brief(row).split(" | ")[-1] == "x" * 120
 
 
 class TestCveSeverityLabels:
@@ -963,3 +1059,91 @@ class TestOpenCveDb:
         result = open_cve_db(path)
         assert result is not None
         result.close()
+
+
+class TestGapPaths:
+    """Adjacent-version and header-fallback edges the standard fixtures never reach."""
+
+    def test_osvdb_url_with_invalid_ipv6_is_returned_unchanged(self) -> None:
+        # urlsplit raises on an unmatched bracket: the link passes through.
+        url = "http://[2001:db8::1"
+        assert _rewrite_osvdb(url, "CVE-2024-0001") == url
+
+    def test_adjacent_version_with_non_decimal_digit(self) -> None:
+        # A Unicode digit passes .isdigit() but not int(): the parse fails closed.
+        row = CveRow("CVE-2024-0001", "P", "1.2.3", "1.2.10", 5.0, "", "", "nvd")
+        assert _is_adjacent(row, "1.2.²") is False
+
+    def test_adjacent_short_version_is_false(self) -> None:
+        row = CveRow("CVE-2024-0001", "P", "1.2.3", "1.2.10", 5.0, "", "", "nvd")
+        assert _is_adjacent(row, "1.2") is False
+
+    def test_adjacent_short_bound_is_false(self) -> None:
+        row = CveRow("CVE-2024-0001", "P", "1.2", "1.2.10", 5.0, "", "", "nvd")
+        assert _is_adjacent(row, "1.2.3") is False
+
+    def test_adjacent_non_decimal_bound_is_false(self) -> None:
+        row = CveRow("CVE-2024-0001", "P", "1.2.3", "1.2.²", 5.0, "", "", "nvd")
+        assert _is_adjacent(row, "1.2.3") is False
+
+    async def test_header_fallback_via_response_headers_dict(self, db: CveDatabase) -> None:
+        # The list-miss falls back to the response_headers dict (same lookup
+        # shape either way).
+        record = make_record_base(
+            url="http://example.com/",
+            response_headers={"server": "Apache/2.4.49"},
+            response_header_list=[],
+        )
+        matcher = make_matcher(make_config(), db=db)
+        findings = matcher.match([record])
+        assert [f.finding_type for f in findings].count("vuln_header") == 1
+
+    async def test_lookup_error_degrades_to_header_only(self, db: CveDatabase) -> None:
+        # A lookup error on the exact-match query degrades to the header
+        # finding; the CVE finding is skipped.
+        class _RejectingDB:
+            def resolve_product(self, token: str) -> str | None:
+                return db.resolve_product(token)
+
+            def lookup_cves(self, product: str, version: str) -> list[CveRow]:
+                raise sqlite3.DatabaseError(f"database disk image is malformed at {product}/{version}")
+
+        matcher = VulnMatcher(make_config(), cast(CveDatabase, _RejectingDB()), risk_mapping=load_engine_config().risk_mapping)
+        records = [make_record(response_headers={"Server": "Apache/2.4.49"})]
+        findings = matcher.match(records)
+        assert [f.finding_type for f in findings] == ["vuln_header"]
+
+    async def test_adjacent_lookup_error_returns_no_cve_findings(self, db: CveDatabase) -> None:
+        # No exact rows, then the adjacent-path lookup fails: no CVE finding.
+        class _AdjacencyBrokenDB:
+            def resolve_product(self, token: str) -> str | None:
+                return db.resolve_product(token)
+
+            def lookup_cves(self, _product: str, _version: str) -> list[CveRow]:
+                return []
+
+            def lookup_product(self, product: str) -> list[CveRow]:
+                raise sqlite3.DatabaseError(f"database disk image is malformed at {product}")
+
+        matcher = VulnMatcher(
+            make_config(), cast(CveDatabase, _AdjacencyBrokenDB()), risk_mapping=load_engine_config().risk_mapping
+        )
+        records = [make_record(response_headers={"Server": "Apache/2.4.100"})]
+        findings = matcher.match(records)
+        assert [f.finding_type for f in findings] == ["vuln_header"]
+
+    async def test_relative_url_skips_scheme_stripping(self, db: CveDatabase) -> None:
+        # A URL without a scheme skips the "://" branch; patterns still
+        # match afterwards.
+        matcher = make_matcher(make_config(), db=db)
+        records = [make_record_base(url="/about")]
+        assert matcher.match(records) == []
+
+    async def test_adjacent_guard_returns_nothing_without_db(self) -> None:
+        # The db-less guard inside _adjacent_findings is unreachable through
+        # match() (the caller checks first); pin it directly.
+        matcher = make_matcher(make_config(), db=None)
+        fp = fingerprint_header("Apache/2.4.49")
+        assert fp is not None
+        record = make_record_base(url="http://example.com/")
+        assert matcher._adjacent_findings(record, fp, "Apache HTTP Server") == []

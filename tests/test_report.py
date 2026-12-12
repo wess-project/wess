@@ -14,7 +14,16 @@ from rich.console import Console
 
 from wess.config.models import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
-from wess.core.report import confidence_label, render_console, render_csv, render_html, render_json, render_report
+from wess.core.report import (
+    _cvss_severity,
+    _reference_label,
+    confidence_label,
+    render_console,
+    render_csv,
+    render_html,
+    render_json,
+    render_report,
+)
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.secret import Finding
@@ -747,3 +756,65 @@ class TestRenderReport:
             result = render_report([], output_format=fmt, console=console, url="https://x.com", libraries=libs, bands=BANDS)
             assert result is not None
             assert "jquery" in result
+
+
+class TestErrorPaths:
+    """Renderer error/null paths: absent product/percentile/score fields and
+    an unparseable reference URL."""
+
+    def test_cvss_severity_bands(self) -> None:
+        # The score -> band mapping under the HTML CVSS cell.
+        assert _cvss_severity(9.0) == "critical"
+        assert _cvss_severity(8.99) == "high"
+        assert _cvss_severity(7.0) == "high"
+        assert _cvss_severity(6.99) == "medium"
+        assert _cvss_severity(4.0) == "medium"
+        assert _cvss_severity(3.99) == "low"
+
+    def test_reference_label_invalid_url_returns_identifier(self) -> None:
+        # urlsplit raises ValueError on an unmatched bracket; the label
+        # falls back to the identifier (the last path segment).
+        url = "http://[2001:db8::1"
+        assert _reference_label(url) == url.rsplit("/", 1)[-1]
+
+    def test_summary_line_omits_product_when_absent(self) -> None:
+        cve = make_cve(product="")
+        console = Console(record=True, file=None, width=400)
+        render_console([make_finding(finding_type="cve_match", cve=cve)], console, bands=BANDS)
+        text = console.export_text()
+        assert "feed=nvd+github-advisory" in text
+        assert "product=" not in text
+
+    def test_summary_line_epss_without_percentile(self) -> None:
+        cve = make_cve(epss_percentile=None)
+        console = Console(record=True, file=None, width=400)
+        render_console([make_finding(finding_type="cve_match", cve=cve)], console, bands=BANDS)
+        text = console.export_text()
+        assert "EPSS 0.68%" in text
+        assert "percentile" not in text
+
+    def test_html_cells_null_cvss_and_epss_score(self) -> None:
+        cve = make_cve(cvss_score=None, epss_score=None)
+        html = render_html([make_finding(finding_type="cve_match", cve=cve)], "https://example.com", bands=BANDS)
+        assert 'data-sort="9.8"' not in html  # the common fixture's score must not leak back in
+        assert ">9.8</td>" not in html
+        assert "0.68%" not in html  # absent epss likewise
+
+    def test_html_cells_no_percentile_and_no_product(self) -> None:
+        cve = make_cve(product="", epss_percentile=None)
+        html = render_html([make_finding(finding_type="cve_match", cve=cve)], "https://example.com", bands=BANDS)
+        assert "Apache HTTP Server" not in html  # product omitted
+        assert "0.68% (47.8%)" not in html  # percentile omitted
+        assert "0.68%" in html  # bare EPSS still renders
+
+
+class TestValuePreviewEdge:
+    """The console renderer omits the value line for empty previews (the only
+    skipped optional line)."""
+
+    def test_no_value_preview_omits_value_line(self) -> None:
+        console = Console(record=True, file=None, width=400)
+        render_console([make_finding(value_preview="")], console, bands=BANDS)
+        text = console.export_text()
+        assert "value:" not in text
+        assert "risk:" in text

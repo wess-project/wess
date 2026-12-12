@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import json
+import zipfile
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -10,7 +13,7 @@ from builders import osv_record, osv_zip
 from helpers import SYNC_CAP, feed_settings, make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync import _first_osv_cwe, _osv_range_bounds, _osv_reference_urls
+from wess.db.sync import CveSync, _first_osv_cwe, _humanize_wait, _osv_range_bounds, _osv_reference_urls
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -524,3 +527,224 @@ class TestFirstOsvCwe:
     def test_placeholders_and_empty_ignored(self) -> None:
         assert _first_osv_cwe({"cwe_ids": ["General"], "cwe": "n/a"}) is None
         assert _first_osv_cwe({}) is None
+
+
+# ---------------------------------------------------------------------------
+# Dump edge cases and stream exhaustion
+# ---------------------------------------------------------------------------
+
+
+def _zip_with(members: dict[str, str]) -> bytes:
+    """Build an in-memory ecosystem dump with arbitrary members."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in members.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+class TestOsvDumpEdges:
+    """Skipping rules for the dump's members (non-JSON names, unreadable
+    records, non-dict records)."""
+
+    async def test_non_json_member_skipped(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        rec = osv_record("CVE-2024-0001")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=_zip_with({"README.txt": "plain text\n", "rec.json": json.dumps(rec)}))
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1  # only the JSON record parsed
+        assert result.inserted == 1
+
+    async def test_unreadable_json_member_skipped(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        rec = osv_record("CVE-2024-0001")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(
+                200,
+                content=_zip_with({"bad.json": "not json {{{", "rec.json": json.dumps(rec)}),
+            )
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1
+
+    async def test_non_dict_record_skipped(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        rec = osv_record("CVE-2024-0001")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(
+                200,
+                content=_zip_with({"list.json": "[1, 2, 3]", "rec.json": json.dumps(rec)}),
+            )
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1
+
+
+class TestOsvMappingEdges:
+    """Direct mapping edge cases for the OSV record shape."""
+
+    def test_ghsa_alias_fallback(self) -> None:
+        rec = {
+            "id": "CVE-2024-0001",
+            "aliases": ["GHSA-aaaa-bbbb-cccc"],
+            "affected": [
+                {
+                    "package": {"name": "requests", "ecosystem": "PyPI"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "2.0"}]}],
+                }
+            ],
+        }
+        rows = CveSync._map_osv_vuln(rec, 5)
+        assert len(rows) == 1
+        assert rows[0].cve_id == "CVE-2024-0001"
+        assert rows[0].ghsa_id == "GHSA-aaaa-bbbb-cccc"
+
+    def test_no_cve_id_at_all_returns_empty(self) -> None:
+        rec = {"id": "", "aliases": [], "affected": [{"package": {"name": "requests"}}]}
+        assert CveSync._map_osv_vuln(rec, 5) == []
+
+    def test_non_dict_affected_skipped(self) -> None:
+        rec = {
+            "id": "CVE-2024-0001",
+            "aliases": [],
+            "affected": [
+                None,
+                {
+                    "package": {"name": "requests", "ecosystem": "PyPI"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "2.0"}]}],
+                },
+            ],
+        }
+        rows = CveSync._map_osv_vuln(rec, 5)
+        assert len(rows) == 1
+        assert rows[0].package_name == "requests"
+
+    def test_affected_without_name_skipped(self) -> None:
+        rec = {
+            "id": "CVE-2024-0001",
+            "aliases": [],
+            "affected": [{"package": {"ecosystem": "PyPI"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "2.0"}]}]}],
+        }
+        assert CveSync._map_osv_vuln(rec, 5) == []
+
+    def test_non_dict_event_skipped(self) -> None:
+        bounds = _osv_range_bounds([{"type": "ECOSYSTEM", "events": ["not-a-dict", {"introduced": "1.0"}, {"fixed": "2.0"}]}])
+        assert bounds is not None
+        assert bounds[0] == "1.0"
+        assert bounds[1] == "2.0"
+        assert bounds[3] == "2.0"
+
+
+class TestOsvStreamExhaustion:
+    """Rate-limited and connection-error exhaustion on the ecosystem stream."""
+
+    async def test_indicated_wait_wins_on_stream(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        calls = {"n": 0}
+        rec = osv_record("CVE-2024-0001")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    429,
+                    content=b"",
+                    headers={"Retry-After": "30"},
+                )
+            return httpx.Response(200, content=osv_zip(rec))
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.fetched == 1
+        assert calls["n"] == 2
+
+    async def test_connection_error_exhaustion(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            raise httpx.ConnectError("connection refused")
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is not None
+        assert "OSV sync failed on page 1" in result.error
+        assert "connection refused" in result.error
+
+
+class TestHumanizeWait:
+    """Console-side wait formatting."""
+
+    def test_hours_rendered_beyond_90_minutes(self) -> None:
+        assert _humanize_wait(10000) == "2.8h"
+
+
+class TestOsvMisc:
+    """Package/severity edge cases and stream rate-limit exhaustion."""
+
+    def test_package_raw_not_a_dict_is_ignored(self) -> None:
+        rec = {
+            "id": "CVE-2024-0001",
+            "aliases": [],
+            "affected": [
+                {
+                    "package": "requests",  # not a dict: no name/ecosystem resolvable
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "2.0"}]}],
+                }
+            ],
+        }
+        assert CveSync._map_osv_vuln(rec, 5) == []
+
+    def test_v3_vector_found_past_v4_first_entry(self) -> None:
+        rec = {
+            "id": "CVE-2024-0001",
+            "aliases": [],
+            "severity": [
+                {"type": "CVSS_V4", "score": "V4-VECTOR"},
+                {"type": "CVSS_V3", "score": "V3-VECTOR"},
+            ],
+            "affected": [
+                {
+                    "package": {"name": "requests", "ecosystem": "PyPI"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "2.0"}]}],
+                }
+            ],
+        }
+        rows = CveSync._map_osv_vuln(rec, 5)
+        assert len(rows) == 1
+        # The CVSS V3 vector wins over V4.
+        assert rows[0].cvss_vector == "V3-VECTOR"
+
+    async def test_rate_limited_stream_exhaustion(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(429, content=b"")
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is not None
+        assert "OSV sync failed on page 1" in result.error
+        assert "HTTP 429" in result.error

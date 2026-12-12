@@ -16,7 +16,8 @@ const probeSrc = fs
 // (the permission/feature name lists): evaluate it the way the Python runner
 // hands it to frame.evaluate(), and default the options to the shipped engine
 // lists so the bare probe() calls below exercise the engine-config names.
-const rawProbe = eval(`(${probeSrc})`);
+const rawProbe = eval(`(${probeSrc})
+//# sourceURL=${path.join(scannerDir, 'posture_probe.js')}`);
 const OPTIONS = {
     permissions: ['geolocation', 'clipboard-read', 'notifications', 'camera', 'microphone', 'persistent-storage'],
     features: ['camera', 'microphone', 'geolocation', 'fullscreen', 'payment', 'usb'],

@@ -20,7 +20,8 @@ const probeSrc = fs
     .replace(/;$/, '');
 // The probe asset is a single async arrow function: evaluate it the way the
 // Python runner hands it to frame.evaluate().
-const probe = eval(`(${probeSrc})`);
+const probe = eval(`(${probeSrc})
+//# sourceURL=${path.join(scannerDir, 'opfs_probe.js')}`);
 
 // Mirrors the shipped default.yaml secrets section, with an exclusion added
 // to exercise the exclusion path and placeholder rules emptied so the

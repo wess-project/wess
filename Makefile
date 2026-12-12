@@ -4,7 +4,7 @@
 # target's commands directly — each recipe below is its complete command
 # list (e.g. test-python is `uv run pytest -q -n auto`).
 
-.PHONY: test test-python test-js lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example
+.PHONY: test coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example
 
 CURRENT_DIR := $(CURDIR)
 
@@ -24,6 +24,8 @@ dead-code:
 
 test: test-python test-js
 
+coverage: test-python-coverage test-js-coverage
+
 test-python:
 	@echo "\n==== Running python tests\n"
 	uv run pytest -q -n auto
@@ -40,6 +42,14 @@ test-js:
 	node tests/node/posture_probe.test.js
 	node tests/node/quota_probe.test.js
 	node tests/node/escapes_probe.test.js
+
+test-python-coverage:
+	@echo "\n==== Running python coverage\n"
+	uv run pytest -q -n auto --cov=wess
+
+test-js-coverage:
+	@echo "\n==== Running javascript coverage\n"
+	npm run test:coverage
 
 lint: lint-python lint-js
 

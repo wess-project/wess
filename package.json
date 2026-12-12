@@ -7,10 +7,24 @@
     "test": "node tests/node/secret_matcher.test.js",
     "lint": "eslint wess/core/scanner/ tests/node/",
     "format": "prettier --write wess/core/scanner/ tests/node/",
-    "format:check": "prettier --check wess/core/scanner/ tests/node/"
+    "format:check": "prettier --check wess/core/scanner/ tests/node/",
+    "test:coverage": "rm -rf coverage && for f in tests/node/*.test.js; do c8 --reporter=none node \"$f\"; done && c8 report"
   },
   "devDependencies": {
+    "c8": "^12.0.0",
     "eslint": "^10.15.0",
     "prettier": "^3.10.1"
+  },
+  "c8": {
+    "all": true,
+    "clean": false,
+    "temp-directory": "coverage/tmp",
+    "include": [
+      "wess/core/scanner/*.js"
+    ],
+    "reporter": [
+      "text"
+    ],
+    "report-dir": "coverage"
   }
 }

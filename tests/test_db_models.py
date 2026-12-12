@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from wess.db.models import CveDatabase, CveRow
+from wess.db.models import CveDatabase, CveRow, _parse_version
 
 
 class TestSchema:
@@ -648,3 +648,38 @@ class TestEnrichmentColumns:
         assert cve.nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"
         # GHSA-keyed rows have no NVD page; only the advisory URL resolves.
         assert ghsa.github_advisory_url() == "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"
+
+
+class TestInvalidVersionFallback:
+    """_parse_version: strings that are not PEP 440 fall back to a digit tuple."""
+
+    def test_unparseable_versions_fall_back_to_digit_tuple(self) -> None:
+        # CPE-ish / letter-suffixed strings: digits per segment, order kept,
+        # segments with no digits dropped.
+        assert _parse_version("*") == ()
+        assert _parse_version("1.x.3") == (1, 3)
+        assert _parse_version("dev-123") == (123,)
+        assert _parse_version("apache-2.4") == (2, 4)
+        assert _parse_version("NOT A VERSION") == ()
+
+    def test_parseable_versions_stay_version(self) -> None:
+        from packaging.version import Version
+
+        assert _parse_version("1.2.3") == Version("1.2.3")
+
+
+class TestAliasBranches:
+    """resolve_product alias-resolution edges."""
+
+    def test_empty_token_returns_none(self, db: CveDatabase) -> None:
+        assert db.resolve_product("") is None
+
+    def test_multi_word_token_with_empty_part_continues(self, db: CveDatabase) -> None:
+        # A leading space splits to an empty vendor segment; the loop must
+        # skip it (not query the pair) and fall through to None.
+        assert db.resolve_product(" apache") is None
+
+    def test_multi_word_token_no_pair_match_continues(self, db: CveDatabase) -> None:
+        # Three words, no matching curated/pair/package/vendor: the loop
+        # runs every split and returns None.
+        assert db.resolve_product("foo bar baz") is None

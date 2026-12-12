@@ -3,7 +3,9 @@
 These tests launch an actual browser (installed via
 ``uv run playwright install chromium``) and scan pages served by a local
 fixture server. Deselect with ``-m "not integration"`` when the browser
-binary is unavailable.
+binary is unavailable. The CLI slice (``TestCliIntegration``) additionally
+drives the Typer entry point — argv -> config -> engine -> scan -> report —
+end-to-end, pinning the public command surface a refactor must not change.
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ import yaml
 from helpers import make_console
 from playwright.async_api import Error as PlaywrightError
 from rich.console import Console
+from typer.testing import CliRunner
 
+from wess.cli.app import app as wess_app
 from wess.config.defaults import load_default_config_data, load_engine_default_data
 from wess.config.loading import load_engine_config
 from wess.config.models import AppConfig, ScanConfig
@@ -51,6 +55,8 @@ async def run_scan(cfg: ScanConfig, console: Console) -> int:
 
 
 pytestmark = pytest.mark.integration
+
+runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
@@ -1162,3 +1168,545 @@ class TestLibraryInventory:
         assert ("lodash", "4.17.21") in libs
         assert ("jquery", "3.7.1") in libs
         assert libs[("jquery", "3.7.1")].endswith("/static/js/jquery-3.7.1.js")
+
+
+class TestFindingRanking:
+    """The report ranking contract (README: Output formats): findings are
+    ordered by descending ``(severity, confidence)`` — severity dominates and
+    confidence only breaks ties within one severity level — in every format."""
+
+    async def test_console_ranks_findings_by_severity_then_confidence(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        output = console.export_text()
+        # The deterministic fixture page + the shipped engine yield exactly
+        # eight findings: the count header and the severity summary line are
+        # user-visible output a refactor must not change.
+        assert "8 finding(s)" in output
+        assert "Scan complete — 3 high, 3 medium, 2 info" in output
+        # Every finding renders its risk_mapping text as a ``risk:`` line.
+        assert output.count("risk:") == 8
+        # Descending (severity, confidence), pinned by anchor order: the 0.9
+        # value tier leads, the 0.6 opaque tier follows inside the same
+        # severity, the key tier and the placeholder trail. Anchors are the
+        # type+location tokens, not the rendered column alignment.
+        marks = [
+            "secret_value at apiKey",
+            "secret_value at encodedSecret (confidence high)",
+            "secret_value at encodedSecret (confidence medium)",
+            "secret_key at apiKey",
+            "secret_key at config.aws_secret",
+            "secret_key at encodedSecret",
+            "vuln_header at",
+            "secret_placeholder at config.aws_secret",
+        ]
+        positions: list[int] = []
+        for mark in marks:
+            assert mark in output, mark
+            positions.append(output.index(mark))
+        assert positions == sorted(positions)
+
+    async def test_json_report_keeps_the_ranked_order(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        # The exact ranked sequence for the deterministic fixture page: the
+        # JSON array carries the same (severity, confidence) order the console
+        # prints, numeric scores included (only the console labels bands).
+        assert [(f["severity"], f["confidence"], f["finding_type"], f["location"]) for f in data["findings"]] == [
+            ("high", 0.9, "secret_value", "apiKey"),
+            ("high", 0.9, "secret_value", "encodedSecret"),
+            ("high", 0.6, "secret_value", "encodedSecret"),
+            ("medium", 0.5, "secret_key", "apiKey"),
+            ("medium", 0.5, "secret_key", "config.aws_secret"),
+            ("medium", 0.5, "secret_key", "encodedSecret"),
+            ("info", 0.8, "vuln_header", f"{fixture_server.base_url}/secret.html"),
+            ("info", 0.3, "secret_placeholder", "config.aws_secret"),
+        ]
+        # Page-context findings are never third-party.
+        assert all(f["third_party"] is False for f in data["findings"])
+
+
+class TestEmptyScan:
+    """A scan that finds nothing reports it plainly (README: Output formats):
+    the console says so in its own words, and the file formats emit the empty
+    sets. The engine's network lists are emptied and the CVE cache points at
+    a missing DB so the fixture server's ``Server`` header cannot contribute
+    a finding — the scan itself is genuinely clean."""
+
+    @pytest.fixture(autouse=True)
+    def quiet_engine(self, write_engine_config: Callable[..., Path], tmp_path: Path) -> None:
+        data = load_engine_default_data()
+        data["network"]["fingerprint_headers"] = []
+        data["network"]["suspicious_paths"] = []
+        data["cache"]["db_path"] = str(tmp_path / "missing-cve.db")
+        write_engine_config(data)
+
+    async def test_console_reports_a_clean_scan(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        output = console.export_text()
+        assert "✓ No security findings detected" in output
+        assert "Scan complete — no findings" in output
+        # Empty sets render no sections at all.
+        assert "Posture Findings" not in output
+        assert "JavaScript Libraries" not in output
+
+    async def test_json_report_reports_empty_sets(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/index.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        assert data["findings"] == []
+        assert data["postureFindings"] == []
+        assert data["libraries"] == []
+
+    async def test_html_report_renders_the_empty_state(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/index.html",
+            output_format="html",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.html"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        # The empty-state paragraph stands in for the findings table, and no
+        # named section is rendered for an empty posture set or inventory.
+        assert "No security findings detected." in content
+        assert "<h2>Posture Findings</h2>" not in content
+        assert "<h2>JavaScript Libraries</h2>" not in content
+
+    async def test_csv_report_emits_only_the_header(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/index.html",
+            output_format="csv",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.csv"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        # Header row only: the labelled posture/library sections are omitted
+        # when their sets are empty.
+        lines = content.strip().splitlines()
+        assert len(lines) == 1
+        assert lines[0].startswith("finding_type,severity,confidence,location,detail,value_preview,risk,third_party,")
+        assert "Posture Findings" not in content
+        assert "JavaScript Libraries" not in content
+
+
+class TestThirdPartyMarking:
+    """Every finding carries the ``third_party`` flag: the storage finding
+    from the cross-origin child frame (``localhost`` vs the ``127.0.0.1``
+    target host) is third-party; the page-context network finding is not."""
+
+    async def test_json_flags_cross_origin_findings(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/storage_frame.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        # The child frame's finding carries its origin as an @-suffix and is
+        # flagged third-party (the dedup pass folded the duplicate
+        # observations into the one flagged finding).
+        child = [f for f in data["findings"] if f["location"].startswith("sessionStorage:child_ref@")]
+        assert child, "the cross-origin frame's storage canary must be found"
+        assert all(f["third_party"] is True for f in child)
+        # The page-context network finding (located at the 127.0.0.1 target)
+        # is first-party.
+        headers = [f for f in data["findings"] if f["finding_type"] == "vuln_header"]
+        assert headers
+        assert all(f["third_party"] is False for f in headers)
+
+    async def test_console_marks_third_party_findings(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/storage_frame.html")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        text = console.export_text()
+        # The marker trails the confidence label on the flagged line; the
+        # first-party network finding carries none — exactly one marker.
+        assert text.count("(third-party domain)") == 1
+        assert "sessionStorage:child_ref@http://localhost" in text
+
+
+class TestReportSetSections:
+    """Posture findings and the JS library inventory are separate named sets
+    in every format — never mixed into the findings list."""
+
+    async def test_json_posture_entries_carry_only_the_slim_model(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/posture_frame.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        posture = data["postureFindings"]
+        # The exact count depends on the browser's default iframe policy; the
+        # slim model contract does not: three keys, no severity/confidence.
+        assert posture, "the fixture frame's blocked features must surface"
+        assert all(sorted(p.keys()) == ["detail", "finding_type", "location"] for p in posture)
+        # The regular set never mixes in posture observations.
+        assert all(f["finding_type"] != "permission_posture" for f in data["findings"])
+
+    async def test_csv_appends_labelled_posture_section(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/posture_frame.html",
+            output_format="csv",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.csv"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        # After the findings block: a label row, the slim header, one row per
+        # observation.
+        assert "Posture Findings\nfinding_type,location,detail\n" in content
+        assert "permission_posture,feature-policy:" in content
+
+    async def test_html_renders_the_posture_section(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/posture_frame.html",
+            output_format="html",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.html"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        assert "<h2>Posture Findings</h2>" in content
+        assert "permission_posture" in content
+        # The child frame's origin suffix survives into the Location column.
+        assert "feature-policy:camera@http://localhost" in content
+
+    async def test_csv_appends_labelled_library_section(
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+        write_engine_config: Callable[..., Path],
+    ) -> None:
+        # Hermetic: the engine's CVE cache points at a missing DB, so no
+        # cve_match row depends on the developer's synced cache.
+        write_engine_config(db_path=tmp_path / "missing-cve.db")
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/libraries.html",
+            output_format="csv",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.csv"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        assert "JavaScript Libraries\nname,version,source_url\n" in content
+        assert "fakelib,1.2.3," in content
+        assert "jquery,3.7.1," in content
+
+    async def test_html_renders_the_library_section(
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+        write_engine_config: Callable[..., Path],
+    ) -> None:
+        write_engine_config(db_path=tmp_path / "missing-cve.db")
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/libraries.html",
+            output_format="html",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        files = list((tmp_path / "reports").glob("*-scan-report.html"))
+        assert len(files) == 1
+        content = files[0].read_text()
+        assert "<h2>JavaScript Libraries</h2>" in content
+        assert "fakelib" in content
+
+
+class TestValuePreviewPolicy:
+    """Value previews never carry more than 80 characters — the preview
+    policy every value-bearing surface shares — in the JSON report too."""
+
+    async def test_previews_are_capped_at_eighty_chars(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/tokens.html",
+            output_format="json",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        previews = [f["value_preview"] for f in data["findings"] if f["value_preview"]]
+        assert previews
+        assert all(len(p) <= 80 for p in previews)
+        # The JWT canaries are longer than the cap: at least one preview sits
+        # exactly at it (truncated, never passed through whole).
+        assert any(len(p) == 80 for p in previews)
+
+
+class TestMaxDepthPruning:
+    """``walker.max_depth`` prunes the graph walk: the canary three levels
+    under ``window`` (a.b.c.apiKey) is reached at the default depth and never
+    reached at depth 2."""
+
+    async def test_max_depth_prunes_the_walk(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
+        url = f"{fixture_server.base_url}/deep.html"
+        console = make_console()
+        assert await run_scan(make_cfg(url, **{"walker.max_depth": 2}), console) == 0
+        shallow = console.export_text()
+        assert "AKIATESTKEYFORUNITTEST" not in shallow
+        assert "a.b.c.apiKey" not in shallow
+
+        console = make_console()
+        assert await run_scan(make_cfg(url), console) == 0
+        deep = console.export_text()
+        assert "AKIATESTKEYFORUNITTEST" in deep
+        assert "a.b.c.apiKey" in deep
+
+
+class TestCliIntegration:
+    """End-to-end CLI coverage (the real Typer entry point, not the orchestrator directly).
+
+    The unit CLI tests mock the orchestrator; these run the full stack —
+    argv -> config load -> engine load -> browser -> orchestrator -> report —
+    against the real fixture server and headless Chromium.  The CLI command
+    drives the scan with ``asyncio.run`` internally, which refuses to nest
+    inside the async tests' running event loop — so these run as sync tests.
+    """
+
+    def test_scan_command_runs_end_to_end(self, fixture_server: FixtureServer) -> None:
+        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/index.html"])
+        assert result.exit_code == 0
+        assert "Wess Fixture Home" in result.output
+        assert "Scan complete" in result.output
+
+    def test_scan_command_writes_json_report(self, fixture_server: FixtureServer, tmp_path: Path) -> None:
+        result = runner.invoke(
+            wess_app,
+            [
+                "scan",
+                f"{fixture_server.base_url}/secret.html",
+                "--output-format",
+                "json",
+                "--output",
+                str(tmp_path / "reports"),
+            ],
+        )
+        assert result.exit_code == 0
+        import json
+
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        assert any(f["finding_type"] == "secret_value" for f in data["findings"])
+
+    def test_scan_command_unreachable_returns_2(self) -> None:
+        result = runner.invoke(wess_app, ["scan", "http://127.0.0.1:1/", "--timeout", "3"])
+        assert result.exit_code == 2
+        assert "error" in result.output
+
+    def test_scan_command_unknown_min_confidence_returns_2(self, fixture_server: FixtureServer) -> None:
+        # Fast fail: the band is resolved before any browser work.
+        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/index.html", "--min-confidence", "bogus"])
+        assert result.exit_code == 2
+        assert "unknown confidence band 'bogus'" in result.output
+
+    def test_scan_command_empty_url_returns_2(self) -> None:
+        result = runner.invoke(wess_app, ["scan", ""])
+        assert result.exit_code == 2
+        assert "target_url must not be empty" in result.output
+
+    def test_show_config_command_prints_valid_yaml(self) -> None:
+        result = runner.invoke(wess_app, ["show-config"])
+        assert result.exit_code == 0
+        data = yaml.safe_load(result.output)
+        assert isinstance(data, dict)
+        assert "target_url" in data
+
+    def test_packaged_entry_point_runs(self) -> None:
+        # `python -m wess.cli.app` exercises the same module + main() guard
+        # the console script resolves to; a refactor that moves the CLI
+        # module or drops the guard fails here.
+        import subprocess  # nosec B404
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-m", "wess.cli.app", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert result.returncode == 0
+        assert "scan" in result.stdout
+
+    def test_config_file_drives_the_pipeline(self, fixture_server: FixtureServer, tmp_path: Path) -> None:
+        # The --config file reaches the full pipeline: its output_format and
+        # output_dir steer the report the real scan writes.
+        import json
+
+        cfg_path = tmp_path / "scan.yaml"
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "output_dir": str(tmp_path / "from-file"),
+                    "storage": {"lazy_probe_settle_ms": 0},
+                    "cli": {"scan": {"output_format": "json"}},
+                }
+            )
+        )
+        result = runner.invoke(wess_app, ["scan", "--config", str(cfg_path), f"{fixture_server.base_url}/secret.html"])
+        assert result.exit_code == 0
+        files = list((tmp_path / "from-file").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        assert any(f["finding_type"] == "secret_value" for f in data["findings"])
+
+    def test_cli_flags_override_config_file_values(self, fixture_server: FixtureServer, tmp_path: Path) -> None:
+        # A flag actually given wins over the config file: the file's
+        # output_format and output_dir are both replaced.
+        cfg_path = tmp_path / "scan.yaml"
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "output_dir": str(tmp_path / "from-file"),
+                    "storage": {"lazy_probe_settle_ms": 0},
+                    "cli": {"scan": {"output_format": "json"}},
+                }
+            )
+        )
+        result = runner.invoke(
+            wess_app,
+            [
+                "scan",
+                "--config",
+                str(cfg_path),
+                "--output-format",
+                "csv",
+                "--output",
+                str(tmp_path / "from-flag"),
+                f"{fixture_server.base_url}/secret.html",
+            ],
+        )
+        assert result.exit_code == 0
+        files = list((tmp_path / "from-flag").glob("*-scan-report.csv"))
+        assert len(files) == 1
+        # The config file's output_dir saw no report: the flag replaced it.
+        assert not (tmp_path / "from-file").exists() or not list((tmp_path / "from-file").glob("*"))
+
+    def test_invalid_config_file_exits_2_without_scanning(self, fixture_server: FixtureServer, tmp_path: Path) -> None:
+        # Validation aborts before any scan work: every violation is
+        # enumerated, and the scan banner never prints.
+        cfg_path = tmp_path / "bad.yaml"
+        cfg_path.write_text("walker:\n  max_depth: 99\n")
+        result = runner.invoke(wess_app, ["scan", "--config", str(cfg_path), f"{fixture_server.base_url}/index.html"])
+        assert result.exit_code == 2
+        assert "config validation failed with 1 violation(s)" in result.output
+        assert "walker.max_depth" in result.output
+        assert "No scan was started." in result.output
+        assert "Wess scanning" not in result.output
+
+    def test_verbose_flag_raises_the_log_level(self, fixture_server: FixtureServer) -> None:
+        # INFO records (navigation, walk completion) surface through the real
+        # logging setup only with -v; the default WARNING level hides them.
+        url = f"{fixture_server.base_url}/index.html"
+        quiet = runner.invoke(wess_app, ["scan", url])
+        assert quiet.exit_code == 0
+        assert "Navigating to" not in quiet.output
+        assert "JS walk complete" not in quiet.output
+        loud = runner.invoke(wess_app, ["scan", "-v", url])
+        assert loud.exit_code == 0
+        assert "Navigating to" in loud.output
+        assert "JS walk complete" in loud.output
+
+    def test_storage_surface_flag_replaces_the_configured_list(self, fixture_server: FixtureServer) -> None:
+        # The repeatable flag replaces the shipped surfaces list: the Web
+        # Storage canaries stay unprobed when only cookies is selected.
+        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/storage.html", "--storage-surface", "cookies"])
+        assert result.exit_code == 0
+        assert "localStorage:apiKey" not in result.output
+
+    def test_storage_surface_flag_is_repeatable(self, fixture_server: FixtureServer) -> None:
+        result = runner.invoke(
+            wess_app,
+            [
+                "scan",
+                f"{fixture_server.base_url}/cookies.html",
+                "--storage-surface",
+                "cookies",
+                "--storage-surface",
+                "web_storage",
+            ],
+        )
+        assert result.exit_code == 0
+        assert "cookie:auth_token" in result.output
+
+    def test_no_storage_disables_the_audit(self, fixture_server: FixtureServer) -> None:
+        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/cookies.html", "--no-storage"])
+        assert result.exit_code == 0
+        assert "storage_secret" not in result.output
+        assert "cookie_flags" not in result.output

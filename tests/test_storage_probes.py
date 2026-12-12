@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 from helpers import AKIA, ENGINE_CONFIG, HIGH_ENTROPY, make_secrets, make_storage
+from playwright.async_api import Error
 
 from wess.config.models import RiskMapping
 from wess.core.scanner import storage as storage_mod
@@ -718,3 +719,71 @@ class TestEscapeSurfaces:
         assert len(findings) == 1
         assert findings[0].finding_type == "beacon_exposure"
         assert findings[0].risk == risk_mapping.describe("beacon_exposure")
+
+
+class TestRunFrameProbeSkipPaths:
+    """The frame-skip edges of ``_run_frame_probe``: a throwing evaluate,
+    a non-dict result, a non-list findings payload, a non-dict finding, and
+    same-origin dedupe."""
+
+    async def test_evaluate_throw_skips_frame(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(side_effect=Error("detached frame"))
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        assert await _run_frame_probe(page, "script", "{}", "Web Storage") == []
+
+    async def test_non_dict_result_skips_frame(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value=["not", "a", "dict"])
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        assert await _run_frame_probe(page, "script", "{}", "Web Storage") == []
+
+    async def test_non_list_findings_skips_frame(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(return_value={"findings": "nope", "stats": {}})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        assert await _run_frame_probe(page, "script", "{}", "Web Storage") == []
+
+    async def test_non_dict_finding_skips_item(self) -> None:
+        frame = AsyncMock()
+        frame.url = "http://127.0.0.1:8000/main"
+        frame.evaluate = AsyncMock(
+            return_value={
+                "findings": [
+                    "garbage",
+                    {"finding_type": "vuln_path", "location": "cache:x", "detail": "d"},
+                ],
+                "stats": {},
+            }
+        )
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame]
+        findings = await _run_frame_probe(page, "script", "{}", "Web Storage")
+        assert [f["finding_type"] for f in findings] == ["vuln_path"]
+
+    async def test_same_origin_frames_are_probed_once(self) -> None:
+        # Same origin as the main frame: the frame contributes once, and no
+        # origin suffix is added.
+        frame1 = AsyncMock()
+        frame1.url = "http://127.0.0.1:8000/a"
+        frame1.evaluate = AsyncMock(return_value={"findings": [{"finding_type": "vuln_path", "location": "x", "detail": "d"}]})
+        frame2 = AsyncMock()
+        frame2.url = "http://127.0.0.1:8000/b"
+        frame2.evaluate = AsyncMock(return_value={"findings": [{"finding_type": "vuln_path", "location": "y", "detail": "d"}]})
+        page = AsyncMock()
+        page.url = "http://127.0.0.1:8000/main"
+        page.frames = [frame1, frame2]
+        findings = await _run_frame_probe(page, "script", "{}", "Web Storage")
+        # Only the first frame was probed; its finding survives.
+        assert frame2.evaluate.await_count == 0
+        assert [f["location"] for f in findings] == ["x"]

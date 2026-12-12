@@ -14,7 +14,8 @@ const probeSrc = fs
     .replace(/;$/, '');
 // The probe asset is a single async arrow function: evaluate it the way the
 // Python runner hands it to frame.evaluate().
-const probe = eval(`(${probeSrc})`);
+const probe = eval(`(${probeSrc})
+//# sourceURL=${path.join(scannerDir, 'quota_probe.js')}`);
 
 // Fake navigator: pass `{}` (or any value without a storage member) for an
 // engine without navigator.storage; setStorage() installs the two APIs.

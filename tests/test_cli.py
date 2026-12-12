@@ -9,12 +9,16 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 import yaml
 from rich.console import Console
 from typer.testing import CliRunner
 
-from wess.cli.app import app
+import wess.cli.app as wess_cli_app
+from wess.cli.app import app, main
 from wess.config.defaults import load_engine_default_data
+
+wess_cli_app_file = wess_cli_app.__file__
 
 runner = CliRunner()
 
@@ -265,3 +269,24 @@ class TestHelp:
         result = runner.invoke(app, [])
         assert result.exit_code == 2
         assert "scan" in (result.output + (result.stderr or ""))
+
+
+class TestMain:
+    """The console-script entry point (main) and the __main__ guard."""
+
+    def test_main_invokes_app(self, monkeypatch) -> None:
+        calls: list[int] = []
+        monkeypatch.setattr("wess.cli.app.app", lambda: calls.append(1))
+        main()
+        assert calls == [1]
+
+    def test_main_guard_runs_app_as_script(self, monkeypatch) -> None:
+        # Running the module as a script (python wess/cli/app.py) must reach
+        # the __main__ guard, which calls main(). Patch argv so the guard's
+        # app() invocation is --help (prints help, exits 0).
+        import runpy
+
+        monkeypatch.setattr("sys.argv", ["wess", "--help"])
+        with pytest.raises(SystemExit) as exc_info:
+            runpy.run_path(str(Path(wess_cli_app_file)), run_name="__main__")
+        assert exc_info.value.code == 0

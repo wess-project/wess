@@ -9,6 +9,7 @@ from builders import nvd_page, nvd_vuln, nvd_vuln_multi_product
 from helpers import feed_settings, make_sync
 
 from wess.db.models import CveDatabase
+from wess.db.sync import CveSync
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -412,3 +413,166 @@ class TestVersionEndIncluding:
         assert len(db.lookup_cves("apache http-server", "2.4.50")) == 1
         # 2.4.51 is NOT.
         assert db.lookup_cves("apache http-server", "2.4.51") == []
+
+
+# ---------------------------------------------------------------------------
+# Incremental runs and direct mapper edge cases
+# ---------------------------------------------------------------------------
+
+
+class TestNvdIncremental:
+    """Incremental passes (a stored ``last_mod_date``): ``lastModDate`` goes
+    on the wire, the stale full-pass checkpoint is ignored, and the stored
+    cursor advances to the newest record in the page."""
+
+    async def test_sends_last_mod_date_param(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-05-01T00:00:00")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.params["lastModDate"] == "2024-05-01T00:00:00"
+            return httpx.Response(200, json=nvd_page([], total=0))
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("nvd")
+        assert result.error is None
+
+    async def test_stale_checkpoint_ignored(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        # The checkpoint belongs to the last full pass; an incremental run
+        # starts from page 1, not from the checkpointed index.
+        db.set_resume_point("nvd", 2, None)
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-05-01T00:00:00")
+
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json=nvd_page([], total=0))
+
+        sync = make_sync(db, mock_http(handler))
+        await sync.sync("nvd")
+        assert seen
+        assert seen[0].url.params["startIndex"] == "0"
+        assert db.get_resume_point("nvd") is None
+
+    async def test_advances_last_modified_cursor(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-05-01T00:00:00")
+        page = nvd_page(
+            [nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49", last_modified="2024-06-15T00:00:00")],
+            total=1,
+        )
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        sync = make_sync(db, mock_http(handler))
+        await sync.sync("nvd")
+
+        state = db.get_sync_state("nvd")
+        assert state is not None
+        assert state[1] == "2024-06-15T00:00:00"
+
+    async def test_non_object_json_sets_error(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            # A JSON array instead of the object the sync loop expects.
+            return httpx.Response(200, json=["not", "the", "nvd", "object"])
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("nvd")
+
+        assert result.error == "NVD returned non-object JSON"
+        assert result.fetched == 0
+
+
+class TestNvdMappingEdges:
+    """Direct mapper/CPE-extraction edge cases the sync loop relies on."""
+
+    @staticmethod
+    def _cve(cpe_entries, *, id_: str = "CVE-2024-0001", descriptions=None):
+        return {
+            "id": id_,
+            "published": "2024-01-01T00:00:00",
+            "lastModified": "2024-06-01T00:00:00",
+            "descriptions": descriptions if descriptions is not None else [{"lang": "en", "value": "Test"}],
+            "metrics": {},
+            "configurations": [{"nodes": [{"cpeMatch": cpe_entries}]}],
+        }
+
+    def test_skips_entry_without_cve_object(self) -> None:
+        assert CveSync._map_nvd_vuln({}, 5) == []
+        assert CveSync._map_nvd_vuln({"cve": "not-a-dict"}, 5) == []
+
+    def test_skips_entry_without_id(self) -> None:
+        assert CveSync._map_nvd_vuln({"cve": {"id": ""}}, 5) == []
+
+    def test_description_falls_back_when_no_en_desc(self) -> None:
+        cve = self._cve(
+            [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}],
+            descriptions=[{"lang": "fr", "value": "vendeur"}],
+        )
+        rows = CveSync._map_nvd_vuln({"cve": cve}, 5)
+        assert len(rows) == 1
+        # A non-English description is not substituted for the English one.
+        assert rows[0].description == ""
+
+    def test_skips_non_vulnerable_cpe_entry(self) -> None:
+        cve = self._cve([{"vulnerable": False, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}])
+        assert CveSync._extract_cpe_ranges(cve) == []
+
+    def test_skips_short_cpe_uri(self) -> None:
+        cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:apache"}])
+        assert CveSync._extract_cpe_ranges(cve) == []
+
+    def test_skips_wildcard_vendor_or_product(self) -> None:
+        cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:*:http-server:2.4.49:-:*:*:*:*:*:*"}])
+        assert CveSync._extract_cpe_ranges(cve) == []
+        cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:apache:*:2.4.49:-:*:*:*:*:*:*"}])
+        assert CveSync._extract_cpe_ranges(cve) == []
+
+    def test_wildcard_version_is_unbounded(self) -> None:
+        cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:*:-:*:*:*:*:*:*"}])
+        rows = CveSync._extract_cpe_ranges(cve)
+        assert len(rows) == 1
+        assert rows[0][0] == "apache http-server"
+        assert rows[0][1] == ""
+        assert rows[0][2] == ""
+
+    def test_start_only_range_is_unbounded_above(self) -> None:
+        cve = self._cve(
+            [
+                {
+                    "vulnerable": True,
+                    "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*",
+                    "versionStartIncluding": "2.4.40",
+                }
+            ]
+        )
+        rows = CveSync._extract_cpe_ranges(cve)
+        assert len(rows) == 1
+        assert rows[0][1] == "2.4.40"
+        assert rows[0][2] == ""
+
+    def test_duplicate_range_key_deduped(self) -> None:
+        entry = {"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}
+        cve = self._cve([entry, entry])
+        assert len(CveSync._extract_cpe_ranges(cve)) == 1
+
+
+class TestNvdCursorStatic:
+    """The stored cursor must not move when the page holds no newer record."""
+
+    async def test_cursor_stays_when_no_newer_record(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-05-01T00:00:00")
+        page = nvd_page(
+            [nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49", last_modified="2024-05-01T00:00:00")],
+            total=1,
+        )
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        sync = make_sync(db, mock_http(handler))
+        await sync.sync("nvd")
+
+        state = db.get_sync_state("nvd")
+        assert state is not None
+        assert state[1] == "2024-05-01T00:00:00"
