@@ -1,10 +1,10 @@
-"""Passive network capture during page load (v0.2).
+"""Passive network capture during page load.
 
 Records every request/response the browser makes while the target page
 loads. Listeners attach to the page *before* ``page.goto()`` so no request
-is missed (PLAN §3.2).
+is missed.
 
-Design decisions (PLAN §3.2):
+Design decisions:
 - **Event timing** - ``request`` / ``response`` / ``requestfinished``
   handlers registered before navigation. Playwright fires no
   ``responsefinished`` event (the documented sequence for a successful
@@ -16,8 +16,7 @@ Design decisions (PLAN §3.2):
   instead of a decoded preview.
 - **Redirect chains** - Playwright fires events for every hop; all hops
   are recorded. Path matching later uses each record's own URL.
-- **WebSocket** - out of scope for v0.x; detected requests are logged at
-  debug level.
+- **WebSocket** - out of scope; detected requests are logged at debug level.
 - **Memory** - a typical page load (~50-200 requests) fits comfortably in
   a list; no streaming.
 """
@@ -127,7 +126,7 @@ class NetworkInterceptor:
 
     def _on_request(self, request: Request) -> None:
         if request.resource_type == "websocket":
-            log.debug("websocket request (out of scope for v0.x): %s", request.url)
+            log.debug("websocket request (out of scope): %s", request.url)
             return
         self._next_id += 1
         pending = _PendingRequest(

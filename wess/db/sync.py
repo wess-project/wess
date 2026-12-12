@@ -46,7 +46,7 @@ import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -55,6 +55,19 @@ from wess.config.models import SyncEngine, SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
 
 log = logging.getLogger("wess.db.sync")
+
+
+class ProgressCallback(Protocol):
+    """The progress callback the sync hands to its caller.
+
+    Invoked once per page: ``source`` names the feed, ``page`` the page
+    number, ``total`` the page count when the feed reports one (``None``
+    for the GitHub Advisory and OSV feeds), and ``done`` — always passed
+    as a keyword — flips once the page is upserted.
+    """
+
+    def __call__(self, source: str, page: int, total: int | None, *, done: bool) -> None: ...
+
 
 _RETRYABLE_STATUS = frozenset(range(500, 600))
 
@@ -179,14 +192,14 @@ class CveSync:
         self,
         source: SyncSource,
         *,
-        progress: Any = None,
+        progress: ProgressCallback | None = None,
         resume: bool = True,
     ) -> SyncResult:
-        """Sync one or all sources.  *progress* is an optional callable
-        ``fn(source: str, page: int, total: int | None, done: bool)`` used for
-        CLI output.  It is invoked once per page: with ``done=False`` before
-        the page is downloaded and with ``done=True`` after the page has been
-        fetched and upserted.  For OSV a page is one ecosystem dump.
+        """Sync one or all sources.  *progress* is an optional
+        :class:`ProgressCallback` used for CLI output.  It is invoked once
+        per page: with ``done=False`` before the page is downloaded and
+        with ``done=True`` after the page has been fetched and upserted.
+        For OSV a page is one ecosystem dump.
 
         With *source* ``"all"`` the feeds fan out concurrently: their rate
         limits, checkpoints and upserts are independent, so the run takes as
@@ -227,7 +240,9 @@ class CveSync:
             if self._external_client is None:
                 await client.aclose()
 
-    async def _sync_source(self, client: httpx.AsyncClient, name: str, progress: Any, *, resume: bool) -> SyncResult:
+    async def _sync_source(
+        self, client: httpx.AsyncClient, name: str, progress: ProgressCallback | None, *, resume: bool
+    ) -> SyncResult:
         """Run one named feed — the dispatcher :meth:`sync` fans out over."""
         if name == "nvd":
             return await self._sync_nvd(client, progress, resume=resume)
@@ -237,7 +252,7 @@ class CveSync:
 
     # -- NVD -----------------------------------------------------------------
 
-    async def _sync_nvd(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
+    async def _sync_nvd(self, client: httpx.AsyncClient, progress: ProgressCallback | None, *, resume: bool = True) -> SyncResult:
         result = SyncResult(source="nvd")
         feed = self._feed
         page_size = feed.nvd.page_size
@@ -468,7 +483,9 @@ class CveSync:
 
     # -- GitHub Advisory -------------------------------------------------------
 
-    async def _sync_github(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
+    async def _sync_github(
+        self, client: httpx.AsyncClient, progress: ProgressCallback | None, *, resume: bool = True
+    ) -> SyncResult:
         result = SyncResult(source="github-advisory")
         feed = self._feed
         # Resume: continue from the stored rel="next" cursor of the last
@@ -672,7 +689,7 @@ class CveSync:
 
     # -- OSV -----------------------------------------------------------------
 
-    async def _sync_osv(self, client: httpx.AsyncClient, progress: Any, *, resume: bool = True) -> SyncResult:
+    async def _sync_osv(self, client: httpx.AsyncClient, progress: ProgressCallback | None, *, resume: bool = True) -> SyncResult:
         """Sync the OSV (Open Source Vulnerabilities) database.
 
         OSV distributes its data as per-ecosystem ZIP dumps under

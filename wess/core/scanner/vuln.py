@@ -1,4 +1,4 @@
-"""Vulnerability matcher (v0.2): header fingerprinting, suspicious-path
+"""Vulnerability matcher: header fingerprinting, suspicious-path
 matching, offline CVE lookup, and JS library CVE matching.
 
 Three independent checks run over the captured :class:`~wess.core.network.NetworkRecord`
@@ -6,8 +6,9 @@ list:
 
 1. **Header fingerprinting** - every configured fingerprint header
    (``Server``, ``X-Powered-By``, ``X-AspNet-Version``) on every response
-   is parsed with the regex from PLAN §3.3. A parsed product+version
-   yields one ``vuln_header`` finding describing what was detected.
+   is parsed with the product/version extraction regexes. A parsed
+   product+version yields one ``vuln_header`` finding describing what was
+   detected.
 2. **CVE lookup** - each fingerprinted product is resolved to a canonical
    product string via :meth:`CveDatabase.resolve_product` and looked up
    with :meth:`CveDatabase.lookup_cves`. Matching CVEs yield ``cve_match``
@@ -27,7 +28,7 @@ their advisories by (``npm/<name>``), and in-range versions yield
 
 All lookups are offline (SQLite only). A missing or corrupt CVE database
 degrades gracefully: header and path findings still emit, CVE lookups
-return nothing (PLAN §3.4).
+return nothing.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from wess.utils.logging import get_logger
 
 log = get_logger("vuln")
 
-#: PLAN §3.3: product/version extraction from Server-style headers.
+#: Product/version extraction from Server-style headers.
 _FINGERPRINT_RE = re.compile(r"(\w[\w.-]*)/(\d+\.\d+[\w.]*)")
 #: Spaced values like ``Drupal 9.5.11`` / ``Joomla! 4.2.7`` (X-Generator).
 _SPACED_RE = re.compile(r"([A-Za-z][\w.-]*)!?\s+(\d+\.\d+[\w.]*)")
@@ -219,7 +220,7 @@ def _is_adjacent(row: CveRow, version: str) -> bool:
 
 
 class VulnMatcher:
-    """Runs the v0.2 vulnerability checks over captured network records."""
+    """Runs the vulnerability checks over captured network records."""
 
     def __init__(self, config: NetworkEngine, db: CveDatabase | None = None, *, risk_mapping: RiskMapping) -> None:
         self._config = config
@@ -443,8 +444,8 @@ def open_cve_db(db_path: Path) -> CveDatabase | None:
     """Open the CVE cache, or return ``None`` when it is missing/unusable.
 
     A missing file is the normal pre-sync state and is not an error; a
-    corrupt file logs a warning and also degrades to ``None`` (PLAN §3.4:
-    scan continues without CVE data).
+    corrupt file logs a warning and also degrades to ``None`` (the scan
+    continues without CVE data).
     """
     if not db_path.exists():
         log.debug("CVE cache not found at %s; CVE lookups disabled (run `wess sync-cache`)", db_path)

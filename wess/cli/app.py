@@ -34,6 +34,7 @@ from wess.config.defaults import ConfigError, set_dotted
 from wess.config.loading import load_config, load_engine_config
 from wess.config.models import OUTPUT_FORMATS, AppConfig, EngineConfig, ScanConfig
 from wess.core.orchestrator import run_scan
+from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import setup_logging
 
 app = typer.Typer(
@@ -61,6 +62,20 @@ class ConfigKey:
     """Annotated metadata binding one command option to the ``default.yaml`` key it overrides."""
 
     dotted: str
+
+
+@dataclass(frozen=True)
+class _CacheSummary:
+    """The post-sync cache summary: total, last-sync marker, per-feed row counts, one sample row.
+
+    Assembled through :class:`~wess.db.models.CveDatabase`'s public API —
+    the CLI never queries the cache schema itself.
+    """
+
+    total: int
+    state: tuple[str, str] | None
+    by_source: dict[str, int]
+    sample_row: CveRow | None
 
 
 def _config_overrides(command: Callable[..., object], values: Mapping[str, object]) -> dict[str, object]:
@@ -289,7 +304,6 @@ def sync_cache(
     """
     from rich.table import Table
 
-    from wess.db.models import CveDatabase, CveRow
     from wess.db.sync import CveSync, SyncSource
 
     console = setup_logging(verbose)
@@ -315,17 +329,17 @@ def sync_cache(
         sync_engine=engine.sync,
     )
 
-    def progress(src: str, page: int, total: int | None, done: bool) -> None:
+    def progress(source: str, page: int, total: int | None, done: bool) -> None:
         if not total:
             count = ""
-        elif src == "osv":
+        elif source == "osv":
             count = f" (…{total} ecosystems)"
         else:
             count = f" (…{total} results)"
         if done:
-            console.print(f"[green]  ✓ {src}: page {page} downloaded{count}[/green]")
+            console.print(f"[green]  ✓ {source}: page {page} downloaded{count}[/green]")
         else:
-            console.print(f"[dim]  {src}: downloading page {page}{count} …[/dim]")
+            console.print(f"[dim]  {source}: downloading page {page}{count} …[/dim]")
 
     resume = not cfg.cli.sync_cache.fresh
     console.print(f"[bold]Syncing CVE cache[/bold] (source={sync_source}, db={db_path_resolved})")
@@ -345,8 +359,24 @@ def sync_cache(
                         console.print(f"[yellow]resuming {src} from stored cursor[/yellow]")
     else:
         console.print("[dim]  --fresh: starting from page 1, ignoring any stored checkpoint[/dim]")
+
+    summary: _CacheSummary | None = None
+    summary_error: str | None = None
     try:
         result = asyncio.run(sync.sync(sync_source, progress=progress, resume=resume))
+        # The summary reads the cache through the still-open connection —
+        # one open for the whole command, no re-opening, no schema queries
+        # outside wess.db; a failure here is report-only, the sync result
+        # and the exit code stand.
+        try:
+            summary = _CacheSummary(
+                total=db.count_cves(),
+                state=db.get_sync_state(result.source if result.source != "all" else "nvd"),
+                by_source=db.count_by_source(),
+                sample_row=db.sample_row(),
+            )
+        except (OSError, sqlite3.Error) as e:
+            summary_error = str(e)
     finally:
         db.close()
 
@@ -366,53 +396,24 @@ def sync_cache(
     )
     console.print(table)
 
-    # Re-open briefly for the total count (db was closed above).
-    try:
-        with CveDatabase(db_path_resolved) as rdb:
-            total = rdb.count_cves()
-            state = rdb.get_sync_state(result.source if result.source != "all" else "nvd")
-    except (OSError, sqlite3.Error):
-        total = -1
-        state = None
-    console.print(f"[bold]Total CVEs in cache:[/bold] {total}")
-    if state:
-        console.print(f"[dim]last synced: {state[0]}[/dim]")
-
-    # Provenance: every cached row carries its source feed; URLs are
-    # reconstructed from the stored identifiers (cve_id, ghsa_id).
-    try:
-        with CveDatabase(db_path_resolved) as rdb:
-            by_source: dict[str, int] = {}
-            for row in rdb._conn.execute("SELECT source, COUNT(*) FROM server_cves GROUP BY source"):
-                by_source[row[0]] = row[1]
-            sample = rdb._conn.execute("SELECT * FROM server_cves ORDER BY cve_id LIMIT 1").fetchone()
-            sample_row = (
-                CveRow(
-                    cve_id=sample["cve_id"],
-                    product=sample["product"],
-                    version_min=sample["version_min"] or "",
-                    version_max=sample["version_max"] or "",
-                    cvss_score=sample["cvss_score"],
-                    description=sample["description"] or "",
-                    published_date=sample["published_date"] or "",
-                    source=sample["source"],
-                    ghsa_id=sample["ghsa_id"],
-                )
-                if sample is not None
-                else None
-            )
-    except (OSError, sqlite3.Error):
-        by_source = {}
-        sample_row = None
-    if by_source:
-        console.print("[dim]sources:[/dim] " + ", ".join(f"{src}={n}" for src, n in sorted(by_source.items())))
-    if sample_row is not None:
-        urls = [sample_row.nvd_url()] if sample_row.is_cve else []
-        urls.extend(url for url in (sample_row.github_advisory_url(), sample_row.osv_url()) if url)
-        if urls:
-            console.print(f"[dim]e.g. {sample_row.cve_id} → {urls[0]}[/dim]")
-            for extra in urls[1:]:
-                console.print(f"[dim]     {sample_row.cve_id} → {extra}[/dim]")
+    if summary_error is not None:
+        console.print(f"[yellow]cache summary unavailable: {summary_error}[/yellow]")
+    elif summary is not None:
+        console.print(f"[bold]Total CVEs in cache:[/bold] {summary.total}")
+        if summary.state:
+            console.print(f"[dim]last synced: {summary.state[0]}[/dim]")
+        # Provenance: every cached row carries its source feed; URLs are
+        # reconstructed from the stored identifiers (cve_id, ghsa_id).
+        if summary.by_source:
+            console.print("[dim]sources:[/dim] " + ", ".join(f"{src}={n}" for src, n in sorted(summary.by_source.items())))
+        if summary.sample_row is not None:
+            sample_row = summary.sample_row
+            urls = [sample_row.nvd_url()] if sample_row.is_cve else []
+            urls.extend(url for url in (sample_row.github_advisory_url(), sample_row.osv_url()) if url)
+            if urls:
+                console.print(f"[dim]e.g. {sample_row.cve_id} → {urls[0]}[/dim]")
+                for extra in urls[1:]:
+                    console.print(f"[dim]     {sample_row.cve_id} → {extra}[/dim]")
 
     raise typer.Exit(code=0 if result.error is None else 2)
 

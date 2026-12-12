@@ -1,30 +1,28 @@
 """Scan orchestration: browser lifecycle → network capture → JS walk →
 secret + vulnerability matching → report.
 
-v0.2 adds passive network capture: the interceptor attaches before
-navigation, and after the walk the captured records are matched for
-server fingerprints, suspicious paths, and offline CVE lookups, and
-fingerprinted for JS libraries (the name + version inventory the
-library CVE pass resolves against the same cache).
+Passive network capture: the interceptor attaches before navigation, and
+after the walk the captured records are matched for server fingerprints,
+suspicious paths, and offline CVE lookups, and fingerprinted for JS
+libraries (the name + version inventory the library CVE pass resolves
+against the same cache).
 
-The client-side storage audit (Phase 7) adds the posture probe and the
-post-processing passes — network-side JWT analysis, request-URL query-parameter
-secret matching, cross-surface dedup by value preview, and storage↔network
-correlation (wess.core.scanner.postprocess).
+The client-side storage audit runs the posture probe and the
+post-processing passes — network-side JWT analysis, request-URL
+query-parameter secret matching, cross-surface dedup by value preview,
+and storage↔network correlation (wess.core.scanner.postprocess).
 
-The lazy/SPA second-probe pass (plan Goal #5) re-runs the value-bearing
-surfaces after a settle delay and diffs them against the initial
-snapshot, so storage written after first paint is reported too.
+The lazy/SPA second-probe pass re-runs the value-bearing surfaces after
+a settle delay and diffs them against the initial snapshot, so storage
+written after first paint is reported too.
 
-The escape surfaces (the plan's "where stored data escapes" scope) are
-instrumented before navigation — a context init script wraps the page's
-sendBeacon / BroadcastChannel / postMessage / storage-listener APIs — and
-probed after the walk, reporting what the page itself sent across the
-boundary.
+The escape surfaces are instrumented before navigation — a context init
+script wraps the page's sendBeacon / BroadcastChannel / postMessage /
+storage-listener APIs — and probed after the walk, reporting what the
+page itself sent across the boundary.
 
 Exit codes:
-    0 = scan completed (no findings, or findings below --fail-on threshold)
-    1 = findings above --fail-on threshold (v0.5)
+    0 = scan completed
     2 = error (bad config, unreachable host, timeout)
 """
 
@@ -171,12 +169,12 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             interceptor = NetworkInterceptor(engine.network)
             interceptor.attach(ctrl.page)
 
-            # Escape-surface instrumentation (the plan's "where stored data
-            # escapes" scope): wrap the page's sendBeacon / BroadcastChannel /
-            # postMessage / storage-listener APIs before any page script runs,
-            # so the escape probe can report what the page itself sent across
-            # the boundary.  Installed only when an escape surface is enabled:
-            # a scan that audits no escape never patches the page.
+            # Escape-surface instrumentation: wrap the page's sendBeacon /
+            # BroadcastChannel / postMessage / storage-listener APIs before
+            # any page script runs, so the escape probe can report what the
+            # page itself sent across the boundary.  Installed only when an
+            # escape surface is enabled: a scan that audits no escape never
+            # patches the page.
             if config.storage.enabled and escape_probe_enabled(config.storage):
                 await ctrl.add_init_script(build_escapes_init_script(engine.probe_limits))
 
@@ -196,7 +194,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             # re-probed, so they are not part of the baseline.
             first_pass_raw: list[dict[str, Any]] = []
 
-            # v0.2: header fingerprinting, suspicious paths, offline CVE lookup.
+            # Header fingerprinting, suspicious paths, offline CVE lookup.
             vuln_matcher = VulnMatcher(engine.network, db=cve_db, risk_mapping=engine.risk_mapping)
             findings.extend(vuln_matcher.match(interceptor.records))
 
@@ -207,8 +205,8 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             # rows the OSV and GitHub feeds key their advisories by) and
             # turns in-range hits into cve_match findings.  Without a cache
             # DB the inventory is still reported, unsearched.
-            probed = await evaluate_library_probe(ctrl.page)
-            libraries = identify_libraries(interceptor.records, probed=probed, page_url=url)
+            probed = await evaluate_library_probe(ctrl.page, engine.libraries)
+            libraries = identify_libraries(interceptor.records, engine.libraries, probed=probed, page_url=url)
             findings.extend(vuln_matcher.match_libraries(libraries))
 
             # Web Storage probe (in-browser, per frame): localStorage and
@@ -297,7 +295,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                 first_pass_raw.extend(cookie_raw)
                 findings.extend(StorageScanner(engine.risk_mapping).scan(cookie_raw))
 
-            # Lazy/SPA second-probe pass (plan Goal #5): the initial
+            # Lazy/SPA second-probe pass: the initial
             # snapshot ran right after the page settled, but SPAs write
             # storage later — route changes, hydration, timers.  Wait the
             # configured settle delay, re-run the value-bearing probes
@@ -356,7 +354,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                 posture_raw = await probe_posture(ctrl.page, engine.posture)
                 posture_findings.extend(build_posture_findings(posture_raw))
 
-            # Phase 7: network-side JWT analysis, request-URL query-parameter
+            # Cross-surface post-processing: network-side JWT analysis, request-URL query-parameter
             # secret matching, cross-surface dedup by value preview, and
             # storage↔network correlation.  These run under the
             # storage master switch alone (not the surfaces list): a stored

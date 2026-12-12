@@ -459,6 +459,16 @@ class CveDatabase:
         row = self._conn.execute("SELECT COUNT(*) AS n FROM server_cves").fetchone()
         return row["n"] if row else 0
 
+    def count_by_source(self) -> dict[str, int]:
+        """Row count per stored ``source`` token (feed provenance)."""
+        rows = self._conn.execute("SELECT source, COUNT(*) AS n FROM server_cves GROUP BY source").fetchall()
+        return {str(row["source"]): int(row["n"]) for row in rows}
+
+    def sample_row(self) -> CveRow | None:
+        """One cached row — the lowest ``cve_id`` — or ``None`` when the cache is empty."""
+        row = self._conn.execute("SELECT * FROM server_cves ORDER BY cve_id LIMIT 1").fetchone()
+        return None if row is None else self._row_to_cve(row)
+
     def get_sync_state(self, source: str) -> tuple[str, str] | None:
         row = self._conn.execute("SELECT last_synced, last_mod_date FROM sync_state WHERE source = ?", (source,)).fetchone()
         if row is None:

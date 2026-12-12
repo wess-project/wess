@@ -2,7 +2,7 @@
 storage↔network correlation, network-side JWT analysis, request-URL query
 scanning, and third-party domain marking.
 
-Phase 7 of the client-side storage audit.  The probes and the cookie audit
+The probes and the cookie audit
 each report findings with their own location; the same secret can surface on
 several surfaces at once (a token in localStorage, the same token in a
 cookie, the same token riding an Authorization header).  This module folds

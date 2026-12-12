@@ -28,17 +28,18 @@ wess/
 │   ├── __init__.py         # __version__
 │   ├── cli/
 │   │   ├── __init__.py
-│   │   ├── app.py          # Typer CLI: scan, show-config, sync-cache
-│   │   └── config.py       # Config loading: defaults + file + flags, validation
+│   │   └── app.py          # Typer CLI: scan, show-config, sync-cache
 │   ├── config/
 │   │   ├── __init__.py     # Public API: load_config, ConfigError, config models
 │   │   ├── default.yaml    # Built-in defaults (every config value, single source of truth)
+│   │   ├── engine.yaml     # Engine-internal data: detection patterns, bounds, name lists, curated tables (never user-configurable)
 │   │   ├── models.py       # Pydantic models, JS pattern validation, typed default.yaml access
 │   │   ├── defaults.py     # Cached default.yaml reads, ConfigError, deep merge
 │   │   └── loading.py      # The one layered loader: default.yaml < --config file < flags
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/cookies/stop)
+│   │   ├── cve.py          # CveDetail: report-facing CVE model attached to cve_match findings
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
 │   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → JS library inventory → storage audit → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
@@ -48,14 +49,25 @@ wess/
 │   │       ├── library_signatures.py # Curated signatures: name aliases + probe specs + versioned filenames
 │   │       ├── libraries.py  # JS library fingerprinting: name + version inventory (CDN URLs, filenames, banners, globals)
 │   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, persistence severity elevation
+│   │       ├── posture.py   # Posture probe finding model: PostureFinding + build_posture_findings
+│   │       ├── probe_assets.py # Shared matcher-splice contract: secret_matcher.js inlined into the walker script and the probe assets
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
 │   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
-│   │       └── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup, JS library CVE matching (v0.2)
+│   │       ├── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup, JS library CVE matching (v0.2)
+│   │       ├── storage_probe.js    # Web Storage probe asset
+│   │       ├── indexeddb_probe.js  # IndexedDB probe asset
+│   │       ├── cache_probe.js      # Cache API probe asset
+│   │       ├── opfs_probe.js       # OPFS probe asset
+│   │       ├── sw_probe.js         # Service Worker + Push probe asset
+│   │       ├── posture_probe.js    # Posture probe asset
+│   │       ├── quota_probe.js      # Quota/persistence inventory probe asset
+│   │       ├── escapes_init.js     # Escape-surface instrumentation (context init script)
+│   │       └── escapes_probe.js    # Escape-surface probe asset
 │   ├── db/
-│   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, SyncResult, SyncSource
-│   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance)
+│   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, ProgressCallback, SyncResult, SyncSource
+│   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance, cache-summary reads)
 │   │   └── sync.py         # NVD + GitHub Advisory + OSV fetchers (settings injected, no config reads)
 │   └── utils/
 │       ├── __init__.py
@@ -91,12 +103,16 @@ wess/
     │       │   └── fakelib.js    # served as JS so the request finishes and is recorded
     │       ├── assets/           # Library-inventory fixture scripts
     │       │   └── mylib.js      # License banner: MyLib v1.2.3
+    │       ├── static/js/        # Filename-shaped library assets
+    │       │   └── jquery-3.7.1.js # Version-in-filename: jquery 3.7.1 (library inventory)
+    │       ├── url_secrets.html  # Secrets riding record URLs (query-parameter pass)
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
     │       ├── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
     │       ├── iframe_secret.html   # Same-origin iframe parent (walker follow_iframes)
     │       ├── iframe_child_secret.html # Iframe child: AKIA canary only the walk can reach
     │       └── deep.html            # Three-level nested window graph (max_depth pruning)
     ├── node/
+    │   ├── dump_matcher_findings.js # Parity harness driven by test_matcher_parity.py (not a test itself)
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
     │   ├── indexeddb_probe.test.js # Node tests for the IndexedDB probe asset
@@ -110,9 +126,13 @@ wess/
     ├── test_config.py      # Config model + validation tests
     ├── test_config_cache.py # CacheEngine + engine.yaml parity
     ├── test_config_defaults.py # Shipped-config helpers: format_violations + text-read cache
+    ├── test_config_engine.py # Engine config surface: EngineConfig model + engine/user isolation
+    ├── test_docs_config.py # docs/config.md ↔ default.yaml field parity (both directions)
+    ├── test_docs_structure.py # README project tree ↔ shipped-files guard
     ├── test_browser.py     # Browser controller tests (mocked Playwright)
     ├── test_cli.py         # CLI command tests (Typer CliRunner)
     ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
+    ├── test_cve.py         # Report-facing CVE detail model tests (core/cve.py)
     ├── test_db_models.py   # CveDatabase schema, upsert, lookup, sync state
     ├── test_sync.py        # Sync harness: parallel sources, feed settings, link parsing, version comparison
     ├── test_sync_nvd.py    # NVD feed sync (mocked HTTP)
@@ -122,12 +142,15 @@ wess/
     ├── test_report.py      # Output format renderer tests (console, csv, json, html)
     ├── test_secret.py      # SecretScanner adapter tests
     ├── test_secret_match.py # Cross-surface secret matching engine tests (Python mirror of secret_matcher.js)
+    ├── test_matcher_parity.py # Cross-engine parity: secret_matcher.js ↔ secret_match.py scoring
+    ├── test_probe_assets.py # Matcher-splice contract tests (probe_assets.py)
     ├── test_storage.py     # Storage scanner conversion + JWT analysis tests
     ├── test_storage_cookies.py # Cookie audit + cookie JWT/token tests
     ├── test_storage_probes.py # Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota / Escape-surface probes
     ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, persistence elevation tests
+    ├── test_posture.py     # Slim posture model tests (posture.py)
     ├── test_libraries.py   # JS library fingerprinting tests (CDN URLs, banners, dedup, inventory)
-    ├── test_library_signatures.py # Curated signature table + runtime-global probe tests
+    ├── test_library_signatures.py # Shipped signature table + runtime-global probe tests
     ├── test_logging.py     # Logging setup tests (verbosity mapping, handler replacement)
     ├── test_network.py     # NetworkInterceptor tests (mocked Playwright page)
     ├── test_orchestrator.py # Scan orchestration helper tests (severity summary)

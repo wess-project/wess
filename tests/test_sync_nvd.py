@@ -194,8 +194,8 @@ class TestNvdSync:
     async def test_progress_callback(self, db: CveDatabase, mock_http: MockHttp) -> None:
         calls: list[tuple[str, int, int | None, bool]] = []
 
-        def progress(src: str, page: int, total: int | None, done: bool) -> None:
-            calls.append((src, page, total, done))
+        def progress(source: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((source, page, total, done))
 
         vulns = [nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")]
         page = nvd_page(vulns, total=1)

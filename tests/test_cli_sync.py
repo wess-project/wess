@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -406,7 +405,7 @@ class TestSyncCacheResume:
 
 
 class TestSyncCacheExits:
-    """sync-cache early-exit and re-open failure paths (wess/cli/app.py)."""
+    """sync-cache early-exit and cache-summary failure paths (wess/cli/app.py)."""
 
     def test_unopenable_cache_db_exits_2(self, tmp_path: Path, write_engine_config) -> None:
         # A directory is not a file: the cache open fails before any HTTP.
@@ -429,49 +428,23 @@ class TestSyncCacheExits:
         assert result.exit_code == 0
         assert "resuming github-advisory" not in result.output
 
-    def test_count_r_open_failure_prints_minus_one(self, mock_http: MockHttp, monkeypatch) -> None:
-        # The count re-open fails after a successful sync: the table reports
-        # -1 while the (later, successful) provenance pass still renders.
+    def test_cache_summary_read_failure_prints_unavailable(self, mock_http: MockHttp, monkeypatch) -> None:
+        # The summary reads the cache through the still-open sync
+        # connection.  A read failure there is report-only: an explicit
+        # "cache summary unavailable" line replaces the summary block;
+        # the sync table and the exit code are unaffected.
         def handler(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[gh_advisory("CVE-2024-1001", "requests")])
 
         mock_http(handler)
 
-        real = sys.modules["wess.db.models"].CveDatabase
-        calls = {"n": 0}
+        def boom(_self: CveDatabase) -> int:
+            raise OSError("disk gone")
 
-        def fake_db(*args: Any, **kwargs: Any) -> Any:
-            calls["n"] += 1
-            if calls["n"] == 2:
-                raise OSError("disk gone")
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr("wess.db.models.CveDatabase", fake_db)
+        monkeypatch.setattr(CveDatabase, "count_cves", boom)
         result = runner.invoke(app, ["sync-cache", "--source", "github-advisory"])
         assert result.exit_code == 0
-        assert "Total CVEs in cache: -1" in result.output
-        assert "sources: github-advisory=1" in result.output
-
-    def test_provenance_r_open_failure_prints_no_sources(self, mock_http: MockHttp, monkeypatch) -> None:
-        # The provenance re-open fails: no sources line and no sample line,
-        # but the total and the exit code are unaffected.
-        def handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=[gh_advisory("CVE-2024-1001", "requests")])
-
-        mock_http(handler)
-
-        real = sys.modules["wess.db.models"].CveDatabase
-        calls = {"n": 0}
-
-        def fake_db(*args: Any, **kwargs: Any) -> Any:
-            calls["n"] += 1
-            if calls["n"] == 3:
-                raise OSError("disk gone")
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr("wess.db.models.CveDatabase", fake_db)
-        result = runner.invoke(app, ["sync-cache", "--source", "github-advisory"])
-        assert result.exit_code == 0
-        assert "Total CVEs in cache: 1" in result.output
+        assert "cache summary unavailable" in result.output
+        assert "Total CVEs in cache" not in result.output
         assert "sources:" not in result.output
-        assert "e.g." not in result.output
+        assert "Sync Result" in result.output

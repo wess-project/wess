@@ -206,8 +206,8 @@ class TestGithubSync:
         sync = make_sync(db, client)
         calls: list[tuple[str, int, int | None, bool]] = []
 
-        def progress(src: str, page: int, total: int | None, done: bool) -> None:
-            calls.append((src, page, total, done))
+        def progress(source: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((source, page, total, done))
 
         result = await sync.sync("github-advisory", progress=progress)
 
@@ -264,8 +264,8 @@ class TestGithubSync:
         sync = make_sync(db, client)
         calls: list[tuple[str, int, int | None, bool]] = []
 
-        def progress(src: str, page: int, total: int | None, done: bool) -> None:
-            calls.append((src, page, total, done))
+        def progress(source: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((source, page, total, done))
 
         result = await sync.sync("github-advisory", progress=progress)
 
@@ -306,8 +306,8 @@ class TestGithubSync:
         sync = make_sync(db, client)
         calls: list[tuple[str, int, int | None, bool]] = []
 
-        def progress(src: str, page: int, total: int | None, done: bool) -> None:
-            calls.append((src, page, total, done))
+        def progress(source: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((source, page, total, done))
 
         result = await sync.sync("github-advisory", progress=progress)
 

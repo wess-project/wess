@@ -50,6 +50,40 @@ class TestUpsert:
         assert db.upsert_cves([]) == 0
 
 
+class TestSummaryApi:
+    """The reads the CLI's post-sync cache report is built from (wess/cli/app.py)."""
+
+    def test_count_by_source_groups_rows_per_feed(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd"),
+                CveRow("CVE-2024-0002", "P", "", "", 5.0, "", "", "nvd"),
+                CveRow("CVE-2024-0003", "P", "", "", 5.0, "", "", "osv"),
+            ]
+        )
+        assert db.count_by_source() == {"nvd": 2, "osv": 1}
+
+    def test_count_by_source_empty_cache(self, db: CveDatabase) -> None:
+        assert db.count_by_source() == {}
+
+    def test_sample_row_is_the_lowest_cve_id(self, db: CveDatabase) -> None:
+        db.upsert_cves(
+            [
+                CveRow("CVE-2024-0002", "P", "", "", 5.0, "", "", "nvd"),
+                CveRow("CVE-2024-0001", "P", "", "", 7.5, "desc", "2024-01-01", "github-advisory", "GHSA-abcd-efgh-ijkl"),
+            ]
+        )
+        row = db.sample_row()
+        assert row is not None
+        assert row.cve_id == "CVE-2024-0001"
+        assert row.source == "github-advisory"
+        assert row.ghsa_id == "GHSA-abcd-efgh-ijkl"
+        assert row.nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"
+
+    def test_sample_row_empty_cache(self, db: CveDatabase) -> None:
+        assert db.sample_row() is None
+
+
 class TestProvenance:
     def test_source_stored_and_returned(self, db: CveDatabase) -> None:
         db.upsert_cves(

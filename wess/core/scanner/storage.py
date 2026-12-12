@@ -43,7 +43,7 @@ own data.
 The Posture surface (``posture_probe.js``) joins them: the permission and
 feature-policy posture half of the audit.  It queries
 ``navigator.permissions.query()`` for the security-relevant permission names
-the plan lists (geolocation, clipboard-read, notifications, camera,
+the engine config names (geolocation, clipboard-read, notifications, camera,
 microphone, persistent-storage), reads the document's feature policy
 (``document.featurePolicy``), and records the security-context state
 (``window.isSecureContext``).  Only deterministic API state crosses the IPC
@@ -126,8 +126,8 @@ engine pads usage, so findings stay informational) and
 severity-elevation pass (a secret in persistent storage survives eviction
 and browser restarts).
 
-The lazy/SPA second-probe pass closes the single-snapshot gap (plan
-Goal #5): a page can write storage after the initial snapshot — an SPA
+The lazy/SPA second-probe pass closes the single-snapshot gap: a page
+can write storage after the initial snapshot — an SPA
 route change, hydration, a timer — so :func:`probe_lazy_storage` waits
 ``storage.lazy_probe_settle_ms`` and re-runs the value-bearing probes,
 and :func:`diff_lazy_findings` reports only what the snapshot missed: a
@@ -136,7 +136,7 @@ value (or cookie flags) changed at a known location is a mutation. Both
 are annotated in the finding's detail and join the same post-processing
 as every other surface.
 
-The escape surfaces (the plan's "where stored data escapes" scope) complement
+The escape surfaces complement
 the at-rest audit: ``escapes_init.js`` is installed as a context init
 script before navigation and wraps the page's own escape APIs —
 ``navigator.sendBeacon``, ``BroadcastChannel.prototype.postMessage``,
@@ -165,6 +165,7 @@ from playwright.async_api import Error, Page
 from wess.config.defaults import read_text
 from wess.config.models import NetworkEngine, PostureEngine, ProbeLimits, RiskMapping, SecretPatterns, StorageConfig
 from wess.core.network import NetworkRecord
+from wess.core.scanner.probe_assets import splice
 from wess.core.scanner.secret import Finding, SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher, patterns_payload
 from wess.utils.logging import get_logger
@@ -589,7 +590,6 @@ def audit_cookies(
 #: reported truncated, never silently dropped.  Engine operational limits,
 #: not user knobs.
 
-_MATCHER_JS_PATH = Path(__file__).parent / "secret_matcher.js"
 _STORAGE_PROBE_JS_PATH = Path(__file__).parent / "storage_probe.js"
 _INDEXEDDB_PROBE_JS_PATH = Path(__file__).parent / "indexeddb_probe.js"
 _CACHE_PROBE_JS_PATH = Path(__file__).parent / "cache_probe.js"
@@ -614,20 +614,17 @@ _ESCAPES_PROBE_JS_PATH = Path(__file__).parent / "escapes_probe.js"
 def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
     """Splice the matcher body into one of the in-browser probe assets.
 
-    Same splice contract as :func:`wess.core.walker.build_walker_script`: the
-    matcher module's ``module.exports`` line is stripped so the body
-    (function declarations + ``buildMatcher``) can be inlined into the
-    probe's arrow-function scope; both sources go through the cached
-    shipped-asset reader.  The asset is a bare arrow-function expression
-    (the runner splices it as ``(<script>)(<args>)``); prettier keeps
-    module-style files in expression-statement form, so drop the
-    statement-terminating semicolon the formatter adds.
+    The shared splice contract (:mod:`wess.core.scanner.probe_assets`, the
+    one :func:`wess.core.walker.build_walker_script` uses too): the asset
+    is read through the cached shipped-asset reader, its trailing ``;``
+    dropped — prettier keeps module-style files in expression-statement
+    form — and the matcher body inlined into the probe's arrow-function
+    scope at the ``__MATCHER_BODY__`` marker.  The asset is a bare
+    arrow-function expression (the runner splices it as
+    ``(<script>)(<args>)``).
     """
-    matcher_js = read_text(_MATCHER_JS_PATH, label="Matcher script", cached=True)
-    matcher_body = matcher_js.replace("module.exports = { buildMatcher };", "").strip()
     probe_js = read_text(probe_js_path, label=probe_label, cached=True).strip()
-    probe_js = probe_js.removesuffix(";")
-    return probe_js.replace("__MATCHER_BODY__", matcher_body)
+    return splice(probe_js.removesuffix(";"), asset=probe_label)
 
 
 def build_storage_probe_script() -> str:
@@ -672,7 +669,7 @@ def build_quota_probe_script() -> str:
     return script.removesuffix(";")
 
 
-#: The escape surfaces (the plan's "where stored data escapes" scope):
+#: The escape surfaces:
 #: ``beacon`` (``navigator.sendBeacon`` endpoints), ``cross_tab``
 #: (BroadcastChannel messages and storage-event listeners) and
 #: ``postmessage`` (wildcard-``*`` postMessage calls).  One instrumentation
@@ -1125,7 +1122,7 @@ async def probe_lazy_storage(
     storage_cfg: StorageConfig,
     limits: ProbeLimits,
 ) -> list[dict[str, Any]]:
-    """Second-probe pass for lazy/SPA-mutated storage (plan Goal #5).
+    """Second-probe pass for lazy/SPA-mutated storage.
 
     A single post-``networkidle`` snapshot misses storage the page writes
     later — an SPA route change, hydration, a timer, an interaction. This

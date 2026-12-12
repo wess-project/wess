@@ -6,7 +6,7 @@ its generic CDN-URL and license-banner patterns:
 - **Name aliases** (:func:`normalize_name`): as-written names folded onto
   canonical npm package names — a banner reading ``Popper.js`` is reported
   as ``@popperjs/core``; unknown names pass through lowercased.
-- **Global probe specs** (:data:`GLOBAL_SIGNATURES`): the window global a
+- **Global probe specs** (:func:`global_signatures`): the window global a
   library is known to expose and where its version lives — ``jQuery`` →
   ``fn.jquery``, ``PIXI`` → ``VERSION``.  Rendered into the runtime probe
   script (:func:`render_probe_script`) and evaluated in every frame by
@@ -15,6 +15,13 @@ its generic CDN-URL and license-banner patterns:
 - **Versioned filenames** (:func:`filename_candidate`): self-hosted
   ``<name>-<version>...js`` files (the legacy convention —
   ``jquery-3.6.0.min.js``) whose name one of the tables knows.
+
+The curated table is engine data — the ``libraries`` section of
+``wess/config/engine.yaml``, typed as
+:class:`~wess.config.models.LibrariesEngine` — injected by the caller:
+every accessor takes it as a parameter, like every other scanner module.
+This module reads no configuration itself and keeps no cache of its own,
+so a redirected engine config is never served from stale state.
 
 Probe-path details: a path segment ending in ``()`` is called before the
 walk continues (Angular 2+ keeps its version in a root-element attribute,
@@ -31,13 +38,10 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from functools import cache
-from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error, Page
 
-from wess.config.loading import load_engine_config
 from wess.config.models import LibrariesEngine
 from wess.utils.logging import get_logger
 
@@ -55,28 +59,15 @@ def is_version(value: str) -> bool:
     return _VERSION_RE.fullmatch(value) is not None
 
 
-#: The curated library knowledge — name aliases, runtime-global signatures,
-#: and filename names — lives in the engine config (the ``libraries`` section
-#: of ``wess/config/engine.yaml``), loaded once and cached for the process
-#: lifetime.  It is maintainer-curated data, not a user knob, so there is no
-#: per-call reload: the shipped table is the table.
-
-
-@cache
-def _libraries() -> LibrariesEngine:
-    """The engine ``libraries`` section, loaded lazily and cached."""
-    return load_engine_config().libraries
-
-
-def normalize_name(name: str) -> str:
+def normalize_name(name: str, libraries: LibrariesEngine) -> str:
     """Fold an as-written library name onto its canonical npm package name.
 
-    Lowercased, then mapped through the curated alias table (``Vue.js`` →
-    ``vue``, ``Popper.js`` → ``@popperjs/core``); names the table does not
-    know pass through lowercased unchanged.
+    Lowercased, then mapped through the curated alias table *libraries*
+    (``Vue.js`` → ``vue``, ``Popper.js`` → ``@popperjs/core``); names the
+    table does not know pass through lowercased unchanged.
     """
     lower = name.lower()
-    return _libraries().aliases.get(lower, lower)
+    return libraries.aliases.get(lower, lower)
 
 
 @dataclass(frozen=True)
@@ -96,23 +87,21 @@ class GlobalSignature:
     version_parts: tuple[str, ...]
 
 
-#: Libraries whose distributed builds are known to expose a version on a
-#: window global.  Entries are defensive: a missing global, a non-string
-#: version, or a failed read simply yields no detection.  The table is
-#: engine-curated data (``libraries.signatures``), converted once to the
-#: frozen :class:`GlobalSignature` shape and cached.
+def global_signatures(libraries: LibrariesEngine) -> tuple[GlobalSignature, ...]:
+    """The curated runtime-global signatures, in the engine's declared order.
 
-
-@cache
-def _global_signatures() -> tuple[GlobalSignature, ...]:
-    """The curated runtime-global signatures, loaded lazily and cached."""
+    Converted from the engine's ``libraries.signatures`` specs to the
+    frozen :class:`GlobalSignature` shape.  Entries are defensive
+    downstream: a missing global, a non-string version, or a failed read
+    simply yields no detection.
+    """
     return tuple(
         GlobalSignature(name=spec.name, global_path=spec.global_path, version_parts=tuple(spec.version_parts))
-        for spec in _libraries().signatures
+        for spec in libraries.signatures
     )
 
 
-def render_probe_script() -> str:
+def render_probe_script(libraries: LibrariesEngine) -> str:
     """Render the runtime-global probe as a JS function expression.
 
     One guarded block per curated signature: walk the global chain (a
@@ -142,7 +131,7 @@ def render_probe_script() -> str:
         '    if (typeof v === "string" && VERSION.test(v)) out.push({ name: name, version: v });',
         "  };",
     ]
-    for sig in _global_signatures():
+    for sig in global_signatures(libraries):
         global_chain = json.dumps(sig.global_path.split("."))
         name = json.dumps(sig.name)
         lines.append("  try {")
@@ -173,25 +162,23 @@ def render_probe_script() -> str:
 _FILENAME_SAFE_RE = re.compile(r"[\w.-]+")
 
 
-def _filename_names() -> frozenset[str]:
+def _filename_names(libraries: LibrariesEngine) -> frozenset[str]:
     """Every curated name the versioned-filename convention is trusted for."""
-    names = {sig.name for sig in _global_signatures()}
-    names.update(_libraries().aliases)
-    names.update(_libraries().aliases.values())
-    names.update(_libraries().filename_extra_names)
+    names = {sig.name for sig in global_signatures(libraries)}
+    names.update(libraries.aliases)
+    names.update(libraries.aliases.values())
+    names.update(libraries.filename_extra_names)
     return frozenset(name for name in names if _FILENAME_SAFE_RE.fullmatch(name))
 
 
-#: ``<curated-name>[-_<version>]`` on the URL basename's stem, with the
-#: known minify/build suffixes stripped first.  Built lazily (the curated
-#: names come from the engine config) and cached.
+def _filename_re(libraries: LibrariesEngine) -> re.Pattern[str]:
+    """The versioned-filename matcher, compiled from the curated names.
 
-
-@cache
-def _filename_re() -> re.Pattern[str]:
-    """The versioned-filename matcher, compiled from the curated names."""
+    ``<curated-name>[-_<version>]`` on the URL basename's stem, with the
+    known minify/build suffixes stripped first.
+    """
     return re.compile(
-        r"(" + "|".join(re.escape(name) for name in sorted(_filename_names(), key=len, reverse=True)) + r")"
+        r"(" + "|".join(re.escape(name) for name in sorted(_filename_names(libraries), key=len, reverse=True)) + r")"
         r"[-_](\d+\.\d+[\w.-]*)$"
     )
 
@@ -200,7 +187,7 @@ def _filename_re() -> re.Pattern[str]:
 _FILENAME_SUFFIX_RE = re.compile(r"(?:\.(?:min|bundle|slim|prod|debug))+$", re.IGNORECASE)
 
 
-def filename_candidate(url: str) -> tuple[str, str] | None:
+def filename_candidate(url: str, libraries: LibrariesEngine) -> tuple[str, str] | None:
     """``(name, version)`` from a self-hosted ``<name>-<version>...js`` URL.
 
     The legacy self-hosting convention (``jquery-3.6.0.min.js``,
@@ -209,13 +196,13 @@ def filename_candidate(url: str) -> tuple[str, str] | None:
     """
     basename = urlsplit(url).path.rsplit("/", 1)[-1]
     stem = _FILENAME_SUFFIX_RE.sub("", re.sub(r"\.js$", "", basename, flags=re.IGNORECASE))
-    match = _filename_re().match(stem)
+    match = _filename_re(libraries).match(stem)
     if match is None:
         return None
     return match.group(1), match.group(2)
 
 
-async def evaluate_library_probe(page: Page) -> list[tuple[str, str]]:
+async def evaluate_library_probe(page: Page, libraries: LibrariesEngine) -> list[tuple[str, str]]:
     """Run the runtime-global probe in every frame; validate its results.
 
     One ``frame.evaluate`` per frame — each frame has its own window, so a
@@ -225,7 +212,7 @@ async def evaluate_library_probe(page: Page) -> list[tuple[str, str]]:
     log, never a failure.  Shape and version are checked here; the
     inventory re-validates.
     """
-    script = render_probe_script()
+    script = render_probe_script(libraries)
     found: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for frame in page.frames:
@@ -251,25 +238,12 @@ async def evaluate_library_probe(page: Page) -> list[tuple[str, str]]:
     return found
 
 
-def __getattr__(name: str) -> Any:
-    """Expose the engine-curated signature table as ``GLOBAL_SIGNATURES``.
-
-    The curated signatures live in the engine config now; this module-level
-    ``__getattr__`` (PEP 562) keeps ``GLOBAL_SIGNATURES`` importable — the
-    name callers and tests already use — while loading it from the engine on
-    first access rather than at import time.
-    """
-    if name == "GLOBAL_SIGNATURES":
-        return _global_signatures()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
-    "GLOBAL_SIGNATURES",  # noqa: F822 — provided lazily by the module __getattr__ above
     "VERSION",
     "GlobalSignature",
     "evaluate_library_probe",
     "filename_candidate",
+    "global_signatures",
     "is_version",
     "normalize_name",
     "render_probe_script",

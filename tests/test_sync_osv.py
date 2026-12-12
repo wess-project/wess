@@ -297,8 +297,8 @@ class TestOsvSync:
 
         calls: list[tuple[str, int, int | None, bool]] = []
 
-        def progress(src: str, page: int, total: int | None, done: bool) -> None:
-            calls.append((src, page, total, done))
+        def progress(source: str, page: int, total: int | None, done: bool) -> None:
+            calls.append((source, page, total, done))
 
         client = mock_http(handler)
         sync = make_sync(db, client)

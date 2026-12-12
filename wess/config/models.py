@@ -47,22 +47,20 @@ SEVERITY_LEVELS = ("critical", "high", "medium", "low", "info")
 #: Accepted ``sync-cache --source`` values: which CVE feeds to pull.
 CVE_SOURCES = ("nvd", "github-advisory", "osv", "all")
 
-#: Storage surfaces the client-side storage audit ships.  ``cookies`` was the
-#: first slice, ``web_storage`` (localStorage/sessionStorage, probed
-#: in-browser per frame) the second, ``indexeddb`` (bounded per-store
-#: cursor walk) the third, ``cache`` (keys-first Cache API enumeration) the
-#: fourth, ``opfs`` (the origin-private file system) the fifth, and
-#: ``service_worker`` + ``push`` (SW registrations/scripts/controlled pages
-#: + push subscription endpoints) the sixth, ``posture`` (permission grants
-#: via ``navigator.permissions.query()``, feature-policy blocks, and the
-#: security-context state) the seventh, and ``quota`` (the quota/persistence
-#: inventory: ``navigator.storage.estimate()`` usage-vs-quota and
-#: ``navigator.storage.persisted()``) the eighth; and ``beacon`` + ``cross_tab``
-#: + ``postmessage`` — the escape surfaces (the plan's "where stored data
-#: escapes" scope: ``navigator.sendBeacon`` endpoints, BroadcastChannel /
-#: storage-event cross-tab propagation, and wildcard-``*`` ``postMessage``)
-#: the ninth through eleventh; a ``--config`` file may only name surfaces
-#: that exist.
+#: Storage surfaces the client-side storage audit ships: ``cookies``,
+#: ``web_storage`` (localStorage/sessionStorage, probed in-browser per
+#: frame), ``indexeddb`` (bounded per-store cursor walk), ``cache``
+#: (keys-first Cache API enumeration), ``opfs`` (the origin-private file
+#: system), ``service_worker`` + ``push`` (SW registrations/scripts/
+#: controlled pages + push subscription endpoints), ``posture`` (permission
+#: grants via ``navigator.permissions.query()``, feature-policy blocks, and
+#: the security-context state), ``quota`` (the quota/persistence inventory:
+#: ``navigator.storage.estimate()`` usage-vs-quota and
+#: ``navigator.storage.persisted()``), and the escape surfaces ``beacon`` +
+#: ``cross_tab`` + ``postmessage`` (``navigator.sendBeacon`` endpoints,
+#: BroadcastChannel / storage-event cross-tab propagation, and
+#: wildcard-``*`` ``postMessage``); a ``--config`` file may only name
+#: surfaces that exist.
 STORAGE_SURFACES = (
     "cookies",
     "web_storage",

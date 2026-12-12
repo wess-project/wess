@@ -1,7 +1,9 @@
 """Async Playwright browser/context/page lifecycle.
 
-v0.0: start / navigate / title / stop. Network capture, the JS walker
-and interaction simulation are added in later versions.
+:class:`BrowserController` owns the Playwright instance and drives the
+page: start / navigate / title / cookies / add_init_script / stop.
+Network capture lives in :mod:`wess.core.network`, the in-browser walk
+in :mod:`wess.core.walker`.
 """
 
 from __future__ import annotations

@@ -35,6 +35,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
+from wess.config.models import LibrariesEngine
 from wess.core.network import NetworkRecord
 from wess.core.scanner.library_signatures import VERSION, filename_candidate, is_version, normalize_name
 
@@ -67,6 +68,7 @@ class Library:
 
 def identify_libraries(
     records: Iterable[NetworkRecord],
+    libraries: LibrariesEngine,
     probed: Sequence[tuple[str, str]] = (),
     page_url: str = "",
 ) -> list[Library]:
@@ -74,52 +76,53 @@ def identify_libraries(
 
     Script records are matched against the CDN URL patterns; records whose
     body is JavaScript (a script record, or a ``javascript`` content type)
-    are scanned for license banners.  *probed* — ``(name, version)`` pairs
-    read from runtime globals by the curated signature probe — is merged
-    in afterwards with *page_url* as its source; URL/banner detections
-    keep first-source priority.  Results are deduplicated by
-    ``(name, version)`` and sorted by name, then version; names are
-    normalized through the curated alias table.
+    are scanned for license banners.  *libraries* is the curated engine
+    table the names are folded and the versioned filenames matched
+    through.  *probed* — ``(name, version)`` pairs read from runtime
+    globals by the curated signature probe — is merged in afterwards with
+    *page_url* as its source; URL/banner detections keep first-source
+    priority.  Results are deduplicated by ``(name, version)`` and sorted
+    by name, then version.
     """
     found: dict[tuple[str, str], str] = {}
     for record in records:
         is_script = record.resource_type == "script"
         if is_script:
-            for name, version in _url_candidates(record.url):
-                _add(found, name, version, record.url)
+            for name, version in _url_candidates(record.url, libraries):
+                _add(found, name, version, record.url, libraries)
         content_type = record.response_headers.get("content-type", "").lower()
         if is_script or "javascript" in content_type:
-            _scan_body(found, record)
+            _scan_body(found, record, libraries)
     for name, version in probed:
         if is_version(version):
-            _add(found, name, version, page_url)
+            _add(found, name, version, page_url, libraries)
     return [Library(name=name, version=version, source_url=source) for (name, version), source in sorted(found.items())]
 
 
-def _url_candidates(url: str) -> Iterator[tuple[str, str]]:
+def _url_candidates(url: str, libraries: LibrariesEngine) -> Iterator[tuple[str, str]]:
     """Yield the first URL pattern's ``(name, version)`` pair, if any."""
     for pattern in _URL_PATTERNS:
         match = pattern.search(url)
         if match is not None:
             yield match.group(1), match.group(2)
             return
-    candidate = filename_candidate(url)
+    candidate = filename_candidate(url, libraries)
     if candidate is not None:
         yield candidate
 
 
-def _scan_body(found: dict[tuple[str, str], str], record: NetworkRecord) -> None:
+def _scan_body(found: dict[tuple[str, str], str], record: NetworkRecord, libraries: LibrariesEngine) -> None:
     """Record every license banner's name + version from the body preview."""
     body = record.response_body_preview
     if not body or body.startswith("[binary:"):
         return
     for match in _BANNER_RE.finditer(body):
-        _add(found, match.group(1), match.group(2), record.url)
+        _add(found, match.group(1), match.group(2), record.url, libraries)
 
 
-def _add(found: dict[tuple[str, str], str], name: str, version: str, source_url: str) -> None:
+def _add(found: dict[tuple[str, str], str], name: str, version: str, source_url: str, libraries: LibrariesEngine) -> None:
     """Register one detection; the first source for a (name, version) wins."""
-    found.setdefault((normalize_name(name), version), source_url)
+    found.setdefault((normalize_name(name, libraries), version), source_url)
 
 
 __all__ = ["Library", "identify_libraries"]

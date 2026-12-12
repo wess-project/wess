@@ -51,10 +51,9 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ARG", "PTH", "RSE", "T20", "LOG", "FLY", "TRY", "BLE", "PT", "DTZ", "A", "PLW", "PERF", "FURB", "C4", "RET", "ERA", "N", "INP", "ASYNC"]
 # TRY003 flags multi-word messages at raise sites even when the exception is
 # a dedicated class, and the conventions here require inline messages:
-# pydantic validators must raise ValueError with the user-facing text, PEP
-# 562 __getattr__ raises the standard AttributeError, ConfigError already is
-# the dedicated class, and tests simulate realistic errors.  Per-message
-# exception classes would be bloat (astral-sh/ruff#14398).
+# pydantic validators must raise ValueError with the user-facing text,
+# ConfigError already is the dedicated class, and tests simulate realistic
+# errors.  Per-message exception classes would be bloat (astral-sh/ruff#14398).
 ignore = ["TRY003"]
 
 # Vulture's own codes (V1xx/V201), used by per-line `# noqa: V1xx`-style
@@ -106,8 +105,6 @@ ignore_names = [
     "model_config",
     # pytest reads module-level markers by convention.
     "pytestmark",
-    # PEP 562: the interpreter calls a module-level __getattr__ on a miss.
-    "__getattr__",
     # sqlite3 reads the connection's row_factory internally when fetching.
     "row_factory",
     # http.server dispatches do_<METHOD> handlers and calls log_message per
