@@ -40,11 +40,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from wess.config.models import NetworkEngine, RiskMapping
+from wess.config.engine_models import NetworkEngine, RiskMapping
 from wess.core.cve import CveDetail
+from wess.core.findings import Finding, normalize_severity, severity_rank
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library
-from wess.core.scanner.secret import Finding, normalize_severity, severity_rank
 from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import get_logger
 

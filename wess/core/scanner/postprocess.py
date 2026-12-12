@@ -37,7 +37,7 @@ cookie, the same token riding an Authorization header).  This module folds
   is third-party; every other location describes the scanned page's own
   context.
 
-All passes return new lists; :class:`~wess.core.scanner.secret.Finding` is
+All passes return new lists; :class:`~wess.core.findings.Finding` is
 frozen, so annotations go through :func:`dataclasses.replace`.
 """
 
@@ -49,8 +49,9 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
+from wess.core.findings import Finding, severity_rank
+from wess.core.locations import finding_origin, host_of, is_durable_bucket, is_third_party
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret import Finding, severity_rank
 from wess.core.scanner.secret_match import SecretMatch, SecretMatcher
 
 #: Finding types whose value preview identifies the value they carry: dedup
@@ -260,50 +261,6 @@ def scan_url_query_params(
     return findings
 
 
-def _host_of(url: str) -> str | None:
-    """Lowercased hostname of *url*, or ``None`` when it does not parse as http(s)."""
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return None
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return None
-    return parsed.hostname.lower()
-
-
-def _location_is_third_party(location: str, target_host: str) -> bool:
-    """True when a finding's *location* points at a domain other than *target_host*.
-
-    Three location shapes carry a domain:
-
-    - an absolute http(s) URL — the network findings (``vuln_header``,
-      ``vuln_path``, ``cve_match``) are located at the record URL, which may
-      be a third-party server (a CDN, a font host, an analytics endpoint);
-    - an ``@<origin>`` suffix — storage findings from cross-origin frames
-      carry the frame's origin (e.g. ``localStorage:token@https://cdn.example``).
-    - a ``beacon:`` prefix — the escape probe locates beacon findings at
-      ``beacon:<url>``; the endpoint's host is compared like any network
-      URL (a beacon to a third-party analytics endpoint involves that
-      domain).  The ``beacon:`` check runs before the ``@`` suffix: the
-      endpoint host is the escape destination even when a foreign frame
-      fired the beacon.
-
-    Every other location (JS paths, ``cookie:<name>``, ``sw:<scope>``,
-    ``network:<header>``, ...) describes the scanned page's own context and
-    stays first-party.
-    """
-    if location.startswith(("http://", "https://")):
-        host = _host_of(location)
-        return host is not None and host != target_host
-    if location.startswith("beacon:"):
-        host = _host_of(location[len("beacon:") :])
-        return host is not None and host != target_host
-    if "@" in location:
-        host = _host_of(location.rsplit("@", 1)[1])
-        return host is not None and host != target_host
-    return False
-
-
 def mark_third_party_findings(findings: Iterable[Finding], target_url: str) -> list[Finding]:
     """Set each finding's ``third_party`` flag against the scan target's domain.
 
@@ -315,23 +272,17 @@ def mark_third_party_findings(findings: Iterable[Finding], target_url: str) -> l
     config validator guarantees an absolute http(s) target, so this is the
     degenerate programmatic-misuse path, never a scan path.
     """
-    target_host = _host_of(target_url)
+    target_host = host_of(target_url)
     if target_host is None:
         return list(findings)
     result: list[Finding] = []
     for finding in findings:
-        if _location_is_third_party(finding.location, target_host):
+        if is_third_party(finding.location, target_host):
             result.append(replace(finding, third_party=True))
         else:
             result.append(finding)
     return result
 
-
-#: Location prefixes of the quota-managed storage buckets: when the owning
-#: origin holds the persistent bucket, secrets found under these prefixes
-#: survive eviction and browser restarts.  Cookie, service-worker, push,
-#: and network findings live outside the buckets and are never elevated.
-_DURABLE_STORAGE_PREFIXES = ("localStorage:", "sessionStorage:", "indexeddb:", "cache:", "opfs:")
 
 #: One step up the canonical severity scale for a persistence elevation;
 #: ``critical`` is absent (it stays critical), and an unrecognized severity
@@ -340,17 +291,6 @@ _SEVERITY_ELEVATION = {"info": "low", "low": "medium", "medium": "high", "high":
 
 #: Detail suffix naming the elevation on an elevated finding.
 _ELEVATION_NOTE = " (persistent storage: survives eviction and browser restarts)"
-
-
-def _finding_origin(location: str, main_origin: str) -> str:
-    """The origin a finding belongs to: its ``@<origin>`` suffix when present
-    and http(s)-shaped, else *main_origin* (un-suffixed findings belong to
-    the main frame's origin)."""
-    if "@" in location:
-        suffix = location.rsplit("@", 1)[1]
-        if suffix.startswith(("http://", "https://")):
-            return suffix
-    return main_origin
 
 
 def elevate_persistent_storage_secrets(
@@ -372,8 +312,8 @@ def elevate_persistent_storage_secrets(
     for finding in findings:
         if (
             finding.finding_type == "storage_secret"
-            and finding.location.startswith(_DURABLE_STORAGE_PREFIXES)
-            and _finding_origin(finding.location, main_origin) in persisted_origins
+            and is_durable_bucket(finding.location)
+            and finding_origin(finding.location, main_origin) in persisted_origins
         ):
             elevated = _SEVERITY_ELEVATION.get(finding.severity)
             if elevated is not None:

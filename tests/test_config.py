@@ -16,17 +16,16 @@ from wess.config.defaults import (
     set_dotted,
     validate_data,
 )
+from wess.config.engine_models import SecretPatterns, validate_js_pattern
 from wess.config.loading import load_config
-from wess.config.models import (
+from wess.config.user_models import (
     CliScanSettings,
     CliSettings,
     CliSyncCacheSettings,
     ScanConfig,
-    SecretPatterns,
     SectionModel,
     StorageConfig,
     WalkerConfig,
-    validate_js_pattern,
 )
 
 

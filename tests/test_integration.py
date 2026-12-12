@@ -23,18 +23,14 @@ from typer.testing import CliRunner
 
 from wess.cli.app import app as wess_app
 from wess.config.defaults import load_default_config_data, load_engine_default_data
+from wess.config.engine_models import AppConfig
 from wess.config.loading import load_engine_config
-from wess.config.models import AppConfig, ScanConfig
+from wess.config.user_models import ScanConfig
 from wess.core import browser as browser_mod
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan as _run_scan_impl
-from wess.core.scanner.storage import (
-    _LAZY_MUTATION_NOTE,
-    _LAZY_WRITE_NOTE,
-    diff_lazy_findings,
-    probe_lazy_storage,
-    probe_web_storage,
-)
+from wess.core.scanner.storage import diff_lazy_findings, probe_lazy_storage, probe_web_storage
+from wess.core.scanner.storage.lazy import _LAZY_MUTATION_NOTE, _LAZY_WRITE_NOTE
 
 if TYPE_CHECKING:
     from conftest import FixtureServer

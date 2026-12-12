@@ -22,7 +22,7 @@ from playwright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
-from wess.config.models import ScanConfig
+from wess.config.user_models import ScanConfig
 from wess.utils.logging import get_logger
 
 log = get_logger("browser")

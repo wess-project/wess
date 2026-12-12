@@ -5,17 +5,17 @@ from __future__ import annotations
 import pytest
 from helpers import make_finding
 
+from wess.config.engine_models import RiskMapping
 from wess.config.loading import load_engine_config
-from wess.config.models import RiskMapping
-from wess.core.scanner.secret import (
+from wess.core.findings import (
     Finding,
-    SecretScanner,
     drop_below_severity,
     drop_low_confidence,
     normalize_severity,
     severity_rank,
     sort_findings,
 )
+from wess.core.scanner.secret import SecretScanner
 
 
 @pytest.fixture

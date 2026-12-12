@@ -8,7 +8,7 @@ is inlined at the asset's ``__MATCHER_BODY__`` marker, landing in the
 walker script's top-level scope or the probe's arrow-function scope.
 
 The two consumers — :func:`wess.core.walker.build_walker_script` and
-:func:`wess.core.scanner.storage._splice_matcher` — take the export line
+:func:`wess.core.scanner.storage.assets._splice_matcher` — take the export line
 and the marker from here, so the contract lives in one place: a prettier
 reformat or an export-list change to the JS file fails fast with an error
 naming the asset, instead of silently shipping a probe that matches

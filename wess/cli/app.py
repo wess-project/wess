@@ -31,8 +31,10 @@ import yaml
 from rich.console import Console
 
 from wess.config.defaults import ConfigError, set_dotted
+from wess.config.engine_models import AppConfig, EngineConfig
 from wess.config.loading import load_config, load_engine_config
-from wess.config.models import OUTPUT_FORMATS, AppConfig, EngineConfig, ScanConfig
+from wess.config.user_models import ScanConfig
+from wess.config.vocabulary import OUTPUT_FORMATS
 from wess.core.orchestrator import run_scan
 from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import setup_logging
@@ -234,7 +236,7 @@ def scan(
 
     # The override map comes from the ConfigKey annotations above: an option
     # the user did not give stays None and is dropped, so a --config file or
-    # default.yaml value wins; the model (wess.config.models.CliScanSettings
+    # default.yaml value wins; the model (wess.config.user_models.CliScanSettings
     # and friends) validates the merged result, including the output format.
     overrides = _config_overrides(scan, locals())
 

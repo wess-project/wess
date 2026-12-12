@@ -14,8 +14,8 @@ from unittest.mock import AsyncMock
 import pytest
 from playwright.async_api import Error
 
+from wess.config.engine_models import NetworkEngine
 from wess.config.loading import load_engine_config
-from wess.config.models import NetworkEngine
 from wess.core.network import NetworkInterceptor, NetworkRecord, _is_binary
 
 #: Shipped engine network lists; the interceptor and _is_binary tests inject them.

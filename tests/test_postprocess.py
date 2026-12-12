@@ -23,7 +23,8 @@ from helpers import (
     make_record as make_record_base,
 )
 
-from wess.config.models import RiskMapping
+from wess.config.engine_models import RiskMapping
+from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
 from wess.core.scanner.postprocess import (
     analyze_network_tokens,
@@ -33,7 +34,7 @@ from wess.core.scanner.postprocess import (
     mark_third_party_findings,
     scan_url_query_params,
 )
-from wess.core.scanner.secret import Finding, SecretScanner
+from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher
 
 

@@ -18,7 +18,7 @@ its generic CDN-URL and license-banner patterns:
 
 The curated table is engine data — the ``libraries`` section of
 ``wess/config/engine.yaml``, typed as
-:class:`~wess.config.models.LibrariesEngine` — injected by the caller:
+:class:`~wess.config.engine_models.LibrariesEngine` — injected by the caller:
 every accessor takes it as a parameter, like every other scanner module.
 This module reads no configuration itself and keeps no cache of its own,
 so a redirected engine config is never served from stale state.
@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import Error, Page
 
-from wess.config.models import LibrariesEngine
+from wess.config.engine_models import LibrariesEngine
 from wess.utils.logging import get_logger
 
 log = get_logger("library_signatures")

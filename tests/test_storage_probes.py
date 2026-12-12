@@ -18,15 +18,11 @@ from unittest.mock import AsyncMock
 from helpers import AKIA, ENGINE_CONFIG, HIGH_ENTROPY, make_secrets, make_storage
 from playwright.async_api import Error
 
-from wess.config.models import RiskMapping
-from wess.core.scanner import storage as storage_mod
+from wess.config.engine_models import RiskMapping
+from wess.core.locations import origin_of
 from wess.core.scanner.storage import (
-    _LAZY_MUTATION_NOTE,
-    _LAZY_WRITE_NOTE,
     ESCAPE_SURFACES,
     StorageScanner,
-    _origin_of,
-    _run_frame_probe,
     build_cache_probe_script,
     build_escapes_init_script,
     build_escapes_probe_script,
@@ -47,6 +43,10 @@ from wess.core.scanner.storage import (
     probe_push,
     probe_service_worker,
 )
+from wess.core.scanner.storage import lazy as lazy_mod
+from wess.core.scanner.storage import runners as runners_mod
+from wess.core.scanner.storage.lazy import _LAZY_MUTATION_NOTE, _LAZY_WRITE_NOTE
+from wess.core.scanner.storage.runners import _run_frame_probe
 
 
 class TestWebStorageProbe:
@@ -62,12 +62,12 @@ class TestWebStorageProbe:
         assert "sessionStorage" in script
 
     def test_origin_of_normalizes_http_origins(self) -> None:
-        assert _origin_of("http://example.com:8080/a/b?c=d") == "http://example.com:8080"
-        assert _origin_of("https://example.com/x") == "https://example.com"
+        assert origin_of("http://example.com:8080/a/b?c=d") == "http://example.com:8080"
+        assert origin_of("https://example.com/x") == "https://example.com"
 
     def test_origin_of_passes_opaque_urls_through(self) -> None:
-        assert _origin_of("about:blank") == "about:blank"
-        assert _origin_of("data:text/html,hi") == "data:text/html,hi"
+        assert origin_of("about:blank") == "about:blank"
+        assert origin_of("data:text/html,hi") == "data:text/html,hi"
 
     def test_probe_findings_convert_with_storage_risk(self, risk_mapping: RiskMapping) -> None:
         # The probe runner remaps the matcher's walker-shaped types to
@@ -584,15 +584,15 @@ class TestLazyProbe:
         async def fake_sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        monkeypatch.setattr(storage_mod, "asyncio", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(lazy_mod, "asyncio", SimpleNamespace(sleep=fake_sleep))
         ws = AsyncMock(return_value=[])
         idb = AsyncMock(return_value=[])
         cache = AsyncMock(return_value=[])
         opfs = AsyncMock(return_value=[])
-        monkeypatch.setattr(storage_mod, "probe_web_storage", ws)
-        monkeypatch.setattr(storage_mod, "probe_indexeddb", idb)
-        monkeypatch.setattr(storage_mod, "probe_cache_api", cache)
-        monkeypatch.setattr(storage_mod, "probe_opfs", opfs)
+        monkeypatch.setattr(runners_mod, "probe_web_storage", ws)
+        monkeypatch.setattr(runners_mod, "probe_indexeddb", idb)
+        monkeypatch.setattr(runners_mod, "probe_cache_api", cache)
+        monkeypatch.setattr(runners_mod, "probe_opfs", opfs)
         cfg = make_storage(surfaces=["web_storage", "opfs"], lazy_probe_settle_ms=3000)
         out = await probe_lazy_storage(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits)
         assert out == []
@@ -609,11 +609,11 @@ class TestLazyProbe:
         async def fake_sleep(seconds: float) -> None:
             sleeps.append(seconds)
 
-        monkeypatch.setattr(storage_mod, "asyncio", SimpleNamespace(sleep=fake_sleep))
-        monkeypatch.setattr(storage_mod, "probe_web_storage", AsyncMock(return_value=[]))
-        monkeypatch.setattr(storage_mod, "probe_indexeddb", AsyncMock(return_value=[]))
-        monkeypatch.setattr(storage_mod, "probe_cache_api", AsyncMock(return_value=[]))
-        monkeypatch.setattr(storage_mod, "probe_opfs", AsyncMock(return_value=[]))
+        monkeypatch.setattr(lazy_mod, "asyncio", SimpleNamespace(sleep=fake_sleep))
+        monkeypatch.setattr(runners_mod, "probe_web_storage", AsyncMock(return_value=[]))
+        monkeypatch.setattr(runners_mod, "probe_indexeddb", AsyncMock(return_value=[]))
+        monkeypatch.setattr(runners_mod, "probe_cache_api", AsyncMock(return_value=[]))
+        monkeypatch.setattr(runners_mod, "probe_opfs", AsyncMock(return_value=[]))
         cfg = make_storage(lazy_probe_settle_ms=0)
         await probe_lazy_storage(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits)
         assert sleeps == []

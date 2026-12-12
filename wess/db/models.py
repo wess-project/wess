@@ -41,6 +41,8 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from wess.db.aliases import _resolve_token
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS server_cves (
     cve_id                TEXT NOT NULL,
@@ -89,32 +91,6 @@ CREATE TABLE IF NOT EXISTS sync_state (
 
 # Bumped when the schema shape changes in a way that requires a rebuild
 _SCHEMA_VERSION = 0
-
-
-#: Bare header tokens whose canonical product cannot be derived from
-#: the CPE vendor alone, mapped to the lowercased ``(vendor,
-#: product_name)`` pair naming that product.  ``Apache`` in a ``Server``
-#: header means Apache HTTP Server, not one of the vendor's hundreds of
-#: other CPE products; ``Microsoft-IIS`` and ``nginx`` carry pre-rename
-#: header names (the CPE vendor moved to ``microsoft`` / ``f5``).  The
-#: rest name products whose bare token would otherwise resolve to the
-#: wrong CPE product (``Jetty`` -> the 3-CVE mortbay line instead of
-#: ``eclipse jetty``; ``Microsoft-OWA`` / ``Microsoft-SharePoint`` ->
-#: the Exchange / SharePoint products behind those service versions;
-#: ``Liferay-Portal`` -> the 319-CVE portal, not the 1-CVE flagship;
-#: ``Apache-Coyote`` -> Tomcat, whose connector Tomcat's ``Server``
-#: header historically reports; ``Resin`` -> the Caucho CPE vendor).
-_SERVER_TOKEN_PRODUCTS: dict[str, tuple[str, str]] = {
-    "apache": ("apache", "http_server"),
-    "microsoft-iis": ("microsoft", "internet_information_server"),
-    "nginx": ("f5", "nginx_open_source"),
-    "jetty": ("eclipse", "jetty"),
-    "apache-coyote": ("apache", "tomcat"),
-    "microsoft-owa": ("microsoft", "exchange_server"),
-    "microsoft-sharepoint": ("microsoft", "sharepoint_server"),
-    "liferay-portal": ("liferay", "liferay_portal"),
-    "resin": ("caucho_technology", "resin"),
-}
 
 
 @dataclass(frozen=True)
@@ -231,71 +207,16 @@ class CveDatabase:
         near a million rows costs nothing until a fingerprint header is
         actually matched.  Candidates are tried in the precedence order of
         the keys the cache can carry: curated
-        :data:`_SERVER_TOKEN_PRODUCTS` pair, then the
+        :data:`wess.db.aliases._SERVER_TOKEN_PRODUCTS` pair, then the
         ``"vendor product_name"`` pair, then the GitHub package name, then
-        the bare vendor (:meth:`_canonical_for_vendor`).
+        the bare vendor (:func:`wess.db.aliases._canonical_for_vendor`).
         """
         token = header_token.lower()
         if not token:
             return None
         if token not in self._alias_cache:
-            self._alias_cache[token] = self._resolve_token(token)
+            self._alias_cache[token] = _resolve_token(self._conn, token)
         return self._alias_cache[token]
-
-    def _resolve_token(self, token: str) -> str | None:
-        """Resolve one lowercased, non-empty header token."""
-        curated = _SERVER_TOKEN_PRODUCTS.get(token)
-        if curated is not None:
-            product = self._product_for_pair(curated[0], curated[1])
-            if product is not None:
-                return product
-        words = token.split(" ")
-        for split in range(1, len(words)):
-            vendor = " ".join(words[:split])
-            product_name = " ".join(words[split:])
-            if not vendor or not product_name:
-                continue
-            product = self._product_for_pair(vendor, product_name)
-            if product is not None:
-                return product
-        row = self._conn.execute(
-            "SELECT product FROM server_cves WHERE lower(package_name) = ? AND ecosystem IS NOT NULL AND ecosystem <> '' LIMIT 1",
-            (token,),
-        ).fetchone()
-        if row is not None:
-            return str(row["product"])
-        return self._canonical_for_vendor(token)
-
-    def _product_for_pair(self, vendor: str, product_name: str) -> str | None:
-        """Product stored for the CPE *vendor* / *product_name* pair."""
-        row = self._conn.execute(
-            "SELECT product FROM server_cves WHERE lower(vendor) = ? AND lower(product_name) = ? LIMIT 1",
-            (vendor, product_name),
-        ).fetchone()
-        return None if row is None else str(row["product"])
-
-    def _canonical_for_vendor(self, vendor: str) -> str | None:
-        """Canonical product for a bare vendor token, ``None`` when ambiguous.
-
-        A bare vendor token is ambiguous when the vendor ships many
-        products (CPE vendor ``apache`` covers ``http_server``, ``roller``,
-        ...); it then resolves to the flagship product (``product_name``
-        equal to the vendor) or, when the vendor has exactly one product,
-        to that product, and stays unmapped otherwise — an ambiguous token
-        must never match an arbitrary product of its vendor.
-        """
-        flagship = self._product_for_pair(vendor, vendor)
-        if flagship is not None:
-            return flagship
-        rows = self._conn.execute(
-            "SELECT DISTINCT product FROM server_cves"
-            " WHERE lower(vendor) = ? AND lower(product_name) IS NOT NULL AND lower(product_name) <> ''"
-            " LIMIT 2",
-            (vendor,),
-        ).fetchall()
-        if len(rows) == 1:
-            return str(rows[0]["product"])
-        return None
 
     # -- upsert ----------------------------------------------------------------
 

@@ -9,7 +9,8 @@ from builders import gh_advisory
 from helpers import make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync import CveSync, _parse_github_range
+from wess.db.sync.github import _map_github_advisory
+from wess.db.sync.parsing import _parse_github_range
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -479,18 +480,18 @@ class TestGithubMappingEdges:
             "severity": "high",
             "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "express"}, "vulnerable_version_range": ">= 1.0.0"}],
         }
-        rows = CveSync._map_github_advisory(adv)
+        rows = _map_github_advisory(adv)
         assert len(rows) == 1
         assert rows[0].cve_id == "CVE-2024-0001"
         assert rows[0].ghsa_id == "GHSA-xxxx-xxxx-xxxx"
 
     def test_no_id_at_all_returns_empty(self) -> None:
         adv = {"vulnerabilities": [{"package": {"ecosystem": "npm", "name": "express"}}]}
-        assert CveSync._map_github_advisory(adv) == []
+        assert _map_github_advisory(adv) == []
 
     def test_no_vulnerabilities_returns_empty(self) -> None:
         adv = {"cve_id": "CVE-2024-0001", "ghsa_id": "GHSA-xxxx-xxxx-xxxx", "vulnerabilities": []}
-        assert CveSync._map_github_advisory(adv) == []
+        assert _map_github_advisory(adv) == []
 
     def test_package_name_missing_skips_entry(self) -> None:
         adv = {
@@ -501,6 +502,6 @@ class TestGithubMappingEdges:
                 {"package": {"ecosystem": "npm", "name": "lodash"}, "vulnerable_version_range": ">= 1.0.0"},
             ],
         }
-        rows = CveSync._map_github_advisory(adv)
+        rows = _map_github_advisory(adv)
         assert len(rows) == 1
         assert rows[0].package_name == "lodash"

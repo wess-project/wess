@@ -31,9 +31,9 @@ from urllib.parse import urlsplit
 from rich.console import Console
 
 from wess.core.cve import CveDetail
+from wess.core.findings import Finding, severity_rank
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
-from wess.core.scanner.secret import Finding, severity_rank
 
 
 def _severity_color(severity: str) -> str:
@@ -706,7 +706,7 @@ def render_report(
 ) -> str | None:
     """Render findings in the requested format.
 
-    The format names come from ``wess.config.models.OUTPUT_FORMATS``, which
+    The format names come from ``wess.config.vocabulary.OUTPUT_FORMATS``, which
     ``cli.scan.output_format`` is validated against.
 
     ``console`` prints to the Rich console and returns ``None``.

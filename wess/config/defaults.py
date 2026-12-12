@@ -4,13 +4,13 @@
 value.  This module is the only place that knows where that file lives, so both
 the layered configuration loader (:mod:`wess.config.loading`, which layers
 ``--config`` files and CLI overrides on top and validates the result) and the
-test-only section helper (:meth:`wess.config.models.SectionModel._from_default_config`)
+test-only section helper (:meth:`wess.config.user_models.SectionModel._from_default_config`)
 read the values here instead of restating them.
 
 It deliberately imports nothing from :mod:`wess.cli`, :mod:`wess.core` or
 :mod:`wess.db` so it stays usable from the lower layers.  Field and range
-declarations belong to the models (:mod:`wess.config.models`); this module
-parses the shipped files, caches each parse keyed by the resolved path, and
+declarations belong to the models (:mod:`wess.config.user_models`,
+:mod:`wess.config.engine_models`); this module parses the shipped files, caches each parse keyed by the resolved path, and
 hosts the helpers the configuration layers share:
 
 * :func:`read_mapping` -- the single mapping-file read (YAML or JSON by suffix)
@@ -290,7 +290,7 @@ def default_section_model[T: BaseModel](
 
     The data comes from the shipped default config (see
     :func:`default_section`); an already-loaded tree needs no rebuild --
-    :meth:`wess.config.models.ScanConfig.section` returns its validated
+    :meth:`wess.config.user_models.ScanConfig.section` returns its validated
     child.  *overrides* (a partial mapping of knobs, deep-merged with the same
     semantics as :func:`deep_merge` / :func:`wess.config.loading.load_config`) lets
     a caller or test change a single value without restating the section.  The

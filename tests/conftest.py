@@ -22,8 +22,9 @@ import yaml
 
 from wess.config import defaults
 from wess.config.defaults import load_engine_default_data
+from wess.config.engine_models import RiskMapping
 from wess.config.loading import load_config, load_engine_config
-from wess.config.models import RiskMapping, ScanConfig
+from wess.config.user_models import ScanConfig
 from wess.db.models import CveDatabase
 
 PAGES_DIR = Path(__file__).parent / "fixtures" / "pages"
@@ -167,14 +168,14 @@ def _zero_sync_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
     Every sync test mocks the network via ``httpx.MockTransport``, so the
     production rate-limit sleeps (NVD 6 s / GitHub 60 s per page, plus the
     2 s / 6 s backoff bases) are pure test overhead. All of those delays go
-    through the single ``wess.db.sync._sleep`` await point, so no-oping it
+    through the single ``wess.db.sync.base._sleep`` await point, so no-oping it
     keeps multi-page sync tests fast without touching any assertion.
     """
 
     async def _noop_async_sleep(_seconds: float) -> None:
         return None
 
-    monkeypatch.setattr("wess.db.sync._sleep", _noop_async_sleep)
+    monkeypatch.setattr("wess.db.sync.base._sleep", _noop_async_sleep)
 
 
 @pytest.fixture

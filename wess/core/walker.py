@@ -15,7 +15,8 @@ from typing import Any
 
 from playwright.async_api import Page
 
-from wess.config.models import SecretPatterns, WalkerConfig
+from wess.config.engine_models import SecretPatterns
+from wess.config.user_models import WalkerConfig
 from wess.core.scanner.probe_assets import splice
 from wess.core.scanner.secret_match import patterns_payload
 from wess.utils.logging import get_logger

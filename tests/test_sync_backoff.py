@@ -210,7 +210,7 @@ class TestRateLimitWaits:
         async def _record(seconds: float) -> None:
             waits.append(seconds)
 
-        monkeypatch.setattr("wess.db.sync._sleep", _record)
+        monkeypatch.setattr("wess.db.sync.base._sleep", _record)
         calls = {"n": 0}
         page = nvd_page([], total=0)
 
@@ -237,7 +237,7 @@ class TestRateLimitWaits:
         async def _record(seconds: float) -> None:
             waits.append(seconds)
 
-        monkeypatch.setattr("wess.db.sync._sleep", _record)
+        monkeypatch.setattr("wess.db.sync.base._sleep", _record)
         calls = {"n": 0}
         page = nvd_page([], total=0)
         reset = int(datetime.now(UTC).timestamp()) + 90

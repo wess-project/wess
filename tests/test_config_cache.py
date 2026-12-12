@@ -13,8 +13,8 @@ from pydantic import ValidationError
 
 from wess.cli.app import config_to_yaml
 from wess.config.defaults import ConfigError, load_engine_default_data, set_dotted
+from wess.config.engine_models import CacheEngine, SyncFeedSettings
 from wess.config.loading import load_config, load_engine_config
-from wess.config.models import CacheEngine, SyncFeedSettings
 
 
 class TestCacheEngineModel:

@@ -335,7 +335,7 @@ reported (the lazy pass does not re-probe them).
 
 Defaults for the command-line options, one subsection per command. The same
 rule as everywhere else: `wess/config/default.yaml` holds the only copy of
-these values, `wess/config/models.py:CliSettings` declares the fields and
+these values, `wess/config/user_models.py:CliSettings` declares the fields and
 their ranges, and `wess show-config` prints them. Passing a flag overrides
 only the option you passed it for, so a `--config` file still wins over an
 option you left out.

@@ -28,14 +28,23 @@ Exit codes:
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from rich.console import Console
 
-from wess.config.models import AppConfig
+from wess.config.engine_models import AppConfig, EngineConfig
+from wess.config.user_models import ScanConfig, StorageConfig
 from wess.core.browser import BrowserController
+from wess.core.findings import (
+    Finding,
+    drop_below_severity,
+    drop_low_confidence,
+    severity_rank,
+    sort_findings,
+)
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
 from wess.core.scanner.libraries import identify_libraries
@@ -49,14 +58,7 @@ from wess.core.scanner.postprocess import (
     scan_url_query_params,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
-from wess.core.scanner.secret import (
-    Finding,
-    SecretScanner,
-    drop_below_severity,
-    drop_low_confidence,
-    severity_rank,
-    sort_findings,
-)
+from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import SecretMatcher
 from wess.core.scanner.storage import (
     InventoryResult,
@@ -108,6 +110,179 @@ def _write_report(output_dir: Path, filename: str, content: str, console: Consol
     path.write_text(content, encoding="utf-8")
     console.print(f"\n  [green]✓[/green] Report written: [cyan]{path}[/cyan]")
     return path
+
+
+class _SurfaceStage(NamedTuple):
+    """One storage surface in collection order.
+
+    *enabled* is the stage's gating predicate — a ``storage.surfaces``
+    list entry (the predicate names the surface it gates), an affine
+    flag, or the escape predicate; *probe* returns the surface's raw
+    finding dicts; *baseline* marks the value-bearing surfaces (Web
+    Storage, IndexedDB, Cache API, OPFS, cookies) whose raw findings form
+    the snapshot the lazy second-probe pass diffs against — service
+    worker, push and escape findings are not re-probed, so they are not
+    part of the baseline.
+    """
+
+    enabled: Callable[[StorageConfig], bool]
+    probe: Callable[[], Awaitable[list[dict[str, Any]]]]
+    baseline: bool
+
+
+def _in_surfaces(surface: str) -> Callable[[StorageConfig], bool]:
+    """The gating predicate of a ``storage.surfaces`` list entry."""
+    return lambda cfg: surface in cfg.surfaces
+
+
+async def _collect_findings(
+    ctrl: BrowserController,
+    config: ScanConfig,
+    engine: EngineConfig,
+    interceptor: NetworkInterceptor,
+    url: str,
+    findings: list[Finding],
+) -> tuple[list[Finding], InventoryResult]:
+    """Probe the enabled storage surfaces; return the findings and the quota inventory.
+
+    The storage master switch is checked once here, and every surface is a
+    named stage probed in order (see :class:`_SurfaceStage`).  The lazy
+    second-probe pass follows the surfaces it re-probes, and the
+    quota/persistence inventory follows them too — its persisted map feeds
+    the elevation in :func:`_postprocess`.  The posture probe and the
+    report filters stay in :func:`run_scan`: their own lifetimes.
+    """
+    storage_cfg = config.storage
+    inventory = InventoryResult([], {}, "")
+    if not storage_cfg.enabled:
+        return findings, inventory
+
+    scanner = StorageScanner(engine.risk_mapping)
+    first_pass_raw: list[dict[str, Any]] = []
+
+    async def _cookie_raw() -> list[dict[str, Any]]:
+        """The Python-side cookie audit over the current jar, script view and captured headers."""
+        return audit_cookies(
+            await ctrl.cookies(url),
+            await script_cookie_names(ctrl.page),
+            inspect_set_cookie_headers(interceptor.records),
+            url,
+            storage_cfg,
+            engine.secrets,
+        )
+
+    stages: tuple[_SurfaceStage, ...] = (
+        _SurfaceStage(
+            _in_surfaces("web_storage"),
+            lambda: probe_web_storage(ctrl.page, engine.secrets, engine.probe_limits),
+            True,
+        ),
+        _SurfaceStage(
+            _in_surfaces("indexeddb"),
+            lambda: probe_indexeddb(ctrl.page, engine.secrets, engine.probe_limits),
+            True,
+        ),
+        _SurfaceStage(
+            _in_surfaces("cache"),
+            lambda: probe_cache_api(ctrl.page, engine.secrets, engine.network, engine.probe_limits),
+            True,
+        ),
+        _SurfaceStage(
+            _in_surfaces("opfs"),
+            lambda: probe_opfs(ctrl.page, engine.secrets, engine.probe_limits),
+            True,
+        ),
+        _SurfaceStage(
+            _in_surfaces("service_worker"),
+            lambda: probe_service_worker(ctrl.page, engine.secrets, engine.probe_limits),
+            False,
+        ),
+        _SurfaceStage(
+            _in_surfaces("push"),
+            lambda: probe_push(ctrl.page, engine.secrets, engine.probe_limits),
+            False,
+        ),
+        # The escape family: one stage for sendBeacon, cross-tab and
+        # postMessage recordings, gated on the escape predicate.
+        _SurfaceStage(
+            escape_probe_enabled,
+            lambda: probe_escapes(ctrl.page, engine.secrets, storage_cfg, engine.probe_limits),
+            False,
+        ),
+        _SurfaceStage(_in_surfaces("cookies"), _cookie_raw, True),
+    )
+    for stage in stages:
+        if not stage.enabled(storage_cfg):
+            continue
+        raw = await stage.probe()
+        if stage.baseline:
+            first_pass_raw.extend(raw)
+        findings.extend(scanner.scan(raw))
+
+    # Lazy/SPA second-probe pass: the initial snapshot ran right after the
+    # page settled, but SPAs write storage later — route changes,
+    # hydration, timers.  Wait the configured settle delay, re-run the
+    # value-bearing probes (and the Python-side cookie audit — the settle
+    # window lets scripts set cookies too), and report only what the
+    # snapshot missed: new writes and value/flag mutations, each annotated
+    # in its detail.  The findings join the same post-processing
+    # (elevation, dedup, correlation) as every other surface.
+    if storage_cfg.lazy_probe_enabled:
+        second_raw = await probe_lazy_storage(ctrl.page, engine.secrets, engine.network, storage_cfg, engine.probe_limits)
+        if "cookies" in storage_cfg.surfaces:
+            second_raw.extend(await _cookie_raw())
+        lazy_raw = diff_lazy_findings(first_pass_raw, second_raw)
+        if lazy_raw:
+            log.info("lazy second probe: %d finding(s) written or changed after the initial snapshot", len(lazy_raw))
+        findings.extend(scanner.scan(lazy_raw))
+
+    # Quota/persistence inventory (in-browser, per origin): the origin's
+    # storage usage-vs-quota and persistent-bucket state as storage_quota
+    # info findings; the persisted map feeds the severity elevation in
+    # _postprocess (a secret in persistent storage survives eviction and
+    # restarts).
+    if storage_cfg.quota_enabled and "quota" in storage_cfg.surfaces:
+        inventory = await probe_inventory(ctrl.page, storage_cfg.quota_usage_threshold)
+        findings.extend(scanner.scan(inventory.findings))
+
+    return findings, inventory
+
+
+def _postprocess(
+    findings: list[Finding],
+    interceptor: NetworkInterceptor,
+    config: ScanConfig,
+    engine: EngineConfig,
+    inventory: InventoryResult,
+) -> list[Finding]:
+    """The storage-gated cross-surface passes, in their load-bearing order.
+
+    The order is the contract: persistence elevation runs before dedup
+    (an elevated rank can change which folded member a same-value group
+    keeps), and dedup runs before correlate (correlate annotates the
+    folded set).  Mark-third-party already ran — in :func:`run_scan`,
+    before this block — so a fold inherits the flag from any of its
+    members.  The passes run under the storage master switch alone (not
+    the surfaces list): a stored token that also rides a captured request
+    header is a stronger signal than either surface alone, and the passes
+    fold whatever the enabled surfaces reported.
+    """
+    if not config.storage.enabled:
+        return findings
+    if any(inventory.persisted.values()):
+        findings = elevate_persistent_storage_secrets(
+            findings,
+            {origin for origin, granted in inventory.persisted.items() if granted},
+            inventory.main_origin,
+        )
+    matcher = SecretMatcher(engine.secrets)
+    net_raw = analyze_network_tokens(interceptor.records, matcher)
+    url_raw = scan_url_query_params(interceptor.records, matcher)
+    scanner = StorageScanner(engine.risk_mapping)
+    findings.extend(scanner.scan(net_raw))
+    findings.extend(scanner.scan(url_raw))
+    findings = dedup_findings(findings)
+    return correlate_findings(findings, interceptor.records)
 
 
 async def run_scan(app_config: AppConfig, console: Console) -> int:
@@ -187,12 +362,6 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             raw_findings = await walk_and_match(ctrl.page, config.walker, engine.secrets)
             findings = SecretScanner(engine.risk_mapping).scan(raw_findings)
             posture_findings: list[PostureFinding] = []
-            # Raw findings of the surfaces the lazy second-probe pass
-            # re-probes (Web Storage, IndexedDB, Cache API, OPFS, cookies):
-            # the initial snapshot the lazy pass diffs against. Service
-            # worker, push, posture and inventory findings are not
-            # re-probed, so they are not part of the baseline.
-            first_pass_raw: list[dict[str, Any]] = []
 
             # Header fingerprinting, suspicious paths, offline CVE lookup.
             vuln_matcher = VulnMatcher(engine.network, db=cve_db, risk_mapping=engine.risk_mapping)
@@ -209,133 +378,9 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             libraries = identify_libraries(interceptor.records, engine.libraries, probed=probed, page_url=url)
             findings.extend(vuln_matcher.match_libraries(libraries))
 
-            # Web Storage probe (in-browser, per frame): localStorage and
-            # sessionStorage in every frame's own execution context, matched
-            # with the spliced JS matcher; only matched findings cross the
-            # IPC boundary. Same-origin frames share their origin's storage,
-            # so each origin is probed once (see probe_web_storage).
-            if config.storage.enabled and "web_storage" in config.storage.surfaces:
-                ws_raw = await probe_web_storage(ctrl.page, engine.secrets, engine.probe_limits)
-                first_pass_raw.extend(ws_raw)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(ws_raw))
-
-            # IndexedDB probe (in-browser, per frame): a read-only bounded
-            # walk of every database and object store — record keys, record
-            # values, Blob/File payloads under a byte cap, CryptoKey
-            # presence — matched in-browser with the spliced JS matcher
-            # (see probe_indexeddb).
-            if config.storage.enabled and "indexeddb" in config.storage.surfaces:
-                idb_raw = await probe_indexeddb(ctrl.page, engine.secrets, engine.probe_limits)
-                first_pass_raw.extend(idb_raw)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(idb_raw))
-
-            # Cache API probe (in-browser, per frame): keys-first
-            # enumeration of every cache — cached request URL paths and
-            # query parameters, response headers, and Content-Type-gated
-            # body excerpts under a byte cap — matched in-browser with the
-            # spliced JS matcher (see probe_cache_api).
-            if config.storage.enabled and "cache" in config.storage.surfaces:
-                cache_raw = await probe_cache_api(ctrl.page, engine.secrets, engine.network, engine.probe_limits)
-                first_pass_raw.extend(cache_raw)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(cache_raw))
-
-            # OPFS probe (in-browser, per frame): a recursive, budget- and
-            # depth-capped walk of the origin-private file system —
-            # text-ish file contents under a byte cap — matched in-browser
-            # with the spliced JS matcher (see probe_opfs).
-            if config.storage.enabled and "opfs" in config.storage.surfaces:
-                opfs_raw = await probe_opfs(ctrl.page, engine.secrets, engine.probe_limits)
-                first_pass_raw.extend(opfs_raw)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(opfs_raw))
-
-            # Service Worker probe (in-browser, per frame): the origin's
-            # service worker registrations — enumerated as findings, the
-            # controlled page flagged, and each registration's scripts
-            # fetched and scanned as JS with the spliced matcher (see
-            # probe_service_worker).
-            if config.storage.enabled and "service_worker" in config.storage.surfaces:
-                sw_raw = await probe_service_worker(ctrl.page, engine.secrets, engine.probe_limits)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(sw_raw))
-
-            # Push probe (in-browser, per frame): the push subscriptions
-            # hanging off the origin's service worker registrations — the
-            # endpoint (a bearer-like URL) reported as a finding, VAPID
-            # applicationServerKey presence noted (see probe_push).
-            if config.storage.enabled and "push" in config.storage.surfaces:
-                push_raw = await probe_push(ctrl.page, engine.secrets, engine.probe_limits)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(push_raw))
-
-            # Escape probe (in-browser, per frame): reads the recordings the
-            # pre-navigation instrumentation accumulated from document start —
-            # sendBeacon endpoints (URL query parameters and payload),
-            # BroadcastChannel / storage-event cross-tab propagation, and
-            # wildcard postMessage content — and matches them with the spliced
-            # matcher (see probe_escapes).  Not part of the lazy-pass baseline:
-            # the recordings are read once, after the walk.
-            if config.storage.enabled and escape_probe_enabled(config.storage):
-                escapes_raw = await probe_escapes(ctrl.page, engine.secrets, config.storage, engine.probe_limits)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(escapes_raw))
-
-            # Client-side storage audit (cookies), after the page has
-            # populated its storage: cookies([url]) covers every cookie the
-            # browser sends to the scanned URL, HttpOnly ones included; the
-            # document.cookie / cookieStore view cross-checks what page
-            # scripts can read; the captured Set-Cookie headers say which
-            # cookies were server-set vs script-set and whether SameSite
-            # was ever sent.
-            if config.storage.enabled and "cookies" in config.storage.surfaces:
-                cookie_raw = audit_cookies(
-                    await ctrl.cookies(url),
-                    await script_cookie_names(ctrl.page),
-                    inspect_set_cookie_headers(interceptor.records),
-                    url,
-                    config.storage,
-                    engine.secrets,
-                )
-                first_pass_raw.extend(cookie_raw)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(cookie_raw))
-
-            # Lazy/SPA second-probe pass: the initial
-            # snapshot ran right after the page settled, but SPAs write
-            # storage later — route changes, hydration, timers.  Wait the
-            # configured settle delay, re-run the value-bearing probes
-            # (and the Python-side cookie audit — the settle window lets
-            # scripts set cookies too), and report only what the snapshot
-            # missed: new writes and value/flag mutations, each annotated
-            # in its detail.  The findings join the same post-processing
-            # (elevation, dedup, correlation) as every other surface.
-            if config.storage.enabled and config.storage.lazy_probe_enabled:
-                second_raw = await probe_lazy_storage(
-                    ctrl.page, engine.secrets, engine.network, config.storage, engine.probe_limits
-                )
-                if "cookies" in config.storage.surfaces:
-                    second_raw.extend(
-                        audit_cookies(
-                            await ctrl.cookies(url),
-                            await script_cookie_names(ctrl.page),
-                            inspect_set_cookie_headers(interceptor.records),
-                            url,
-                            config.storage,
-                            engine.secrets,
-                        )
-                    )
-                lazy_raw = diff_lazy_findings(first_pass_raw, second_raw)
-                if lazy_raw:
-                    log.info(
-                        "lazy second probe: %d finding(s) written or changed after the initial snapshot",
-                        len(lazy_raw),
-                    )
-                findings.extend(StorageScanner(engine.risk_mapping).scan(lazy_raw))
-
-            # Quota/persistence inventory (in-browser, per origin): the
-            # origin's storage usage-vs-quota and persistent-bucket state as
-            # storage_quota info findings; the persisted map feeds the
-            # severity elevation below (a secret in persistent storage
-            # survives eviction and restarts).
-            inventory = InventoryResult([], {}, "")
-            if config.storage.enabled and config.storage.quota_enabled and "quota" in config.storage.surfaces:
-                inventory = await probe_inventory(ctrl.page, config.storage.quota_usage_threshold)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(inventory.findings))
+            # The storage surfaces, the lazy second-probe pass and the
+            # quota inventory — one gated pass, in stage order.
+            findings, inventory = await _collect_findings(ctrl, config, engine, interceptor, url, findings)
 
             # Mark findings whose location points at a domain other than the
             # scan target's: network findings are located at the record URL
@@ -354,30 +399,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                 posture_raw = await probe_posture(ctrl.page, engine.posture)
                 posture_findings.extend(build_posture_findings(posture_raw))
 
-            # Cross-surface post-processing: network-side JWT analysis, request-URL query-parameter
-            # secret matching, cross-surface dedup by value preview, and
-            # storage↔network correlation.  These run under the
-            # storage master switch alone (not the surfaces list): a stored
-            # token that also rides a captured request header is a stronger
-            # signal than either surface alone, and the passes fold whatever
-            # the enabled surfaces reported.
-            if config.storage.enabled:
-                # Persistence elevates storage_secret severity before dedup:
-                # the elevated rank can change which folded member a
-                # same-value group keeps.
-                if any(inventory.persisted.values()):
-                    findings = elevate_persistent_storage_secrets(
-                        findings,
-                        {origin for origin, granted in inventory.persisted.items() if granted},
-                        inventory.main_origin,
-                    )
-                matcher = SecretMatcher(engine.secrets)
-                net_raw = analyze_network_tokens(interceptor.records, matcher)
-                url_raw = scan_url_query_params(interceptor.records, matcher)
-                findings.extend(StorageScanner(engine.risk_mapping).scan(net_raw))
-                findings.extend(StorageScanner(engine.risk_mapping).scan(url_raw))
-                findings = dedup_findings(findings)
-                findings = correlate_findings(findings, interceptor.records)
+            findings = _postprocess(findings, interceptor, config, engine, inventory)
 
             sort_findings(findings)
 

@@ -13,7 +13,9 @@ from builders import osv_record, osv_zip
 from helpers import SYNC_CAP, feed_settings, make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync import CveSync, _first_osv_cwe, _humanize_wait, _osv_range_bounds, _osv_reference_urls
+from wess.db.sync.base import _humanize_wait
+from wess.db.sync.osv import _map_osv_vuln
+from wess.db.sync.parsing import _first_osv_cwe, _osv_range_bounds, _osv_reference_urls
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -439,7 +441,7 @@ class TestOsvSync:
         async def record(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr("wess.db.sync._sleep", record)
+        monkeypatch.setattr("wess.db.sync.base._sleep", record)
 
         def handler(request: httpx.Request) -> httpx.Response:
             if str(request.url).endswith("ecosystems.txt"):
@@ -611,14 +613,14 @@ class TestOsvMappingEdges:
                 }
             ],
         }
-        rows = CveSync._map_osv_vuln(rec, 5)
+        rows = _map_osv_vuln(rec, 5)
         assert len(rows) == 1
         assert rows[0].cve_id == "CVE-2024-0001"
         assert rows[0].ghsa_id == "GHSA-aaaa-bbbb-cccc"
 
     def test_no_cve_id_at_all_returns_empty(self) -> None:
         rec = {"id": "", "aliases": [], "affected": [{"package": {"name": "requests"}}]}
-        assert CveSync._map_osv_vuln(rec, 5) == []
+        assert _map_osv_vuln(rec, 5) == []
 
     def test_non_dict_affected_skipped(self) -> None:
         rec = {
@@ -632,7 +634,7 @@ class TestOsvMappingEdges:
                 },
             ],
         }
-        rows = CveSync._map_osv_vuln(rec, 5)
+        rows = _map_osv_vuln(rec, 5)
         assert len(rows) == 1
         assert rows[0].package_name == "requests"
 
@@ -642,7 +644,7 @@ class TestOsvMappingEdges:
             "aliases": [],
             "affected": [{"package": {"ecosystem": "PyPI"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "2.0"}]}]}],
         }
-        assert CveSync._map_osv_vuln(rec, 5) == []
+        assert _map_osv_vuln(rec, 5) == []
 
     def test_non_dict_event_skipped(self) -> None:
         bounds = _osv_range_bounds([{"type": "ECOSYSTEM", "events": ["not-a-dict", {"introduced": "1.0"}, {"fixed": "2.0"}]}])
@@ -714,7 +716,7 @@ class TestOsvMisc:
                 }
             ],
         }
-        assert CveSync._map_osv_vuln(rec, 5) == []
+        assert _map_osv_vuln(rec, 5) == []
 
     def test_v3_vector_found_past_v4_first_entry(self) -> None:
         rec = {
@@ -731,7 +733,7 @@ class TestOsvMisc:
                 }
             ],
         }
-        rows = CveSync._map_osv_vuln(rec, 5)
+        rows = _map_osv_vuln(rec, 5)
         assert len(rows) == 1
         # The CVSS V3 vector wins over V4.
         assert rows[0].cvss_vector == "V3-VECTOR"

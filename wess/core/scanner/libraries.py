@@ -35,7 +35,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
-from wess.config.models import LibrariesEngine
+from wess.config.engine_models import LibrariesEngine
 from wess.core.network import NetworkRecord
 from wess.core.scanner.library_signatures import VERSION, filename_candidate, is_version, normalize_name
 

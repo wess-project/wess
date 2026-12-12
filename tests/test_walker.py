@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 from helpers import make_secrets
 
-from wess.config.models import WalkerConfig
+from wess.config.user_models import WalkerConfig
 from wess.core.walker import build_walker_script, walk_and_match
 
 

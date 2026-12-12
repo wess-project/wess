@@ -17,8 +17,8 @@ from helpers import (
     make_secrets,
 )
 
-from wess.config.models import RiskMapping
-from wess.core.scanner.secret import Finding
+from wess.config.engine_models import RiskMapping
+from wess.core.findings import Finding
 from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
 from wess.core.scanner.storage import StorageScanner
 

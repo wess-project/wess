@@ -16,11 +16,12 @@ import httpx
 from rich.console import Console
 
 from wess.config.defaults import engine_section_model
+from wess.config.engine_models import SecretPatterns, SyncFeedSettings
 from wess.config.loading import load_engine_config
-from wess.config.models import SecretPatterns, StorageConfig, SyncFeedSettings
+from wess.config.user_models import StorageConfig
 from wess.core.cve import CveDetail
+from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret import Finding
 from wess.core.scanner.storage import SetCookieObservations, audit_cookies
 from wess.db.models import CveDatabase
 from wess.db.sync import CveSync

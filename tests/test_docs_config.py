@@ -16,7 +16,7 @@ import yaml
 from pydantic import BaseModel
 
 from wess.config.defaults import default_section
-from wess.config.models import ScanConfig
+from wess.config.user_models import ScanConfig
 
 DOC_PATH = Path(__file__).resolve().parents[1] / "docs" / "config.md"
 FIELD_TABLE_HEADER = ["Field", "Type", "Default", "Impact"]

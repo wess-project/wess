@@ -15,8 +15,8 @@ from typing import Any, cast
 import pytest
 from helpers import make_record as make_record_base
 
+from wess.config.engine_models import NetworkEngine
 from wess.config.loading import load_engine_config
-from wess.config.models import NetworkEngine
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.vuln import (

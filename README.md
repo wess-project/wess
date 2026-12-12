@@ -33,13 +33,17 @@ wess/
 │   │   ├── __init__.py     # Public API: load_config, ConfigError, config models
 │   │   ├── default.yaml    # Built-in defaults (every config value, single source of truth)
 │   │   ├── engine.yaml     # Engine-internal data: detection patterns, bounds, name lists, curated tables (never user-configurable)
-│   │   ├── models.py       # Pydantic models, JS pattern validation, typed default.yaml access
+│   │   ├── vocabulary.py   # The closed name sets the config layer enforces (output formats, severities, CVE sources, storage surfaces)
+│   │   ├── user_models.py  # User-facing Pydantic models (walker, storage, CLI, scan): default.yaml sections
+│   │   ├── engine_models.py # Engine-only Pydantic models (bounds, patterns, curated tables): engine.yaml, never user-mergeable
 │   │   ├── defaults.py     # Cached default.yaml reads, ConfigError, deep merge
 │   │   └── loading.py      # The one layered loader: default.yaml < --config file < flags
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── browser.py      # Playwright controller (start/navigate/title/cookies/stop)
 │   │   ├── cve.py          # CveDetail: report-facing CVE model attached to cve_match findings
+│   │   ├── findings.py     # The Finding dataclass + report ordering/filter helpers (severity rank, min-confidence/min-severity drops)
+│   │   ├── locations.py    # The location grammar: URL/beacon/@origin shapes, durable-bucket prefixes, origin_of/with_origin
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
 │   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → JS library inventory → storage audit → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
@@ -54,7 +58,13 @@ wess/
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
-│   │       ├── storage.py  # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
+│   │       ├── storage/    # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
+│   │       │   ├── __init__.py      # Re-export layer: the one import path for the package's 28 public names
+│   │       │   ├── assets.py        # Shipped probe-asset paths + script builders (matcher-splice contract)
+│   │       │   ├── cookies.py       # Python-side cookie audit: secret matching, JWT analysis, flag checks, Set-Cookie header inspection
+│   │       │   ├── inventory.py     # Quota/persistence inventory probe
+│   │       │   ├── lazy.py          # Lazy/SPA second-probe pass + snapshot diff
+│   │       │   └── runners.py       # Per-frame probe runner + probe entry points + escape-surface gating
 │   │       ├── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup, JS library CVE matching (v0.2)
 │   │       ├── storage_probe.js    # Web Storage probe asset
 │   │       ├── indexeddb_probe.js  # IndexedDB probe asset
@@ -68,7 +78,14 @@ wess/
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, ProgressCallback, SyncResult, SyncSource
 │   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance, cache-summary reads)
-│   │   └── sync.py         # NVD + GitHub Advisory + OSV fetchers (settings injected, no config reads)
+│   │   ├── aliases.py      # Server-header token → product resolution query chain (curated tokens, pair/vendor fallbacks)
+│   │   └── sync/           # NVD + GitHub Advisory + OSV feed sync (settings injected, no config reads)
+│   │       ├── __init__.py # Re-export layer: CveSync, SyncResult, SyncSource, ProgressCallback
+│   │       ├── base.py     # CveSync engine: feed loops, backoff/retry, checkpoint/resume, result shapes
+│   │       ├── github.py   # GitHub Advisory payload mapper (pure function)
+│   │       ├── nvd.py      # NVD payload mapper + CPE range extraction (pure functions)
+│   │       ├── osv.py      # OSV payload mapper (pure function)
+│   │       └── parsing.py  # Shared parsing helpers: version ranges, CVSS/severity, CWE, references
 │   └── utils/
 │       ├── __init__.py
 │       └── logging.py      # Rich console + logging setup
@@ -561,7 +578,7 @@ risk_mapping:
 ```
 
 The section is a flat finding type → risk text map, validated with the
-engine config against `wess/config/models.py:RiskMapping`. Every
+engine config against `wess/config/engine_models.py:RiskMapping`. Every
 key it declares is mandatory: a missing or empty entry aborts the scan with
 exit code 2 rather than reporting findings without a risk. `default` is the
 description used for any finding type the section does not name; add a key

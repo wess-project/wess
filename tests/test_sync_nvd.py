@@ -9,7 +9,7 @@ from builders import nvd_page, nvd_vuln, nvd_vuln_multi_product
 from helpers import feed_settings, make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync import CveSync
+from wess.db.sync.nvd import _extract_cpe_ranges, _map_nvd_vuln
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -498,39 +498,39 @@ class TestNvdMappingEdges:
         }
 
     def test_skips_entry_without_cve_object(self) -> None:
-        assert CveSync._map_nvd_vuln({}, 5) == []
-        assert CveSync._map_nvd_vuln({"cve": "not-a-dict"}, 5) == []
+        assert _map_nvd_vuln({}, 5) == []
+        assert _map_nvd_vuln({"cve": "not-a-dict"}, 5) == []
 
     def test_skips_entry_without_id(self) -> None:
-        assert CveSync._map_nvd_vuln({"cve": {"id": ""}}, 5) == []
+        assert _map_nvd_vuln({"cve": {"id": ""}}, 5) == []
 
     def test_description_falls_back_when_no_en_desc(self) -> None:
         cve = self._cve(
             [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}],
             descriptions=[{"lang": "fr", "value": "vendeur"}],
         )
-        rows = CveSync._map_nvd_vuln({"cve": cve}, 5)
+        rows = _map_nvd_vuln({"cve": cve}, 5)
         assert len(rows) == 1
         # A non-English description is not substituted for the English one.
         assert rows[0].description == ""
 
     def test_skips_non_vulnerable_cpe_entry(self) -> None:
         cve = self._cve([{"vulnerable": False, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}])
-        assert CveSync._extract_cpe_ranges(cve) == []
+        assert _extract_cpe_ranges(cve) == []
 
     def test_skips_short_cpe_uri(self) -> None:
         cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:apache"}])
-        assert CveSync._extract_cpe_ranges(cve) == []
+        assert _extract_cpe_ranges(cve) == []
 
     def test_skips_wildcard_vendor_or_product(self) -> None:
         cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:*:http-server:2.4.49:-:*:*:*:*:*:*"}])
-        assert CveSync._extract_cpe_ranges(cve) == []
+        assert _extract_cpe_ranges(cve) == []
         cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:apache:*:2.4.49:-:*:*:*:*:*:*"}])
-        assert CveSync._extract_cpe_ranges(cve) == []
+        assert _extract_cpe_ranges(cve) == []
 
     def test_wildcard_version_is_unbounded(self) -> None:
         cve = self._cve([{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:*:-:*:*:*:*:*:*"}])
-        rows = CveSync._extract_cpe_ranges(cve)
+        rows = _extract_cpe_ranges(cve)
         assert len(rows) == 1
         assert rows[0][0] == "apache http-server"
         assert rows[0][1] == ""
@@ -546,7 +546,7 @@ class TestNvdMappingEdges:
                 }
             ]
         )
-        rows = CveSync._extract_cpe_ranges(cve)
+        rows = _extract_cpe_ranges(cve)
         assert len(rows) == 1
         assert rows[0][1] == "2.4.40"
         assert rows[0][2] == ""
@@ -554,7 +554,7 @@ class TestNvdMappingEdges:
     def test_duplicate_range_key_deduped(self) -> None:
         entry = {"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}
         cve = self._cve([entry, entry])
-        assert len(CveSync._extract_cpe_ranges(cve)) == 1
+        assert len(_extract_cpe_ranges(cve)) == 1
 
 
 class TestNvdCursorStatic:

@@ -14,8 +14,9 @@ from __future__ import annotations
 import pytest
 
 from wess.config.defaults import ConfigError, load_engine_default_data
+from wess.config.engine_models import AppConfig, EngineConfig, validate_js_pattern
 from wess.config.loading import load_config, load_engine_config
-from wess.config.models import AppConfig, EngineConfig, ScanConfig, validate_js_pattern
+from wess.config.user_models import ScanConfig
 
 
 class TestEngineConfig:

@@ -22,7 +22,8 @@ from helpers import ENGINE_CONFIG, feed_settings, make_sync
 from wess.config.defaults import load_engine_default_data
 from wess.config.loading import load_engine_config
 from wess.db.models import CveDatabase, CveRow
-from wess.db.sync import CveSync, _parse_link_next, _severity_to_score
+from wess.db.sync import CveSync
+from wess.db.sync.parsing import _parse_link_next, _severity_to_score
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -319,7 +320,7 @@ class TestFeedSettings:
         async def record(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr("wess.db.sync._sleep", record)
+        monkeypatch.setattr("wess.db.sync.base._sleep", record)
 
         def handler(request: httpx.Request) -> httpx.Response:
             q = httpx.QueryParams(request.url.query)
@@ -345,7 +346,7 @@ class TestFeedSettings:
         async def record(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr("wess.db.sync._sleep", record)
+        monkeypatch.setattr("wess.db.sync.base._sleep", record)
 
         def handler(request: httpx.Request) -> httpx.Response:
             q = httpx.QueryParams(request.url.query)
@@ -371,7 +372,7 @@ class TestFeedSettings:
         async def record(seconds: float) -> None:
             slept.append(seconds)
 
-        monkeypatch.setattr("wess.db.sync._sleep", record)
+        monkeypatch.setattr("wess.db.sync.base._sleep", record)
 
         calls = {"n": 0}
 

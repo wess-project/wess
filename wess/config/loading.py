@@ -1,17 +1,18 @@
 """The one layered configuration loader.
 
-The typed models live in :mod:`wess.config.models`; the shipped default values
-live in ``wess/config/default.yaml`` and are read through
+The typed models live in :mod:`wess.config.user_models` and
+:mod:`wess.config.engine_models`; the shipped default values live in
+``wess/config/default.yaml`` and are read through
 :mod:`wess.config.defaults`.  This module is the loading layer: it layers the
 sources (``default.yaml`` < ``--config`` file < caller overrides), validates the
 merged data in a single pass, and returns a whole-tree
-:class:`~wess.config.models.ScanConfig`.
+:class:`~wess.config.user_models.ScanConfig`.
 
 It lives in :mod:`wess.config` and is the only loader, so it is reachable from
 library code as well as from the CLI: a caller that needs the shipped values for
 a whole config calls :func:`load_config` with ``path=None`` instead of inventing
 a second merge.  A typed section of the loaded tree is then the validated child
-model itself, reachable through :meth:`wess.config.models.ScanConfig.section`,
+model itself, reachable through :meth:`wess.config.user_models.ScanConfig.section`,
 so handing a component its section model never means re-reading the shipped
 file.
 """
@@ -30,7 +31,8 @@ from wess.config.defaults import (
     read_mapping,
     validate_data,
 )
-from wess.config.models import EngineConfig, ScanConfig
+from wess.config.engine_models import EngineConfig
+from wess.config.user_models import ScanConfig
 
 
 def merge_config_data(
@@ -86,8 +88,8 @@ def load_engine_config() -> EngineConfig:
     file alone (no ``--config`` layer, no CLI overrides) and validates it
     through :func:`wess.config.defaults.validate_data` — every field required,
     parity enforced, constraints applied.  A user config can never reach these
-    values: :class:`~wess.config.models.EngineConfig` is composed into
-    :class:`~wess.config.models.AppConfig` beside ``ScanConfig``, not merged
+    values: :class:`~wess.config.engine_models.EngineConfig` is composed into
+    :class:`~wess.config.engine_models.AppConfig` beside ``ScanConfig``, not merged
     with it, and ``ScanConfig`` forbids an ``engine`` key, so a user file
     naming one is a hard error rather than a silent override.
     """

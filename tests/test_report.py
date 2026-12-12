@@ -12,8 +12,9 @@ import pytest
 from helpers import ENGINE_CONFIG, make_console, make_finding
 from rich.console import Console
 
-from wess.config.models import OUTPUT_FORMATS
+from wess.config.vocabulary import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
+from wess.core.findings import Finding
 from wess.core.report import (
     _cvss_severity,
     _reference_label,
@@ -26,7 +27,6 @@ from wess.core.report import (
 )
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
-from wess.core.scanner.secret import Finding
 
 #: The shipped engine band table — what the human-facing renderers receive
 #: unless a test overrides it.

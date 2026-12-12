@@ -1,9 +1,9 @@
-"""Remote CVE feed sync: NVD + GitHub Advisory + OSV → local SQLite cache.
+"""The CVE feed sync engine: NVD + GitHub Advisory + OSV → local SQLite cache.
 
 All network access goes through ``httpx.AsyncClient`` so tests can substitute
 a ``MockTransport``.  Endpoints, page sizes, inter-page delays and the two
 retry schedules are configuration, not code: they are declared by
-:class:`wess.config.models.SyncFeedSettings` and their shipped values are
+:class:`wess.config.engine_models.SyncFeedSettings` and their shipped values are
 written down only in ``wess/config/engine.yaml`` under ``cache.sync``.
 
 Rate limits are enforced client-side by the configured inter-page delays;
@@ -31,6 +31,13 @@ with a descriptive error in :class:`SyncResult` and the failure is logged at
 WARNING level with the failing URL, the HTTP status (if any), and the
 underlying exception — the per-page checkpoint then lets the next run resume
 from the last successfully written page.
+
+This module holds the engine: the :class:`CveSync` orchestration (the feed
+loops, the backoff helpers, the checkpoint/resume protocol) and the shared
+result shapes.  The feed payload mappers live beside their feed
+(:mod:`wess.db.sync.nvd`, :mod:`wess.db.sync.github`, :mod:`wess.db.sync.osv`)
+and the shared parsing helpers in :mod:`wess.db.sync.parsing`;
+:mod:`wess.db.sync` re-exports the public surface.
 """
 
 from __future__ import annotations
@@ -46,13 +53,17 @@ import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Literal, Protocol
 from urllib.parse import quote
 
 import httpx
 
-from wess.config.models import SyncEngine, SyncFeedSettings
+from wess.config.engine_models import SyncEngine, SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
+from wess.db.sync.github import _map_github_advisory
+from wess.db.sync.nvd import _map_nvd_vuln
+from wess.db.sync.osv import _map_osv_vuln
+from wess.db.sync.parsing import _parse_link_next
 
 log = logging.getLogger("wess.db.sync")
 
@@ -175,7 +186,7 @@ class CveSync:
         """Every knob is explicit; there is no silent read of the default config.
 
         ``wess sync-cache`` hands over the values from its
-        :class:`wess.config.models.EngineConfig`: the cache location and feed
+        :class:`wess.config.engine_models.EngineConfig`: the cache location and feed
         settings (``engine.cache.*``) and the reference cap (``engine.sync``);
         library callers get the same values the same way — load the tree once
         (:func:`wess.config.loading.load_engine_config`) and pass the sections
@@ -307,7 +318,7 @@ class CveSync:
 
                 rows: list[CveRow] = []
                 for v in vulns:
-                    rows.extend(self._map_nvd_vuln(v, self._max_feed_references))
+                    rows.extend(_map_nvd_vuln(v, self._max_feed_references))
                     # The API wraps each CVE's fields (including lastModified)
                     # in a "cve" object.
                     cve = v.get("cve")
@@ -349,137 +360,6 @@ class CveSync:
                 exc,
             )
         return result
-
-    @staticmethod
-    def _map_nvd_vuln(vuln: dict[str, Any], max_references: int) -> list[CveRow]:
-        """Map one NVD 2.0 ``vulnerabilities[]`` entry to :class:`CveRow` rows.
-
-        The API wraps each CVE's fields in a ``"cve"`` object; this method
-        unwraps it so the rest of the mapping works on the inner dict.
-
-        Returns one row per distinct ``(product, range)`` CPE entry, so a
-        CVE affecting several products (or the same product in several
-        ranges) is represented completely.  Returns an empty list for
-        rejected CVEs or when the entry has no usable CPE.
-        """
-        cve = vuln.get("cve")
-        if not isinstance(cve, dict):
-            return []
-
-        cve_id = cve.get("id", "")
-        if not cve_id:
-            return []
-        if cve.get("vulnStatus") == "Rejected":
-            # Rejected CVEs are placeholders (duplicates / withdrawn
-            # entries); their description is a rejection notice.
-            return []
-
-        description = ""
-        for desc in cve.get("descriptions", []):
-            if desc.get("lang") == "en":
-                description = desc.get("value", "")
-                break
-
-        cvss_score, severity_label, cvss_vector = _pick_nvd_cvss(cve.get("metrics", {}))
-        cwe_id = _first_nvd_cwe(cve.get("weaknesses", []))
-        references = _ranked_reference_urls(cve.get("references", []), max_references)
-
-        published = cve.get("published", "")
-
-        rows: list[CveRow] = []
-        for (
-            product,
-            version_min,
-            version_max,
-            version_max_inclusive,
-            cpe_uri,
-            vendor,
-            product_name,
-        ) in CveSync._extract_cpe_ranges(cve):
-            rows.append(
-                CveRow(
-                    cve_id=cve_id,
-                    product=product,
-                    version_min=version_min,
-                    version_max=version_max,
-                    cvss_score=cvss_score,
-                    description=description,
-                    published_date=published,
-                    source="nvd",
-                    vendor=vendor,
-                    product_name=product_name,
-                    cpe_uri=cpe_uri,
-                    version_max_inclusive=version_max_inclusive,
-                    severity_label=severity_label,
-                    cvss_vector=cvss_vector,
-                    cwe_id=cwe_id,
-                    references=references,
-                )
-            )
-        return rows
-
-    @staticmethod
-    def _extract_cpe_ranges(
-        vuln: dict[str, Any],
-    ) -> list[tuple[str, str, str, bool, str, str, str]]:
-        """Extract all ``(product, version_min, version_max, version_max_inclusive,
-        cpe_uri, vendor, product_name)`` tuples from NVD CPE configs.
-
-        Every vulnerable CPE entry with a usable vendor/product is emitted
-        (deduplicated by ``(product, vmin, vmax)``), so multi-product CVEs
-        keep full coverage.  The CPE identifier is read from ``cpe23Uri`` or,
-        when that is absent, from the legacy ``criteria`` field (the real NVD
-        2.0 API returns ``criteria`` on every ``cpeMatch`` entry).
-
-        Range convention:
-        - ``versionStartIncluding`` / ``versionEndExcluding`` are used when
-          present (upper bound exclusive).
-        - ``versionEndIncluding`` (no ``versionEndExcluding``) sets the upper
-          bound with ``version_max_inclusive=True``.
-        - A CPE with no start/end range and a concrete version is an exact
-          match: ``version_min == version_max == <version>``.
-        - A wildcard version (``*``/``-``) with no range is unbounded.
-        """
-        results: list[tuple[str, str, str, bool, str, str, str]] = []
-        seen: set[tuple[str, str, str]] = set()
-        for config in vuln.get("configurations", []):
-            for node in config.get("nodes", []):
-                for cpe in node.get("cpeMatch", []):
-                    if not cpe.get("vulnerable", False):
-                        continue
-                    uri = cpe.get("cpe23Uri", "") or cpe.get("criteria", "")
-                    parts = uri.split(":")
-                    if len(parts) < 6:
-                        continue
-                    vendor, product_name, version = parts[3], parts[4], parts[5]
-                    if product_name in ("*", "-") or vendor in ("*", "-"):
-                        continue
-                    product = f"{vendor} {product_name}"
-
-                    vmin = cpe.get("versionStartIncluding", "")
-                    vmax = cpe.get("versionEndExcluding", "")
-                    vmax_inc = cpe.get("versionEndIncluding", "")
-                    max_inclusive = False
-                    if not vmin and not vmax and not vmax_inc:
-                        # No range: exact match on a concrete version,
-                        # unbounded on a wildcard.
-                        if version in ("*", "-"):
-                            vmin, vmax = "", ""
-                        else:
-                            vmin, vmax = version, version
-                    elif not vmax:
-                        # versionEndIncluding (no EndExcluding): inclusive upper.
-                        if vmax_inc:
-                            vmax = vmax_inc
-                            max_inclusive = True
-                        else:
-                            # versionStartIncluding only: unbounded upper.
-                            vmin = vmin or (version if version not in ("*", "-") else "")
-                    key = (product, vmin, vmax)
-                    if key not in seen:
-                        seen.add(key)
-                        results.append((product, vmin, vmax, max_inclusive, uri, vendor, product_name))
-        return results
 
     # -- GitHub Advisory -------------------------------------------------------
 
@@ -540,7 +420,7 @@ class CveSync:
                 for adv in advisories:
                     if not isinstance(adv, dict):
                         continue
-                    rows.extend(self._map_github_advisory(adv))
+                    rows.extend(_map_github_advisory(adv))
                 if rows:
                     result.inserted += self._db.upsert_cves(rows)
                 result.fetched += len(advisories)
@@ -574,118 +454,6 @@ class CveSync:
                 exc,
             )
         return result
-
-    @staticmethod
-    def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
-        """Map one GitHub Advisory API object to :class:`CveRow` rows.
-
-        The REST endpoint returns a flat object: ``cve_id`` is a plain
-        string (or ``null`` when the advisory has no CVE), the CVSS score
-        lives under ``cvss_severities.cvss_v3.score`` (which may be ``0.0``
-        when the advisory is scored only with CVSS v4 or carries just a
-        severity label), ``cwes[]`` / ``epss`` carry enrichment, and each
-        entry of ``vulnerabilities[]`` carries ``package``,
-        ``vulnerable_version_range`` and ``first_patched_version``.
-
-        Returns one row per ``vulnerabilities[]`` entry, so an advisory
-        affecting several packages keeps full coverage.  Withdrawn
-        advisories are skipped; an advisory without a CVE id is cached
-        under its ``ghsa_id`` (it still describes a real vulnerability),
-        and the result is empty only when neither id or no usable package
-        is present.
-        """
-        if adv.get("withdrawn_at"):
-            # Withdrawn advisories were retracted by their curator
-            # (false positive / duplicate); they must not produce findings.
-            return []
-
-        cve_id = adv.get("cve_id") or ""
-        if not cve_id:
-            # Some advisories have no CVE id; fall back to the identifiers
-            # list, then to the GHSA id itself as cache key.
-            for ident in adv.get("identifiers", []):
-                if ident.get("type") == "CVE":
-                    cve_id = ident.get("value", "")
-                    break
-        ghsa_id = adv.get("ghsa_id") or None
-        if not cve_id:
-            cve_id = ghsa_id or ""
-        if not cve_id:
-            return []
-
-        vulnerabilities = adv.get("vulnerabilities", [])
-        if not vulnerabilities:
-            return []
-
-        cvss_score: float | None = None
-        cvss_vector: str | None = None
-        cvss = adv.get("cvss_severities") or {}
-        for key in ("cvss_v3", "cvss_v4"):
-            entry = cvss.get(key) or {}
-            score = entry.get("score")
-            if isinstance(score, (int, float)) and score > 0:
-                cvss_score = float(score)
-                vector = entry.get("vector_string")
-                cvss_vector = vector if isinstance(vector, str) and vector else None
-                break
-        if cvss_score is None:
-            cvss_score = _severity_to_score(adv.get("severity", ""))
-
-        cwe_id: str | None = None
-        cwe_name: str | None = None
-        cwes = adv.get("cwes") or []
-        if cwes:
-            first_cwe = cwes[0] or {}
-            cwe_id = first_cwe.get("cwe_id") or None
-            cwe_name = first_cwe.get("name") or None
-
-        epss = adv.get("epss") or {}
-        epss_score = epss.get("percentage") if isinstance(epss.get("percentage"), (int, float)) else None
-        epss_percentile = epss.get("percentile") if isinstance(epss.get("percentile"), (int, float)) else None
-
-        references: tuple[str, ...] = ()
-        html_url = adv.get("html_url")
-        if isinstance(html_url, str) and html_url:
-            references = (html_url,)
-
-        severity_label = (adv.get("severity") or "").upper() or None
-        description = adv.get("summary", "") or adv.get("description", "")
-        published = adv.get("published_at", "") or adv.get("created_at", "")
-
-        rows: list[CveRow] = []
-        for vuln in vulnerabilities:
-            package = vuln.get("package", {})
-            ecosystem = package.get("ecosystem", "")
-            name = package.get("name", "")
-            if not name:
-                continue
-            product = f"{ecosystem}/{name}" if ecosystem else name
-            version_min, version_max, version_max_inclusive = _parse_github_range(vuln.get("vulnerable_version_range", ""))
-            rows.append(
-                CveRow(
-                    cve_id=cve_id,
-                    product=product,
-                    version_min=version_min,
-                    version_max=version_max,
-                    cvss_score=cvss_score,
-                    description=description,
-                    published_date=published,
-                    source="github-advisory",
-                    ghsa_id=ghsa_id,
-                    ecosystem=ecosystem or None,
-                    package_name=name,
-                    version_max_inclusive=version_max_inclusive,
-                    severity_label=severity_label,
-                    cvss_vector=cvss_vector,
-                    cwe_id=cwe_id,
-                    cwe_name=cwe_name,
-                    fixed_version=vuln.get("first_patched_version") or None,
-                    epss_score=epss_score,
-                    epss_percentile=epss_percentile,
-                    references=references,
-                )
-            )
-        return rows
 
     # -- OSV -----------------------------------------------------------------
 
@@ -796,7 +564,7 @@ class CveSync:
                     if not isinstance(rec, dict):
                         continue
                     fetched += 1
-                    rows.extend(self._map_osv_vuln(rec, self._max_feed_references))
+                    rows.extend(_map_osv_vuln(rec, self._max_feed_references))
             return fetched, rows
         finally:
             # Deliberately synchronous: an awaited offload here could be skipped by
@@ -804,117 +572,6 @@ class CveSync:
             # is a sub-millisecond syscall — the dump parse above is this function's
             # real blocking weight, and zipfile/json are outside ASYNC240's scope.
             tmp_path.unlink(missing_ok=True)  # noqa: ASYNC240
-
-    @staticmethod
-    def _map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
-        """Map one OSV record (a ``.json`` member of an ecosystem dump) to rows.
-
-        One row per ``affected`` entry whose package name and version-shaped
-        range are both present; entries with discrete ``versions`` only (or
-        commit-only ``GIT`` ranges) carry no bounds the cache's range model
-        can represent and are dropped.  ``product`` is ``"ecosystem/name"``
-        for ecosystem-keyed records (the same spelling GitHub rows use) or
-        the bare package name when the record carries no ecosystem.
-        ``cve_id`` is the record's own id when it is CVE-shaped, otherwise
-        its first ``CVE-`` alias, otherwise the record id itself
-        (``GHSA-…``/``PYSEC-…``/``GO-…``) — the same "advisory keyed by its
-        own id" convention GitHub rows use for advisories without a CVE.
-        Records withdrawn upstream are skipped entirely.  CVSS arrives only
-        as vector strings (``severity[]``), never as a numeric score: the
-        numeric score falls back to the ``database_specific.severity`` label
-        mapping, mirroring :meth:`_map_github_advisory`.
-        """
-        if rec.get("withdrawn"):
-            # Withdrawn records were retracted upstream (duplicates / false
-            # positives); like withdrawn GitHub advisories they must not
-            # produce findings.
-            return []
-
-        rec_id = rec.get("id") or ""
-        aliases = [a for a in (rec.get("aliases") or []) if isinstance(a, str)]
-        cve_id = rec_id if rec_id.startswith("CVE-") else ""
-        ghsa_id = rec_id if rec_id.startswith("GHSA-") else ""
-        for alias in aliases:
-            if not cve_id and alias.startswith("CVE-"):
-                cve_id = alias
-            if not ghsa_id and alias.startswith("GHSA-"):
-                ghsa_id = alias
-        if not cve_id:
-            # No CVE alias: cache under the record's own id (GHSA-, PYSEC-,
-            # GO-, ...), exactly like a GitHub advisory without a CVE.
-            cve_id = rec_id
-        if not cve_id:
-            return []
-
-        db_specific_raw = rec.get("database_specific")
-        db_specific: dict[str, Any] = {}
-        if isinstance(db_specific_raw, dict):
-            db_specific = db_specific_raw
-
-        severity_label: str | None = None
-        label = db_specific.get("severity")
-        if isinstance(label, str) and label:
-            severity_label = label.upper()
-
-        # OSV carries CVSS only as vector strings (severity[].score), never
-        # as a numeric base score: prefer the V3 vector, fall back to V4,
-        # and map the severity label to a representative score.
-        cvss_vector: str | None = None
-        severity_entries = [e for e in (rec.get("severity") or []) if isinstance(e, dict)]
-        for want in ("CVSS_V3", "CVSS_V4"):
-            for entry in severity_entries:
-                score = entry.get("score")
-                if entry.get("type") == want and isinstance(score, str) and score:
-                    cvss_vector = score
-                    break
-            if cvss_vector:
-                break
-        cvss_score = _severity_to_score(severity_label or "")
-
-        cwe_id = _first_osv_cwe(db_specific)
-        references = _osv_reference_urls(rec.get("references") or [], max_references)
-        description = rec.get("summary") or rec.get("details") or ""
-        published = rec.get("published") or rec.get("modified") or ""
-
-        rows: list[CveRow] = []
-        for affected in rec.get("affected") or []:
-            if not isinstance(affected, dict):
-                continue
-            package_raw = affected.get("package")
-            package: dict[str, Any] = {}
-            if isinstance(package_raw, dict):
-                package = package_raw
-            name = package.get("name") or ""
-            if not name:
-                continue
-            bounds = _osv_range_bounds(affected.get("ranges") or [])
-            if bounds is None:
-                continue
-            version_min, version_max, version_max_inclusive, fixed_version = bounds
-            ecosystem = package.get("ecosystem") or ""
-            product = f"{ecosystem}/{name}" if ecosystem else name
-            rows.append(
-                CveRow(
-                    cve_id=cve_id,
-                    product=product,
-                    version_min=version_min,
-                    version_max=version_max,
-                    cvss_score=cvss_score,
-                    description=description,
-                    published_date=published,
-                    source="osv",
-                    ghsa_id=ghsa_id or None,
-                    ecosystem=ecosystem or None,
-                    package_name=name,
-                    version_max_inclusive=version_max_inclusive,
-                    severity_label=severity_label,
-                    cvss_vector=cvss_vector,
-                    cwe_id=cwe_id,
-                    fixed_version=fixed_version or None,
-                    references=references,
-                )
-            )
-        return rows
 
     # -- HTTP helper -----------------------------------------------------------
 
@@ -1056,247 +713,3 @@ class CveSync:
                 return
         if last_error is not None:
             raise last_error
-
-
-def _parse_link_next(link_header: str) -> str | None:
-    """Extract the ``rel="next"`` URL from a GitHub ``Link`` header."""
-    if not link_header:
-        return None
-    for part in link_header.split(","):
-        if 'rel="next"' in part:
-            url = part.split(";")[0].strip()
-            return url.removeprefix("<").removesuffix(">")
-    return None
-
-
-def _parse_github_range(raw: str) -> tuple[str, str, bool]:
-    """Parse a GitHub ``vulnerable_version_range`` string.
-
-    Returns ``(version_min, version_max, version_max_inclusive)``.  The
-    upper bound is exclusive by default; ``version_max_inclusive`` is set
-    when the bound came from a ``<=`` or ``=`` constraint.
-
-    Supported forms:
-      - ``*``                → ("", "", False)  (all versions)
-      - ``= 1.2.3``          → ("1.2.3", "1.2.3", True)  (exact)
-      - ``>= 1.2.3 < 2.0.0`` → ("1.2.3", "2.0.0", False)
-      - ``>= 1.2.3, < 2.0.0`` → ("1.2.3", "2.0.0", False)  (comma-separated,
-        as returned by the GitHub Advisory API)
-      - ``>= 1.2.3, <= 2.0.0`` → ("1.2.3", "2.0.0", True)
-      - ``>= 1.2.3``         → ("1.2.3", "", False)
-      - ``< 2.0.0``          → ("", "2.0.0", False)
-      - ``<= 2.0.0``         → ("", "2.0.0", True)
-    """
-    raw = raw.strip()
-    if raw in ("", "*"):
-        return "", "", False
-
-    # The API separates multiple constraints with ", " — drop the commas so
-    # they don't stick to version tokens ("0.4.4,").
-    tokens = raw.replace(",", " ").split()
-    version_min = ""
-    version_max = ""
-    version_max_inclusive = False
-    i = 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok in (">=", ">", "<=", "<", "="):
-            if i + 1 < len(tokens):
-                ver = tokens[i + 1]
-                if tok == ">=" or tok == ">":
-                    version_min = ver
-                elif tok == "<=":
-                    version_max = ver
-                    version_max_inclusive = True
-                elif tok == "<":
-                    version_max = ver
-                    version_max_inclusive = False
-                elif tok == "=":
-                    version_min = ver
-                    version_max = ver
-                    version_max_inclusive = True
-                i += 2
-                continue
-        elif re.match(r"^\d", tok):
-            version_min = tok
-            version_max = tok
-            version_max_inclusive = True
-        i += 1
-
-    return version_min, version_max, version_max_inclusive
-
-
-def _osv_range_bounds(ranges: list[Any]) -> tuple[str, str, bool, str] | None:
-    """Extract ``(version_min, version_max, version_max_inclusive, fixed_version)``
-    from an OSV affected entry's ``ranges``.
-
-    The first range carrying version events decides — ranges of type
-    ``GIT`` name commits rather than versions and are skipped: its first
-    ``introduced`` event is the inclusive lower bound (``"0"``, the OSV
-    spelling of "since the beginning of the ecosystem", means unbounded
-    below), its first ``fixed`` event the exclusive upper bound (also
-    returned as ``fixed_version``), or its first ``last_affected`` event
-    an inclusive upper bound when no fix exists.  Later events of the same
-    range (re-opened or branched versions) do not widen the single range
-    the cache stores per row.
-
-    Returns ``None`` when no range carries version events — discrete
-    ``versions``-only or commit-only records, which the cache's range
-    model cannot represent.
-    """
-    for rng in ranges:
-        if not isinstance(rng, dict) or rng.get("type") == "GIT":
-            continue
-        version_min = ""
-        version_max = ""
-        version_max_inclusive = False
-        fixed_version = ""
-        has_min = False
-        has_max = False
-        for event in rng.get("events") or []:
-            if not isinstance(event, dict):
-                continue
-            introduced = event.get("introduced")
-            if isinstance(introduced, str) and introduced and not has_min:
-                version_min = "" if introduced == "0" else introduced
-                has_min = True
-            fixed = event.get("fixed")
-            if isinstance(fixed, str) and fixed and not has_max:
-                version_max = fixed
-                fixed_version = fixed
-                has_max = True
-            last_affected = event.get("last_affected")
-            if isinstance(last_affected, str) and last_affected and not has_max:
-                version_max = last_affected
-                version_max_inclusive = True
-                has_max = True
-        if has_min or has_max:
-            return version_min, version_max, version_max_inclusive, fixed_version
-    return None
-
-
-def _severity_to_score(severity: str) -> float | None:
-    """Map a feed severity label (GitHub / OSV ``database_specific``) to a
-    representative CVSS score.
-    """
-    mapping = {
-        "CRITICAL": 9.0,
-        "HIGH": 7.5,
-        "MODERATE": 5.0,
-        "MEDIUM": 5.0,
-        "LOW": 3.0,
-    }
-    return mapping.get(severity.upper())
-
-
-def _pick_nvd_cvss(metrics: dict[str, Any]) -> tuple[float | None, str | None, str | None]:
-    """Pull ``(score, severity, vector)`` out of an NVD ``metrics`` object.
-
-    The API 2.0 metric entries carry ``baseScore`` / ``baseSeverity`` /
-    ``vectorString`` inside ``cvssData`` (for CVSS v2 the severity sits on
-    the wrapper instead).  A ``type: "Primary"`` entry wins over other
-    analysts' submissions; the newest CVSS version the CVE carries wins
-    overall.
-    """
-    for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30", "cvssMetricV2"):
-        entries = metrics.get(key) or []
-        if not entries:
-            continue
-        entry = next((e for e in entries if e.get("type") == "Primary"), entries[0])
-        data = entry.get("cvssData") or {}
-        score = data.get("baseScore")
-        severity = data.get("baseSeverity") or entry.get("baseSeverity")
-        vector = data.get("vectorString")
-        return (
-            float(score) if isinstance(score, (int, float)) else None,
-            severity if isinstance(severity, str) else None,
-            vector if isinstance(vector, str) else None,
-        )
-    return None, None, None
-
-
-#: A real CWE id (``NVD-CWE-Other`` / ``NVD-CWE-noinfo`` do not match).
-_CWE_ID_RE = re.compile(r"CWE-\d+")
-
-
-def _first_nvd_cwe(weaknesses: list[dict[str, Any]]) -> str | None:
-    """First ``CWE-<n>`` id from an NVD ``weaknesses`` list, if any."""
-    for weakness in weaknesses:
-        for desc in weakness.get("description", []):
-            value: str = desc.get("value", "")
-            if _CWE_ID_RE.fullmatch(value):
-                return value
-    return None
-
-
-def _first_osv_cwe(database_specific: dict[str, Any]) -> str | None:
-    """First real ``CWE-<n>`` id from an OSV record's ``database_specific``.
-
-    GHSA-sourced records carry ``cwe_ids`` (a list); other ecosystems use
-    a singular ``cwe`` string.  Values that do not match ``CWE-<n>``
-    are placeholders and ignored (same rule as :func:`_first_nvd_cwe`).
-    """
-    cwes = database_specific.get("cwe_ids")
-    if isinstance(cwes, list):
-        for cwe in cwes:
-            if isinstance(cwe, str) and _CWE_ID_RE.fullmatch(cwe):
-                return cwe
-    cwe = database_specific.get("cwe")
-    if isinstance(cwe, str) and _CWE_ID_RE.fullmatch(cwe):
-        return cwe
-    return None
-
-
-#: Reference URLs kept per cached CVE are capped by the engine config
-#: (``sync.max_feed_references``), injected by :class:`CveSync`.  NVD lists
-#: every submitting source's copy of a URL (dozens for some CVEs); exploit /
-#: patch / vendor-advisory links are ranked first and the rest trimmed to
-#: the cap so the cache stays compact.
-_RANKED_REFERENCE_TAGS = frozenset({"Exploit", "Patch", "Vendor Advisory"})
-
-
-def _ranked_reference_urls(references: list[dict[str, Any]], max_references: int) -> tuple[str, ...]:
-    """Dedupe NVD reference URLs (first occurrence wins), ranked URLs first, capped."""
-    ranked: list[str] = []
-    plain: list[str] = []
-    seen: set[str] = set()
-    for ref in references:
-        url = ref.get("url", "")
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        if _RANKED_REFERENCE_TAGS & set(ref.get("tags") or []):
-            ranked.append(url)
-        else:
-            plain.append(url)
-    return tuple((ranked + plain)[:max_references])
-
-
-#: Reference types ranked ahead of the rest for OSV records (patch and
-#: advisory links first — the OSV counterpart of NVD's
-#: Exploit/Patch/Vendor-Advisory ranking).
-_RANKED_OSV_REFERENCE_TYPES = frozenset({"FIX", "ADVISORY"})
-
-
-def _osv_reference_urls(references: list[Any], max_references: int) -> tuple[str, ...]:
-    """Dedupe OSV reference URLs (first occurrence wins), FIX/ADVISORY first, capped.
-
-    Mirrors :func:`_ranked_reference_urls`: the same *max_references* cap,
-    ranked links first, the rest in
-    feed order.
-    """
-    ranked: list[str] = []
-    plain: list[str] = []
-    seen: set[str] = set()
-    for ref in references:
-        if not isinstance(ref, dict):
-            continue
-        url = ref.get("url", "")
-        if not isinstance(url, str) or not url or url in seen:
-            continue
-        seen.add(url)
-        if ref.get("type") in _RANKED_OSV_REFERENCE_TYPES:
-            ranked.append(url)
-        else:
-            plain.append(url)
-    return tuple((ranked + plain)[:max_references])

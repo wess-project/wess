@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, NoReturn
 from urllib.parse import unquote
 
-from wess.config.models import SecretPatterns
+from wess.config.engine_models import SecretPatterns
 from wess.utils.logging import get_logger
 
 log = get_logger("secret_match")
@@ -274,7 +274,7 @@ class SecretMatch:
 
 
 class SecretMatcher:
-    """Compiles a :class:`~wess.config.models.SecretPatterns` once, then matches pairs with it."""
+    """Compiles a :class:`~wess.config.engine_models.SecretPatterns` once, then matches pairs with it."""
 
     def __init__(self, secrets: SecretPatterns) -> None:
         self._key_re = _compile(secrets.key_patterns)
