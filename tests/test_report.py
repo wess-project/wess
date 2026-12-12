@@ -550,7 +550,7 @@ class TestRenderHtml:
 
     def test_self_contained(self) -> None:
         html = render_html([make_finding()], "https://example.com", bands=BANDS)
-        assert html.startswith("<!DOCTYPE html>")
+        assert html.lower().startswith("<!doctype html>")
         assert "</html>" in html
         # No external resources
         assert 'src="http' not in html
@@ -738,7 +738,7 @@ class TestRenderReport:
     def test_html_returns_string(self) -> None:
         result = render_report([make_finding()], output_format="html", console=make_console(), url="https://x.com", bands=BANDS)
         assert result is not None
-        assert "<!DOCTYPE html>" in result
+        assert "<!doctype html>" in result.lower()
 
     def test_unknown_format_raises(self) -> None:
         with pytest.raises(ValueError, match="unknown output format"):

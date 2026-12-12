@@ -10,8 +10,11 @@ data.  A :class:`PostureFinding` is just its type, location, and detail.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
+from wess.core.scanner.secret_match import RawFinding
 from wess.utils.logging import get_logger
 
 log = get_logger("posture")
@@ -34,22 +37,27 @@ class PostureFinding:
     detail: str  #: human-readable description of the observed state
 
 
-def build_posture_findings(raw_findings: list[dict[str, object]]) -> list[PostureFinding]:
+def build_posture_findings(raw_findings: list[RawFinding]) -> list[PostureFinding]:
     """Convert Posture probe wire dicts into :class:`PostureFinding` models.
 
-    Malformed entries (missing keys, wrong types) are skipped rather
-    than crashing the report — a single bad observation must not lose
-    the rest of the scan.  Probe order is preserved: observations carry
-    no severity or confidence, so there is nothing to rank them by.
+    Posture entries fill only ``location`` and ``detail`` of the wire
+    shape (its ``total=False``); observations carry no severity or
+    confidence, so there is nothing to rank them by.  Malformed entries
+    (missing keys, wrong types) are skipped rather than crashing the
+    report — a single bad observation must not lose the rest of the
+    scan.  Probe order is preserved.
     """
     findings: list[PostureFinding] = []
     for raw in raw_findings:
+        # The declared wire shape, but the values came from the browser:
+        # coerce defensively; the except below skips what it cannot rescue.
+        entry: Mapping[str, Any] = raw
         try:
             findings.append(
                 PostureFinding(
                     finding_type=POSTURE_FINDING_TYPE,
-                    location=str(raw["location"]),
-                    detail=str(raw["detail"]),
+                    location=str(entry["location"]),
+                    detail=str(entry["detail"]),
                 )
             )
         except (KeyError, TypeError, ValueError) as e:

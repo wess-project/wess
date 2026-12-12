@@ -19,6 +19,7 @@ from typing import Any
 from playwright.async_api import Page
 
 from wess.core.locations import origin_of
+from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage.assets import build_quota_probe_script
 from wess.core.scanner.storage.runners import _run_frame_probe
 
@@ -28,7 +29,7 @@ class InventoryResult:
     """What the quota/persistence inventory probe collected."""
 
     #: Raw ``storage_quota`` finding dicts (full Finding shape).
-    findings: list[dict[str, Any]]
+    findings: list[RawFinding]
     #: Per-origin persistent-bucket state (``navigator.storage.persisted()``).
     persisted: dict[str, bool]
     #: Origin of the main frame — the origin un-suffixed findings belong to.

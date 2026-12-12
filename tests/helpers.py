@@ -22,6 +22,7 @@ from wess.config.user_models import StorageConfig
 from wess.core.cve import CveDetail
 from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
+from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import SetCookieObservations, audit_cookies
 from wess.db.models import CveDatabase
 from wess.db.sync import CveSync
@@ -148,7 +149,7 @@ def audit(
     storage_cfg: StorageConfig | None = None,
     secret_cfg: SecretPatterns | None = None,
     now: float | None = None,
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Run the cookie audit; by default the script view sees every cookie (nothing is HttpOnly)."""
     names = js_names if js_names is not None else [str(c.get("name", "")) for c in cookies]
     observations = SetCookieObservations(seen=frozenset(server_set or ()), samesite_absent=frozenset(samesite_absent or ()))

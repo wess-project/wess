@@ -30,7 +30,7 @@ from wess.core import browser as browser_mod
 from wess.core.browser import BrowserController
 from wess.core.orchestrator import run_scan as _run_scan_impl
 from wess.core.scanner.storage import diff_lazy_findings, probe_lazy_storage, probe_web_storage
-from wess.core.scanner.storage.lazy import _LAZY_MUTATION_NOTE, _LAZY_WRITE_NOTE
+from wess.core.scanner.storage.lazy import LAZY_MUTATION_NOTE, LAZY_WRITE_NOTE
 
 if TYPE_CHECKING:
     from conftest import FixtureServer
@@ -438,7 +438,7 @@ class TestReportFileOutput:
         files = list((tmp_path / "reports").glob("*-scan-report.html"))
         assert len(files) == 1
         content = files[0].read_text()
-        assert "<!DOCTYPE html>" in content
+        assert "<!doctype html>" in content.lower()
         assert "<table>" in content
         assert "<th>Risk</th>" in content
         # Sort/search controls ship inline: no external scripts, no leaked internals.
@@ -958,8 +958,8 @@ class TestLazyStorageProbe:
             )
             second = await probe_lazy_storage(ctrl.page, _ENGINE.secrets, _ENGINE.network, cfg.storage, _ENGINE.probe_limits)
             lazy = diff_lazy_findings(first, second)
-            writes = [f for f in lazy if f["detail"].endswith(_LAZY_WRITE_NOTE)]
-            mutations = [f for f in lazy if f["detail"].endswith(_LAZY_MUTATION_NOTE)]
+            writes = [f for f in lazy if f["detail"].endswith(LAZY_WRITE_NOTE)]
+            mutations = [f for f in lazy if f["detail"].endswith(LAZY_MUTATION_NOTE)]
             # The unseen key is a lazy write; the rotated value at a known
             # location is a mutation.
             assert {f["location"] for f in writes} == {"sessionStorage:refresh_token"}
@@ -993,11 +993,11 @@ class TestLazyStorageProbe:
             by_location.setdefault(f["location"], []).append(f)
         # The initial snapshot's finding is reported (once, without a lazy note).
         assert "localStorage:apiKey" in by_location
-        assert not any(_LAZY_WRITE_NOTE in f["detail"] for f in by_location["localStorage:apiKey"])
+        assert not any(LAZY_WRITE_NOTE in f["detail"] for f in by_location["localStorage:apiKey"])
         # The lazy write and the mutation are reported, annotated.
-        assert any(_LAZY_WRITE_NOTE in f["detail"] for f in by_location.get("sessionStorage:refresh_token", []))
+        assert any(LAZY_WRITE_NOTE in f["detail"] for f in by_location.get("sessionStorage:refresh_token", []))
         mutated = by_location.get("localStorage:session_token", [])
-        assert any(_LAZY_MUTATION_NOTE in f["detail"] for f in mutated)
+        assert any(LAZY_MUTATION_NOTE in f["detail"] for f in mutated)
         assert any(f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" for f in mutated)
 
     async def test_lazy_probe_disabled_skips_the_second_pass(

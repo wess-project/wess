@@ -1,7 +1,7 @@
 /** @type {import('eslint').Linter.Config} */
 module.exports = [
   {
-    files: ["wess/core/scanner/**/*.js", "tests/node/**/*.js"],
+      files: ["wess/core/**/*.js", "tests/node/**/*.js"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "script",
@@ -11,6 +11,7 @@ module.exports = [
         __dirname: "readonly",
         console: "readonly",
         process: "readonly",
+        document: "readonly",
       },
     },
     rules: {

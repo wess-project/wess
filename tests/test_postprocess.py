@@ -35,7 +35,7 @@ from wess.core.scanner.postprocess import (
     scan_url_query_params,
 )
 from wess.core.scanner.secret import SecretScanner
-from wess.core.scanner.secret_match import SecretMatcher
+from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 
 
 def make_finding(**overrides: Any) -> Finding:
@@ -281,7 +281,7 @@ class TestScanUrlQueryParams:
     SK = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
     OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
 
-    def scan(self, urls: list[str], **overrides: Any) -> list[dict[str, Any]]:
+    def scan(self, urls: list[str], **overrides: Any) -> list[RawFinding]:
         records = [make_record({}, url=u) for u in urls]
         return scan_url_query_params(records, SecretMatcher(make_secrets(**overrides)), now=1700000000.0)
 
@@ -306,7 +306,7 @@ class TestScanUrlQueryParams:
         # placeholder keeps secret_placeholder — the semantics outrank
         # the channel it rode (the token_analysis rule).
         out = self.scan(["http://example.com/track?api_key=AKIAIOSFODNN7EXAMPLE"])
-        by_type: dict[str, list[dict[str, Any]]] = {}
+        by_type: dict[str, list[RawFinding]] = {}
         for f in out:
             by_type.setdefault(f["finding_type"], []).append(f)
         assert len(by_type["url_secret"]) == 1

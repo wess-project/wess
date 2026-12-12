@@ -16,6 +16,15 @@ precedence rules and the validation constraints table.
 > listing every violation at once with its full dotted path, before any scan
 > or sync work starts.
 
+> **Programmatic use:** the config layer is public API, not just CLI
+> plumbing: `load_config` returns the validated `ScanConfig` tree,
+> `ScanConfig.section()` is its typed dotted-path accessor, and
+> `merge_config_data` is the defaults < file < overrides composition
+> primitive behind `load_config`. The CLI itself uses attribute access on
+> the loaded tree; `section()` and `merge_config_data` are deliberate
+> public surface for out-of-tree callers composing against the
+> orchestrator's importable `run_scan`.
+
 ## How findings are scored
 
 Every regular finding carries two fixed scores: a **severity** (how much

@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from rich.console import Console
 
@@ -59,7 +59,7 @@ from wess.core.scanner.postprocess import (
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
 from wess.core.scanner.secret import SecretScanner
-from wess.core.scanner.secret_match import SecretMatcher
+from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.core.scanner.storage import (
     InventoryResult,
     StorageScanner,
@@ -80,8 +80,9 @@ from wess.core.scanner.storage import (
     probe_web_storage,
     script_cookie_names,
 )
-from wess.core.scanner.vuln import VulnMatcher, open_cve_db
+from wess.core.scanner.vuln import VulnMatcher
 from wess.core.walker import walk_and_match
+from wess.db.models import open_cve_db
 from wess.utils.logging import get_logger
 
 log = get_logger("orchestrator")
@@ -126,7 +127,7 @@ class _SurfaceStage(NamedTuple):
     """
 
     enabled: Callable[[StorageConfig], bool]
-    probe: Callable[[], Awaitable[list[dict[str, Any]]]]
+    probe: Callable[[], Awaitable[list[RawFinding]]]
     baseline: bool
 
 
@@ -158,9 +159,9 @@ async def _collect_findings(
         return findings, inventory
 
     scanner = StorageScanner(engine.risk_mapping)
-    first_pass_raw: list[dict[str, Any]] = []
+    first_pass_raw: list[RawFinding] = []
 
-    async def _cookie_raw() -> list[dict[str, Any]]:
+    async def _cookie_raw() -> list[RawFinding]:
         """The Python-side cookie audit over the current jar, script view and captured headers."""
         return audit_cookies(
             await ctrl.cookies(url),

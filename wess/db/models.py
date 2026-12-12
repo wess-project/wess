@@ -42,6 +42,9 @@ from typing import Any
 from packaging.version import InvalidVersion, Version
 
 from wess.db.aliases import _resolve_token
+from wess.utils.logging import get_logger
+
+log = get_logger("db")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS server_cves (
@@ -465,3 +468,20 @@ class CveDatabase:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+def open_cve_db(db_path: Path) -> CveDatabase | None:
+    """Open the CVE cache, or return ``None`` when it is missing/unusable.
+
+    A missing file is the normal pre-sync state and is not an error; a
+    corrupt file logs a warning and also degrades to ``None`` (the scan
+    continues without CVE data).
+    """
+    if not db_path.exists():
+        log.debug("CVE cache not found at %s; CVE lookups disabled (run `wess sync-cache`)", db_path)
+        return None
+    try:
+        return CveDatabase(db_path)
+    except (OSError, sqlite3.Error) as e:  # any sqlite/FS failure degrades to no CVE data
+        log.warning("CVE cache at %s is unusable (%s); CVE lookups disabled", db_path, e)
+        return None

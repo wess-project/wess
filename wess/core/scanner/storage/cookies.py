@@ -53,7 +53,7 @@ from wess.config.user_models import StorageConfig
 from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret import SecretScanner
-from wess.core.scanner.secret_match import SecretMatcher
+from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.utils.logging import get_logger
 
 log = get_logger("storage")
@@ -101,7 +101,7 @@ class StorageScanner:
     def __init__(self, risk_mapping: RiskMapping) -> None:
         self._delegate = SecretScanner(risk_mapping)
 
-    def scan(self, raw_findings: list[dict[str, object]]) -> list[Finding]:
+    def scan(self, raw_findings: list[RawFinding]) -> list[Finding]:
         return self._delegate.scan(raw_findings)
 
 
@@ -177,7 +177,7 @@ def _finding(
     detail: str,
     value_preview: str,
     matched_pattern: str,
-) -> dict[str, Any]:
+) -> RawFinding:
     """One raw storage finding dict — the wire shape SecretScanner converts."""
     return {
         "finding_type": finding_type,
@@ -215,7 +215,7 @@ class _CookieCheckCtx:
     clock: float
 
 
-def _check_httponly(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_httponly(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """A credential-like cookie readable by page scripts (missing HttpOnly).
 
     The jar is scoped to the scanned URL, so a non-HttpOnly cookie here is
@@ -243,7 +243,7 @@ def _check_httponly(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
     return []
 
 
-def _check_secure(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_secure(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """A missing ``Secure`` flag on an https target.
 
     The check applies only when the target is https — demanding the flag
@@ -265,7 +265,7 @@ def _check_secure(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
     return []
 
 
-def _check_samesite(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_samesite(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """The ``SameSite`` posture: the cross-site case, the invalid
     combination, and the attribute the server never sent.
 
@@ -326,7 +326,7 @@ def _check_samesite(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
     ]
 
 
-def _check_domain(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_domain(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """A ``Domain`` scope broad enough to reach every subdomain.
 
     A cookie whose Domain is a strict ancestor of the target host is sent
@@ -357,7 +357,7 @@ def _check_domain(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
     return []
 
 
-def _check_expiry(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_expiry(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """A remaining lifetime over the configured limit.
 
     Session cookies (no expiry) are never flagged.  Chromium caps cookie
@@ -387,7 +387,7 @@ def _check_expiry(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
     return []
 
 
-def _check_chips(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_chips(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """CHIPS ``PartitionKey`` state.
 
     A PartitionKey means the cookie is partitioned by top-level site and
@@ -414,7 +414,7 @@ def _check_chips(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
     return []
 
 
-def _check_prefixes(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
+def _check_prefixes(ctx: _CookieCheckCtx) -> list[RawFinding]:
     """``__Host-`` / ``__Secure-`` prefix rules.
 
     Browsers enforce them on live Set-Cookie, so a jar entry that violates
@@ -467,7 +467,7 @@ def _check_prefixes(ctx: _CookieCheckCtx) -> list[dict[str, Any]]:
 #: The flag checks in report order — a cookie's findings keep their
 #: historical order (HttpOnly, Secure, SameSite, Domain, expiry, CHIPS,
 #: prefixes); the cookie-audit tests pin it.
-_FLAG_CHECKS: tuple[Callable[[_CookieCheckCtx], list[dict[str, Any]]], ...] = (
+_FLAG_CHECKS: tuple[Callable[[_CookieCheckCtx], list[RawFinding]], ...] = (
     _check_httponly,
     _check_secure,
     _check_samesite,
@@ -486,7 +486,7 @@ def audit_cookies(
     storage_cfg: StorageConfig,
     secret_cfg: SecretPatterns,
     now: float | None = None,
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Audit the cookies that affect the scanned URL; return raw finding dicts.
 
     *context_cookies* is Playwright's serialization of ``context.cookies([url])``
@@ -503,7 +503,7 @@ def audit_cookies(
     Pure function of its inputs (no Playwright objects), so it is unit-
     testable on plain dicts.
     """
-    findings: list[dict[str, Any]] = []
+    findings: list[RawFinding] = []
     matcher = SecretMatcher(secret_cfg)
     js_names = frozenset(js_cookie_names)
     parsed = urlparse(target_url)

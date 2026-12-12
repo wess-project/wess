@@ -20,7 +20,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypedDict
 from urllib.parse import unquote
 
 from wess.config.engine_models import SecretPatterns
@@ -92,6 +92,31 @@ def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
         "entropyThreshold": secrets.entropy_threshold,
         "entropyMinLength": secrets.entropy_min_length,
     }
+
+
+class RawFinding(TypedDict, total=False):
+    """The browser→Python wire shape of one finding.
+
+    The walker and the storage probes emit these dicts (eight string
+    keys); the Python-side adapters
+    (:class:`~wess.core.scanner.secret.SecretScanner` and
+    :class:`~wess.core.scanner.storage.cookies.StorageScanner`) consume
+    them and turn each entry into a :class:`~wess.core.findings.Finding`.
+
+    ``total=False`` mirrors the runtime contract: malformed entries
+    (missing keys, wrong types) are skipped by the adapters rather than
+    rejected at the boundary, so a partially-formed dict is a valid value
+    here.
+    """
+
+    finding_type: str
+    severity: str
+    confidence: float
+    location: str
+    detail: str
+    value_preview: str
+    matched_pattern: str
+    source: str
 
 
 def _is_textual(text: str) -> bool:

@@ -19,12 +19,12 @@ from helpers import (
 
 from wess.config.engine_models import RiskMapping
 from wess.core.findings import Finding
-from wess.core.scanner.secret_match import PREVIEW_LIMIT, SecretMatcher
+from wess.core.scanner.secret_match import PREVIEW_LIMIT, RawFinding, SecretMatcher
 from wess.core.scanner.storage import StorageScanner
 
 
 class TestStorageScanner:
-    def _raw(self, finding_type: str, severity: str, confidence: float) -> dict[str, object]:
+    def _raw(self, finding_type: str, severity: str, confidence: float) -> RawFinding:
         return {
             "finding_type": finding_type,
             "severity": severity,

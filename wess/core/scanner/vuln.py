@@ -37,7 +37,6 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from wess.config.engine_models import NetworkEngine, RiskMapping
@@ -440,21 +439,4 @@ class VulnMatcher:
         return findings
 
 
-def open_cve_db(db_path: Path) -> CveDatabase | None:
-    """Open the CVE cache, or return ``None`` when it is missing/unusable.
-
-    A missing file is the normal pre-sync state and is not an error; a
-    corrupt file logs a warning and also degrades to ``None`` (the scan
-    continues without CVE data).
-    """
-    if not db_path.exists():
-        log.debug("CVE cache not found at %s; CVE lookups disabled (run `wess sync-cache`)", db_path)
-        return None
-    try:
-        return CveDatabase(db_path)
-    except (OSError, sqlite3.Error) as e:  # any sqlite/FS failure degrades to no CVE data
-        log.warning("CVE cache at %s is unusable (%s); CVE lookups disabled", db_path, e)
-        return None
-
-
-__all__ = ["VulnMatcher", "fingerprint_header", "open_cve_db"]
+__all__ = ["VulnMatcher", "fingerprint_header"]

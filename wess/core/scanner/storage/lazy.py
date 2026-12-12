@@ -19,20 +19,21 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Collection, Mapping
-from typing import Any
+from typing import Any, cast
 
 from playwright.async_api import Page
 
 from wess.config.engine_models import NetworkEngine, ProbeLimits, SecretPatterns
 from wess.config.user_models import StorageConfig
+from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import runners
 
 #: Detail suffixes the lazy second-probe pass appends: a finding whose
 #: ``(finding_type, location)`` the initial snapshot never saw was
 #: *written* after it; one whose location the snapshot saw but whose
 #: value (or flags) changed was *mutated* after it.
-_LAZY_WRITE_NOTE = " (lazy second probe: written after the initial snapshot)"
-_LAZY_MUTATION_NOTE = " (lazy second probe: changed after the initial snapshot)"
+LAZY_WRITE_NOTE = " (lazy second probe: written after the initial snapshot)"
+LAZY_MUTATION_NOTE = " (lazy second probe: changed after the initial snapshot)"
 
 
 def _lazy_key(finding: Mapping[str, Any]) -> tuple[str, str, str, str]:
@@ -58,7 +59,7 @@ def _lazy_location_key(finding: Mapping[str, Any]) -> tuple[str, str]:
 def diff_lazy_findings(
     first_pass: Collection[Mapping[str, Any]],
     second_pass: Collection[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Diff the lazy second-probe pass against the initial snapshot.
 
     The second pass (:func:`probe_lazy_storage`) re-runs the value-bearing
@@ -69,9 +70,9 @@ def diff_lazy_findings(
     - the key is in the first pass — the same observation twice: skipped;
     - the key differs but the ``(finding_type, location)`` pair was seen —
       the value (or the cookie flags) changed at a known location:
-      reported with :data:`_LAZY_MUTATION_NOTE`;
+      reported with :data:`LAZY_MUTATION_NOTE`;
     - neither — storage written after the initial snapshot: reported with
-      :data:`_LAZY_WRITE_NOTE`.
+      :data:`LAZY_WRITE_NOTE`.
 
     Reported findings are copies with the note appended to ``detail``; the
     inputs are never mutated. Downstream passes treat them like any other
@@ -81,12 +82,14 @@ def diff_lazy_findings(
     """
     first_keys = {_lazy_key(f) for f in first_pass}
     first_locations = {_lazy_location_key(f) for f in first_pass}
-    result: list[dict[str, Any]] = []
+    result: list[RawFinding] = []
     for finding in second_pass:
         if _lazy_key(finding) in first_keys:
             continue
-        note = _LAZY_MUTATION_NOTE if _lazy_location_key(finding) in first_locations else _LAZY_WRITE_NOTE
-        annotated = dict(finding)
+        note = LAZY_MUTATION_NOTE if _lazy_location_key(finding) in first_locations else LAZY_WRITE_NOTE
+        # The input is a loose mapping at this boundary; the entries are
+        # wire findings (validated downstream by the scanner adapters).
+        annotated = cast("RawFinding", dict(finding))
         annotated["detail"] = str(finding.get("detail", "")) + note
         result.append(annotated)
     return result
@@ -98,7 +101,7 @@ async def probe_lazy_storage(
     network_engine: NetworkEngine,
     storage_cfg: StorageConfig,
     limits: ProbeLimits,
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Second-probe pass for lazy/SPA-mutated storage.
 
     A single post-``networkidle`` snapshot misses storage the page writes
@@ -116,7 +119,7 @@ async def probe_lazy_storage(
     if storage_cfg.lazy_probe_settle_ms > 0:
         await asyncio.sleep(storage_cfg.lazy_probe_settle_ms / 1000.0)
     surfaces = storage_cfg.surfaces
-    findings: list[dict[str, Any]] = []
+    findings: list[RawFinding] = []
     if "web_storage" in surfaces:
         findings.extend(await runners.probe_web_storage(page, secret_cfg, limits))
     if "indexeddb" in surfaces:

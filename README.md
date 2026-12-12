@@ -47,6 +47,10 @@ wess/
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
 │   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → JS library inventory → storage audit → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
+│   │   ├── report_assets.py # HTML report static assets: STYLE/SCRIPT/TEMPLATE read from the sibling files
+│   │   ├── report_script.js # HTML report table controls: sorting + filtering (self-contained, no deps)
+│   │   ├── report_style.css # HTML report page styling
+│   │   ├── report_template.html # HTML report page skeleton ({url}/{count}/{style}/{body}/{script} placeholders)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py
@@ -77,7 +81,7 @@ wess/
 │   │       └── escapes_probe.js    # Escape-surface probe asset
 │   ├── db/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, ProgressCallback, SyncResult, SyncSource
-│   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance, cache-summary reads)
+│   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance, cache-summary reads) + open-or-degrade factory
 │   │   ├── aliases.py      # Server-header token → product resolution query chain (curated tokens, pair/vendor fallbacks)
 │   │   └── sync/           # NVD + GitHub Advisory + OSV feed sync (settings injected, no config reads)
 │   │       ├── __init__.py # Re-export layer: CveSync, SyncResult, SyncSource, ProgressCallback

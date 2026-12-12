@@ -16,6 +16,7 @@ from wess.core.findings import (
     sort_findings,
 )
 from wess.core.scanner.secret import SecretScanner
+from wess.core.scanner.secret_match import RawFinding
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def make_raw(
     value_preview: str = "AKIAIOSFODNN7EXAMPLE",
     matched_pattern: str = "AKIA[A-Z0-9]{16}",
     source: str = "js_walk",
-) -> dict[str, object]:
+) -> RawFinding:
     return {
         "finding_type": finding_type,
         "severity": severity,
@@ -101,7 +102,7 @@ class TestSecretScanner:
 
     def test_malformed_entry_is_skipped(self, scanner: SecretScanner) -> None:
         good = make_raw()
-        bad: dict[str, object] = {"finding_type": "secret_value"}  # missing keys
+        bad: RawFinding = {"finding_type": "secret_value"}  # missing keys
         findings = scanner.scan([good, bad])
         assert len(findings) == 1
 

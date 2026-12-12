@@ -14,8 +14,12 @@ or empty entry is a hard error rather than a silent fallback.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from wess.config.engine_models import RiskMapping
 from wess.core.findings import Finding, sort_findings
+from wess.core.scanner.secret_match import RawFinding
 from wess.utils.logging import get_logger
 
 log = get_logger("secret")
@@ -31,7 +35,7 @@ class SecretScanner:
     def __init__(self, risk_mapping: RiskMapping) -> None:
         self._risk_mapping = risk_mapping
 
-    def scan(self, raw_findings: list[dict[str, object]]) -> list[Finding]:
+    def scan(self, raw_findings: list[RawFinding]) -> list[Finding]:
         """Convert raw JS finding dicts into Finding dataclasses.
 
         Malformed entries (missing keys, wrong types) are skipped rather
@@ -47,18 +51,22 @@ class SecretScanner:
         """
         findings: list[Finding] = []
         for raw in raw_findings:
+            # The declared wire shape, but the values came from the
+            # browser: coerce defensively; the except below skips entries
+            # coercion cannot rescue.
+            entry: Mapping[str, Any] = raw
             try:
-                finding_type = str(raw["finding_type"])
+                finding_type = str(entry["finding_type"])
                 findings.append(
                     Finding(
                         finding_type=finding_type,
-                        severity=str(raw["severity"]),
-                        confidence=float(raw["confidence"]),  # type: ignore[arg-type]
-                        location=str(raw["location"]),
-                        detail=str(raw["detail"]),
-                        value_preview=str(raw["value_preview"]),
-                        matched_pattern=str(raw["matched_pattern"]),
-                        source=str(raw["source"]),
+                        severity=str(entry["severity"]),
+                        confidence=float(entry["confidence"]),
+                        location=str(entry["location"]),
+                        detail=str(entry["detail"]),
+                        value_preview=str(entry["value_preview"]),
+                        matched_pattern=str(entry["matched_pattern"]),
+                        source=str(entry["source"]),
                         risk=self._risk_mapping.describe(finding_type),
                     )
                 )

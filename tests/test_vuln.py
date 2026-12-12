@@ -26,9 +26,8 @@ from wess.core.scanner.vuln import (
     _rewrite_osvdb,
     _severity_for,
     fingerprint_header,
-    open_cve_db,
 )
-from wess.db.models import CveDatabase, CveRow
+from wess.db.models import CveDatabase, CveRow, open_cve_db
 
 
 def shipped_paths() -> list[str]:

@@ -1,0 +1,101 @@
+body {
+    font-family:
+        system-ui,
+        -apple-system,
+        sans-serif;
+    margin: 2rem;
+    color: #1f2937;
+}
+h1 {
+    font-size: 1.4rem;
+}
+h2 {
+    font-size: 1.1rem;
+    margin: 1.75rem 0 0.75rem;
+}
+.meta {
+    color: #6b7280;
+    font-size: 0.9rem;
+    margin-bottom: 1.25rem;
+}
+.toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.75rem;
+}
+.toolbar label {
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+#wess-search {
+    flex: 1 1 14rem;
+    min-width: 12rem;
+    font: inherit;
+    font-size: 0.9rem;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+}
+#wess-search:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 1px;
+}
+.hint {
+    color: #6b7280;
+    font-size: 0.85rem;
+}
+#wess-status {
+    color: #6b7280;
+    font-size: 0.85rem;
+    margin: 0.6rem 0 0.9rem;
+}
+#wess-nomatch {
+    color: #6b7280;
+    font-size: 0.9rem;
+    margin: 0.9rem 0 0;
+}
+table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.9rem;
+    table-laout: fixed;
+}
+th,
+td {
+    border: 1px solid #d1d5db;
+    padding: 0.5rem 0.75rem;
+    text-align: left;
+    vertical-align: top;
+}
+th {
+    background: #f3f4f6;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+th:hover {
+    background: #e5e7eb;
+}
+th.sort-asc::after {
+    content: ' \25B2';
+    color: #6b7280;
+}
+th.sort-desc::after {
+    content: ' \25BC';
+    color: #6b7280;
+}
+tr:nth-child(even),
+tr.alt {
+    background: #f9fafb;
+}
+tr:hover {
+    background: #eef2ff;
+}
+tr[hidden] {
+    display: none;
+}
+.empty {
+    color: #16a34a;
+    font-weight: 600;
+}

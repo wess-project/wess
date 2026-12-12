@@ -20,6 +20,7 @@ from playwright.async_api import Error
 
 from wess.config.engine_models import RiskMapping
 from wess.core.locations import origin_of
+from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import (
     ESCAPE_SURFACES,
     StorageScanner,
@@ -45,7 +46,7 @@ from wess.core.scanner.storage import (
 )
 from wess.core.scanner.storage import lazy as lazy_mod
 from wess.core.scanner.storage import runners as runners_mod
-from wess.core.scanner.storage.lazy import _LAZY_MUTATION_NOTE, _LAZY_WRITE_NOTE
+from wess.core.scanner.storage.lazy import LAZY_MUTATION_NOTE, LAZY_WRITE_NOTE
 from wess.core.scanner.storage.runners import _run_frame_probe
 
 
@@ -73,7 +74,7 @@ class TestWebStorageProbe:
         # The probe runner remaps the matcher's walker-shaped types to
         # storage_secret before StorageScanner sees them (the risk mapping
         # keys off the type), exactly like the cookie path.
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "storage_secret",
             "severity": "high",
             "confidence": 0.9,
@@ -107,7 +108,7 @@ class TestIndexedDbProbe:
         # The probe runner remaps the matcher's walker-shaped types to
         # storage_secret before StorageScanner sees them (the risk mapping
         # keys off the type), exactly like the Web Storage path.
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "storage_secret",
             "severity": "high",
             "confidence": 0.9,
@@ -142,7 +143,7 @@ class TestCacheProbe:
         # The suspicious-path check emits the network layer's vuln_path
         # type directly; the runner passes probe-native types through, so
         # the risk mapping keys off vuln_path, not storage_secret.
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "vuln_path",
             "severity": "medium",
             "confidence": 0.7,
@@ -282,7 +283,7 @@ class TestSwProbe:
         assert [f["finding_type"] for f in findings] == ["storage_secret", "service_worker", "push_subscription"]
 
     async def test_sw_finding_converts_with_own_risk(self, risk_mapping: RiskMapping) -> None:
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "service_worker",
             "severity": "medium",
             "confidence": 0.9,
@@ -299,7 +300,7 @@ class TestSwProbe:
         assert findings[0].risk == risk_mapping.describe("service_worker")
 
     async def test_push_finding_converts_with_own_risk(self, risk_mapping: RiskMapping) -> None:
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "push_subscription",
             "severity": "medium",
             "confidence": 0.9,
@@ -467,7 +468,7 @@ class TestQuotaInventoryProbe:
         assert out.findings[0]["finding_type"] == "storage_quota"
 
     async def test_scanner_injects_the_quota_risk_text(self, risk_mapping: RiskMapping) -> None:
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "storage_quota",
             "severity": "info",
             "confidence": 0.9,
@@ -515,7 +516,7 @@ class TestLazyProbe:
         }
         out = diff_lazy_findings([], [second])
         assert len(out) == 1
-        assert out[0]["detail"].endswith(_LAZY_WRITE_NOTE)
+        assert out[0]["detail"].endswith(LAZY_WRITE_NOTE)
         # Everything else is preserved, and the input is not mutated.
         assert out[0]["location"] == "sessionStorage:refresh_token"
         assert out[0]["value_preview"] == HIGH_ENTROPY
@@ -536,7 +537,7 @@ class TestLazyProbe:
         out = diff_lazy_findings([first], [second])
         assert len(out) == 1
         # Known location, new value: a mutation, not a fresh write.
-        assert out[0]["detail"].endswith(_LAZY_MUTATION_NOTE)
+        assert out[0]["detail"].endswith(LAZY_MUTATION_NOTE)
         assert out[0]["value_preview"] == "sk-" + HIGH_ENTROPY[:31]
 
     def test_diff_distinguishes_value_less_findings_by_pattern(self) -> None:
@@ -558,7 +559,7 @@ class TestLazyProbe:
         out = diff_lazy_findings([httponly], [httponly, secure])
         assert len(out) == 1
         assert out[0]["matched_pattern"] == "missing_secure"
-        assert out[0]["detail"].endswith(_LAZY_MUTATION_NOTE)
+        assert out[0]["detail"].endswith(LAZY_MUTATION_NOTE)
 
     def test_diff_output_converts_with_the_storage_risk(self, risk_mapping: RiskMapping) -> None:
         raw = {
@@ -576,7 +577,7 @@ class TestLazyProbe:
         assert len(findings) == 1
         assert findings[0].finding_type == "storage_secret"
         assert findings[0].risk == risk_mapping.describe("storage_secret")
-        assert findings[0].detail.endswith(_LAZY_WRITE_NOTE)
+        assert findings[0].detail.endswith(LAZY_WRITE_NOTE)
 
     async def test_probe_lazy_storage_settles_then_reprobes_enabled_surfaces(self, monkeypatch: Any) -> None:
         sleeps: list[float] = []
@@ -705,7 +706,7 @@ class TestEscapeSurfaces:
         assert findings[2]["location"] == "broadcast:sync@https://cdn.example"
 
     def test_scanner_converts_escape_findings(self, risk_mapping: RiskMapping) -> None:
-        raw: dict[str, object] = {
+        raw: RawFinding = {
             "finding_type": "beacon_exposure",
             "severity": "high",
             "confidence": 0.9,

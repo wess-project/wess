@@ -26,34 +26,62 @@ import io
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from rich.console import Console
 
 from wess.core.cve import CveDetail
 from wess.core.findings import Finding, severity_rank
+from wess.core.report_assets import SCRIPT, STYLE, TEMPLATE
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
 
 
+class _SeverityBand(NamedTuple):
+    """One rung of the report's severity ladder: display colors and CVSS floor."""
+
+    name: str
+    color: str  # rich console color
+    css: str  # inline CSS color for the HTML report
+    floor: float | None  # CVSS score that bands this severity; None: never banded ("info")
+
+
+#: The canonical severity ladder, highest first: the report's display colors
+#: and the CVSS bands in one place.  ``info`` is assigned by feeds, never
+#: banded from a score; scores below the ``medium`` floor are ``low``.
+_SEVERITY_BANDS: tuple[_SeverityBand, ...] = (
+    _SeverityBand("critical", "red", "#dc2626", 9.0),
+    _SeverityBand("high", "red", "#ea580c", 7.0),
+    _SeverityBand("medium", "yellow", "#ca8a04", 4.0),
+    _SeverityBand("low", "cyan", "#0891b2", 0.0),
+    _SeverityBand("info", "white", "#6b7280", None),
+)
+
+#: Display pair for a severity string outside the ladder.
+_OFFLADDER_COLOR = "white"
+_OFFLADDER_CSS = "#374151"
+
+
+def _band(severity: str) -> _SeverityBand | None:
+    return next((b for b in _SEVERITY_BANDS if b.name == severity), None)
+
+
 def _severity_color(severity: str) -> str:
-    return {"critical": "red", "high": "red", "medium": "yellow", "low": "cyan", "info": "white"}.get(severity, "white")
+    band = _band(severity)
+    return band.color if band is not None else _OFFLADDER_COLOR
 
 
 def _severity_css(severity: str) -> str:
-    return {"critical": "#dc2626", "high": "#ea580c", "medium": "#ca8a04", "low": "#0891b2", "info": "#6b7280"}.get(
-        severity, "#374151"
-    )
+    band = _band(severity)
+    return band.css if band is not None else _OFFLADDER_CSS
 
 
 def _cvss_severity(score: float) -> str:
     """Canonical severity for a CVSS score (same bands the matcher uses when the feed label is missing)."""
-    if score >= 9.0:
-        return "critical"
-    if score >= 7.0:
-        return "high"
-    if score >= 4.0:
-        return "medium"
+    for band in _SEVERITY_BANDS:
+        if band.floor is not None and score >= band.floor:
+            return band.name
     return "low"
 
 
@@ -338,162 +366,6 @@ def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Li
     return json.dumps(data, indent=2)
 
 
-# ---------------------------------------------------------------------------
-# HTML (self-contained: inline CSS + inline JavaScript table controls)
-# ---------------------------------------------------------------------------
-
-#: Column sort keys and table behaviour live in these two constants rather
-#: than in the template so they need no ``str.format`` brace escaping.
-
-_HTML_STYLE = """
-body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; color: #1f2937; }
-h1 { font-size: 1.4rem; }
-h2 { font-size: 1.1rem; margin: 1.75rem 0 0.75rem; }
-.meta { color: #6b7280; font-size: 0.9rem; margin-bottom: 1.25rem; }
-.toolbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.75rem; }
-.toolbar label { font-size: 0.85rem; font-weight: 600; }
-#wess-search { flex: 1 1 14rem; min-width: 12rem; font: inherit; font-size: 0.9rem; padding: 0.4rem 0.6rem;
-               border: 1px solid #d1d5db; border-radius: 0.375rem; }
-#wess-search:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
-.hint { color: #6b7280; font-size: 0.85rem; }
-#wess-status { color: #6b7280; font-size: 0.85rem; margin: 0.6rem 0 0.9rem; }
-#wess-nomatch { color: #6b7280; font-size: 0.9rem; margin: 0.9rem 0 0; }
-table { border-collapse: collapse; width: 100%; font-size: 0.9rem; table-laout: fixed; }
-th, td { border: 1px solid #d1d5db; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
-th { background: #f3f4f6; cursor: pointer; user-select: none; white-space: nowrap; }
-th:hover { background: #e5e7eb; }
-th.sort-asc::after { content: " \\25B2"; color: #6b7280; }
-th.sort-desc::after { content: " \\25BC"; color: #6b7280; }
-tr:nth-child(even), tr.alt { background: #f9fafb; }
-tr:hover { background: #eef2ff; }
-tr[hidden] { display: none; }
-.empty { color: #16a34a; font-weight: 600; }
-"""
-
-_HTML_SCRIPT = """
-(function () {
-  "use strict";
-  var table = document.querySelector("table");
-  if (!table || !table.tHead || !table.tBodies.length) { return; }
-  var head = table.tHead.rows[0];
-  var body = table.tBodies[0];
-  var search = document.getElementById("wess-search");
-  var status = document.getElementById("wess-status");
-  var nomatch = document.getElementById("wess-nomatch");
-  var rows = Array.prototype.slice.call(body.rows);
-  var sortCol = -1;
-  var sortDir = 1;
-
-  function value(row, col) {
-    var cell = row.cells[col];
-    if (!cell) { return ""; }
-    var key = cell.getAttribute("data-sort");
-    return (key === null ? cell.textContent : key).trim();
-  }
-
-  function compare(a, b) {
-    var na = Number(a);
-    var nb = Number(b);
-    if (a !== "" && b !== "" && !isNaN(na) && !isNaN(nb)) { return na - nb; }
-    return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-  }
-
-  // Zebra striping follows the visible rows so filtering does not skip stripes.
-  function stripe() {
-    var shown = 0;
-    rows.forEach(function (row) {
-      if (row.hidden) { return; }
-      row.classList.toggle("alt", shown % 2 === 1);
-      shown += 1;
-    });
-  }
-
-  function report(shown) {
-    var phrase = "Showing " + shown + " of " + rows.length + " finding(s)";
-    if (status) { status.textContent = shown === rows.length ? phrase + "." : phrase + " matching the filter."; }
-    if (nomatch) { nomatch.hidden = shown !== 0; }
-  }
-
-  function filter() {
-    var terms = (search.value || "").trim().toLowerCase().split(/\\s+/).filter(Boolean);
-    var shown = 0;
-    rows.forEach(function (row) {
-      var text = row.textContent.toLowerCase();
-      row.hidden = !terms.every(function (term) { return text.indexOf(term) !== -1; });
-      if (!row.hidden) { shown += 1; }
-    });
-    stripe();
-    report(shown);
-  }
-
-  function markHeaders() {
-    Array.prototype.forEach.call(head.cells, function (th, i) {
-      th.classList.remove("sort-asc");
-      th.classList.remove("sort-desc");
-      if (i === sortCol) { th.classList.add(sortDir === 1 ? "sort-asc" : "sort-desc"); }
-      th.setAttribute("aria-sort", i === sortCol ? (sortDir === 1 ? "ascending" : "descending") : "none");
-    });
-  }
-
-  function sortBy(col) {
-    if (sortCol === col) {
-      sortDir = -sortDir;
-    } else {
-      sortCol = col;
-      sortDir = 1;
-    }
-    // Ties fall back to the order the rows are in now, and the whole
-    // comparison (tie-break included) flips with the direction, so a second
-    // click mirrors the first and the shipped (severity, confidence)
-    // ranking survives sorts on the other columns.
-    var current = Array.prototype.slice.call(body.rows);
-    rows
-      .slice()
-      .sort(function (x, y) {
-        var d = compare(value(x, col), value(y, col));
-        if (d === 0) { d = current.indexOf(x) - current.indexOf(y); }
-        return d * sortDir;
-      })
-      .forEach(function (row) { body.appendChild(row); });
-    markHeaders();
-    stripe();
-  }
-
-  Array.prototype.forEach.call(head.cells, function (th, i) {
-    th.tabIndex = 0;
-    th.setAttribute("aria-sort", "none");
-    th.addEventListener("click", function () { sortBy(i); });
-    th.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter" || ev.key === " " || ev.key === "Spacebar") {
-        ev.preventDefault();
-        sortBy(i);
-      }
-    });
-  });
-  if (search) { search.addEventListener("input", filter); }
-  if (status) { report(rows.length); }
-})();
-"""
-
-_HTML_TEMPLATE = """\
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wess Scan Report — {url}</title>
-<style>{style}</style>
-</head>
-<body>
-<h1>Wess Scan Report</h1>
-<p class="meta">Target: <a href="{url}">{url}</a> &mdash; {count} finding(s)</p>
-{body}
-{script}
-</body>
-</html>
-"""
-
-
 def _reference_label(url: str) -> str:
     """Link text for one reference URL: its identifier, prefixed by source feed.
 
@@ -675,16 +547,16 @@ def render_html(
     if sections:
         body = "\n".join(sections)
         count = len(rest)
-        script = f"<script>{_HTML_SCRIPT}</script>" if rest else ""
+        script = f"<script>{SCRIPT}</script>" if rest else ""
     else:
         body = '<p class="empty">No security findings detected.</p>'
         count = 0
         script = ""
 
-    return _HTML_TEMPLATE.format(
+    return TEMPLATE.format(
         url=_html.escape(url),
         count=count,
-        style=_HTML_STYLE,
+        style=STYLE,
         body=body,
         script=script,
     )

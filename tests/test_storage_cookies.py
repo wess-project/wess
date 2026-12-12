@@ -11,7 +11,6 @@ own suite: ``test_secret_match.py``.
 from __future__ import annotations
 
 import base64
-from typing import Any
 from unittest.mock import AsyncMock
 
 from helpers import (
@@ -32,7 +31,7 @@ from helpers import (
 from playwright.async_api import Error
 
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret_match import PREVIEW_LIMIT
+from wess.core.scanner.secret_match import PREVIEW_LIMIT, RawFinding
 from wess.core.scanner.storage import inspect_set_cookie_headers, script_cookie_names
 
 
@@ -116,7 +115,7 @@ class TestAuditCookiesSecrets:
         # keeps secret_placeholder (the token_analysis rule): the
         # semantics outrank the channel.
         findings = audit([cookie("api_key", "AKIAIOSFODNN7EXAMPLE")])
-        by_type: dict[str, list[dict[str, Any]]] = {}
+        by_type: dict[str, list[RawFinding]] = {}
         for f in findings:
             by_type.setdefault(f["finding_type"], []).append(f)
         assert len(by_type["storage_secret"]) == 1

@@ -60,8 +60,8 @@ lint-python:
 
 lint-js:
 	@echo "\n=== Linting javascript code\n"
-	npx eslint wess/core/scanner/ tests/node/
-	npx prettier --check wess/core/scanner/ tests/node/
+	npx eslint wess/core/ tests/node/
+	npx prettier --check wess/core/ tests/node/
 
 format: format-python format-js
 
@@ -71,7 +71,7 @@ format-python:
 
 format-js:
 	@echo "\n=== Formatting javascript code\n"
-	npx prettier --write wess/core/scanner/ tests/node/
+	npx prettier --write wess/core/ tests/node/
 
 clean:
 	@echo "\n=== Clean\n"

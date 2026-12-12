@@ -11,14 +11,13 @@ cross the IPC boundary; non-matching values never leave the browser.
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from playwright.async_api import Page
 
 from wess.config.engine_models import SecretPatterns
 from wess.config.user_models import WalkerConfig
 from wess.core.scanner.probe_assets import splice
-from wess.core.scanner.secret_match import patterns_payload
+from wess.core.scanner.secret_match import RawFinding, patterns_payload
 from wess.utils.logging import get_logger
 
 log = get_logger("walker")
@@ -114,7 +113,7 @@ def build_walker_script() -> str:
     return splice(_WALKER_TEMPLATE, asset="walker script")
 
 
-async def walk_and_match(page: Page, walker_cfg: WalkerConfig, secret_cfg: SecretPatterns) -> list[dict[str, Any]]:
+async def walk_and_match(page: Page, walker_cfg: WalkerConfig, secret_cfg: SecretPatterns) -> list[RawFinding]:
     """Execute traversal + secret matching in-browser.
 
     Returns a list of raw finding dicts (one per matched record).

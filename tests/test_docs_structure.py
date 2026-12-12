@@ -2,9 +2,9 @@
 
 The tree in ``README.md`` (``## Project Structure``) is the map readers
 navigate by; this guard checks it against the repository contents so the
-two cannot drift: every Python module, JS asset and YAML config under
-``wess/``, every ``tests/test_*.py``, and every fixture page must appear
-by basename in the tree's fenced block.
+two cannot drift: every Python module, JS/CSS/HTML asset and YAML config
+under ``wess/``, every ``tests/test_*.py``, and every fixture page must
+appear by basename in the tree's fenced block.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ README_PATH = ROOT / "README.md"
 _SHIPPED_GLOBS = (
     "wess/**/*.py",
     "wess/**/*.js",
+    "wess/**/*.css",
+    "wess/**/*.html",
     "wess/**/*.yaml",
     "tests/test_*.py",
     "tests/fixtures/pages/**/*",

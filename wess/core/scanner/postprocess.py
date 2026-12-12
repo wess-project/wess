@@ -52,7 +52,7 @@ from urllib.parse import parse_qsl, urlparse
 from wess.core.findings import Finding, severity_rank
 from wess.core.locations import finding_origin, host_of, is_durable_bucket, is_third_party
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret_match import SecretMatch, SecretMatcher
+from wess.core.scanner.secret_match import RawFinding, SecretMatch, SecretMatcher
 
 #: Finding types whose value preview identifies the value they carry: dedup
 #: and correlation only fold these.  Posture, flag, and registration
@@ -169,7 +169,7 @@ def analyze_network_tokens(
     records: Collection[NetworkRecord],
     matcher: SecretMatcher,
     now: float | None = None,
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Decode JWT-shaped values in captured request headers; return raw findings.
 
     Per record, per request header value: :meth:`SecretMatcher.analyze_jwt`
@@ -183,7 +183,7 @@ def analyze_network_tokens(
     expiry clock (tests); ``None`` means ``time.time()``.
     """
     clock = time.time() if now is None else now
-    findings: list[dict[str, Any]] = []
+    findings: list[RawFinding] = []
     seen: set[tuple[str, str]] = set()
     for record in records:
         for name, value in record.request_headers.items():
@@ -206,9 +206,7 @@ def analyze_network_tokens(
     return findings
 
 
-def scan_url_query_params(
-    records: Iterable[NetworkRecord], matcher: SecretMatcher, now: float | None = None
-) -> list[dict[str, Any]]:
+def scan_url_query_params(records: Iterable[NetworkRecord], matcher: SecretMatcher, now: float | None = None) -> list[RawFinding]:
     """Secret-match every captured http(s) record URL's query parameters.
 
     Each parameter runs through the same tiers as the in-browser probes'
@@ -223,7 +221,7 @@ def scan_url_query_params(
     skipped, as are records without a query string.  *now* overrides the
     JWT expiry clock (tests).
     """
-    findings: list[dict[str, Any]] = []
+    findings: list[RawFinding] = []
 
     def emit(match: SecretMatch, location: str, finding_type: str | None = None) -> None:
         findings.append(

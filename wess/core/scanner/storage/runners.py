@@ -35,14 +35,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from playwright.async_api import Error, Page
 
 from wess.config.engine_models import NetworkEngine, PostureEngine, ProbeLimits, SecretPatterns
 from wess.config.user_models import StorageConfig
 from wess.core.locations import origin_of, with_origin
-from wess.core.scanner.secret_match import patterns_payload
+from wess.core.scanner.secret_match import RawFinding, patterns_payload
 from wess.core.scanner.storage.assets import (
     build_cache_probe_script,
     build_escapes_probe_script,
@@ -83,7 +83,7 @@ async def _run_frame_probe(
     args: str,
     surface_label: str,
     on_frame: Callable[[str, str, dict[str, Any]], None] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Run one in-browser probe script in every distinct-origin frame.
 
     One ``frame.evaluate`` per frame: each probe runs in that frame's own
@@ -103,7 +103,7 @@ async def _run_frame_probe(
     :func:`probe_inventory` uses it to collect the per-origin persisted
     state.  Probes that return only findings leave it ``None``.
     """
-    findings: list[dict[str, Any]] = []
+    findings: list[RawFinding] = []
     seen_origins: set[str] = set()
     main_origin = origin_of(page.url)
     for frame in page.frames:
@@ -137,7 +137,9 @@ async def _run_frame_probe(
                 f["finding_type"] = "storage_secret"
             if origin != main_origin and isinstance(f.get("location"), str):
                 f["location"] = with_origin(f["location"], origin)
-            findings.append(f)
+            # The probe ran in the browser: the dict carries the wire
+            # shape, the values are untrusted until the adapter validates.
+            findings.append(cast("RawFinding", f))
         scanned = result.get("stats") or {}
         truncated = result.get("truncated") or {}
         log.info(
@@ -151,7 +153,7 @@ async def _run_frame_probe(
     return findings
 
 
-async def probe_web_storage(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
+async def probe_web_storage(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
     """Run the Web Storage probe in every frame; return raw finding dicts.
 
     One ``frame.evaluate`` per distinct origin via :func:`_run_frame_probe`:
@@ -166,7 +168,7 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns, limits: Prob
     return await _run_frame_probe(page, script, args, "Web Storage")
 
 
-async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
+async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
     """Run the IndexedDB probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -191,7 +193,7 @@ async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns, limits: ProbeL
 
 async def probe_cache_api(
     page: Page, secret_cfg: SecretPatterns, network_engine: NetworkEngine, limits: ProbeLimits
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Run the Cache API probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -218,7 +220,7 @@ async def probe_cache_api(
     return await _run_frame_probe(page, script, args, "Cache API")
 
 
-async def probe_opfs(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
+async def probe_opfs(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
     """Run the OPFS probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -245,7 +247,7 @@ async def probe_opfs(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits
     return await _run_frame_probe(page, script, args, "OPFS")
 
 
-async def probe_service_worker(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
+async def probe_service_worker(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
     """Run the Service Worker probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -274,7 +276,7 @@ async def probe_service_worker(page: Page, secret_cfg: SecretPatterns, limits: P
     return await _run_frame_probe(page, script, args, "Service Worker")
 
 
-async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[dict[str, Any]]:
+async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
     """Run the Push probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -300,7 +302,7 @@ async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits
     return await _run_frame_probe(page, script, args, "Push")
 
 
-async def probe_posture(page: Page, posture_engine: PostureEngine) -> list[dict[str, Any]]:
+async def probe_posture(page: Page, posture_engine: PostureEngine) -> list[RawFinding]:
     """Run the Posture probe in every frame; return raw posture dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -328,7 +330,7 @@ async def probe_posture(page: Page, posture_engine: PostureEngine) -> list[dict[
 
 async def probe_escapes(
     page: Page, secret_cfg: SecretPatterns, storage_cfg: StorageConfig, limits: ProbeLimits
-) -> list[dict[str, Any]]:
+) -> list[RawFinding]:
     """Run the escape probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
