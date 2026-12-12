@@ -26,7 +26,7 @@
 // listens, or changes anything.
 //
 // The matcher body (secret_matcher.js) is spliced in at the sole marker in
-// the function body below by wess/core/scanner/storage.py:
+// the function body below by wess/core/scanner/storage/assets.py:
 // build_escapes_probe_script(), so this probe and the JS object-graph
 // walker always share one matching engine.
 //

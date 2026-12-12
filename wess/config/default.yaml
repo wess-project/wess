@@ -59,7 +59,7 @@ walker:
 # is reported as a lazy write or a mutation; lazy_probe_enabled gates it.
 storage:
   enabled: true             # master switch for the storage audit
-  surfaces:                 # must be a subset of the shipped surfaces (currently: cookies, web_storage, indexeddb, cache, opfs, service_worker, push, posture, quota, beacon, cross_tab, postmessage)
+  surfaces:                 # must be a subset of the shipped surfaces (wess/config/vocabulary.py: STORAGE_SURFACES)
     - cookies
     - web_storage
     - indexeddb
@@ -81,7 +81,7 @@ storage:
   lazy_probe_settle_ms: 1000  # settle delay before the second probe; catches storage written after the initial snapshot (0 = re-probe immediately)
 
 # Command defaults (wess scan / wess sync-cache). These are the ONLY copies of
-# these values: wess/config/models.py:CliSettings declares the fields and their
+# these values: wess/config/user_models.py:CliSettings declares the fields and their
 # allowed values only (every field is required), `wess show-config` prints them,
 # and a command-line option the user did not give takes the value from here.
 # Change a knob here only.

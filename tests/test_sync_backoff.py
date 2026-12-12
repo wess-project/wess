@@ -1,4 +1,4 @@
-"""Backoff and rate-limit retry tests (wess/db/sync.py)."""
+"""Backoff and rate-limit retry tests (wess/db/sync/)."""
 
 from __future__ import annotations
 

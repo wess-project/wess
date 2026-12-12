@@ -1,4 +1,4 @@
-"""OSV feed sync tests (wess/db/sync.py)."""
+"""OSV feed sync tests (wess/db/sync/)."""
 
 from __future__ import annotations
 
@@ -529,6 +529,32 @@ class TestFirstOsvCwe:
     def test_placeholders_and_empty_ignored(self) -> None:
         assert _first_osv_cwe({"cwe_ids": ["General"], "cwe": "n/a"}) is None
         assert _first_osv_cwe({}) is None
+
+
+class TestOsvDescriptionCap:
+    """The ``details`` fallback is capped so one verbose record can't bloat
+    the cache; the ``summary`` fallback is a one-liner by spec and is never
+    truncated."""
+
+    def test_details_fallback_capped(self) -> None:
+        rec = osv_record("PYSEC-2024-0002", summary=None, details="x" * 10_000)
+        rows = _map_osv_vuln(rec, 5)
+        assert len(rows) == 1
+        description = rows[0].description
+        assert len(description) == 4096
+        assert description == "x" * 4095 + "…"
+
+    def test_short_details_kept_whole(self) -> None:
+        rec = osv_record("PYSEC-2024-0003", summary=None, details="short details")
+        rows = _map_osv_vuln(rec, 5)
+        assert len(rows) == 1
+        assert rows[0].description == "short details"
+
+    def test_summary_wins_and_is_never_truncated(self) -> None:
+        rec = osv_record("PYSEC-2024-0004", summary="Summary", details="y" * 10_000)
+        rows = _map_osv_vuln(rec, 5)
+        assert len(rows) == 1
+        assert rows[0].description == "Summary"
 
 
 # ---------------------------------------------------------------------------

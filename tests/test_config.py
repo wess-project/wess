@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from wess.cli.app import config_to_yaml
 from wess.config.defaults import (
@@ -27,6 +28,7 @@ from wess.config.user_models import (
     StorageConfig,
     WalkerConfig,
 )
+from wess.config.vocabulary import STORAGE_SURFACES
 
 
 class TestDefaults:
@@ -43,6 +45,16 @@ class TestDefaults:
         assert cfg.walker.skip_prototypes is True
         assert cfg.walker.follow_iframes is True
         assert cfg.walker.follow_shadow_dom is True
+
+    def test_shipped_surfaces_match_the_vocabulary(self) -> None:
+        # The shipped default.yaml lists exactly the surfaces the vocabulary
+        # defines, in the vocabulary's order.  The runtime validator only
+        # checks subset-ness (a ``--config`` file may narrow the list), so
+        # this parity is what keeps the shipped default from lagging a new
+        # surface.  Read through the repo path, never a redirected one.
+        shipped = Path(__file__).resolve().parents[1] / "wess" / "config" / "default.yaml"
+        data = yaml.safe_load(shipped.read_text(encoding="utf-8"))
+        assert data["storage"]["surfaces"] == list(STORAGE_SURFACES)
 
 
 class TestValidation:

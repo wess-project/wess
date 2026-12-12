@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from wess.db.models import CveRow
-from wess.db.sync.parsing import _parse_github_range, _severity_to_score
+from wess.db.sync.parsing import _GITHUB_ECOSYSTEM_TO_OSV, _parse_github_range, _severity_to_score
 
 
 def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
@@ -41,7 +41,7 @@ def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
     if not cve_id:
         # Some advisories have no CVE id; fall back to the identifiers
         # list, then to the GHSA id itself as cache key.
-        for ident in adv.get("identifiers", []):
+        for ident in adv.get("identifiers") or []:
             if ident.get("type") == "CVE":
                 cve_id = ident.get("value", "")
                 break
@@ -67,7 +67,7 @@ def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
             cvss_vector = vector if isinstance(vector, str) and vector else None
             break
     if cvss_score is None:
-        cvss_score = _severity_to_score(adv.get("severity", ""))
+        cvss_score = _severity_to_score(adv.get("severity") or "")
 
     cwe_id: str | None = None
     cwe_name: str | None = None
@@ -87,18 +87,24 @@ def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
         references = (html_url,)
 
     severity_label = (adv.get("severity") or "").upper() or None
-    description = adv.get("summary", "") or adv.get("description", "")
-    published = adv.get("published_at", "") or adv.get("created_at", "")
+    description = adv.get("summary") or adv.get("description") or ""
+    published = adv.get("published_at") or adv.get("created_at") or ""
 
     rows: list[CveRow] = []
     for vuln in vulnerabilities:
-        package = vuln.get("package", {})
-        ecosystem = package.get("ecosystem", "")
-        name = package.get("name", "")
+        package_raw = vuln.get("package")
+        package: dict[str, Any] = package_raw if isinstance(package_raw, dict) else {}
+        # GitHub's ecosystem tokens and OSV's canonical names are different
+        # vocabularies for the same registries; normalize before building the
+        # product key so the same package-CVE collides on (cve_id, product)
+        # across the two feeds and merges into one row (see the map's comment).
+        raw_ecosystem = package.get("ecosystem") or ""
+        ecosystem = _GITHUB_ECOSYSTEM_TO_OSV.get(raw_ecosystem, raw_ecosystem)
+        name = package.get("name") or ""
         if not name:
             continue
         product = f"{ecosystem}/{name}" if ecosystem else name
-        version_min, version_max, version_max_inclusive = _parse_github_range(vuln.get("vulnerable_version_range", ""))
+        version_min, version_max, version_max_inclusive = _parse_github_range(vuln.get("vulnerable_version_range") or "")
         rows.append(
             CveRow(
                 cve_id=cve_id,

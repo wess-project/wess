@@ -6,6 +6,12 @@ into the walker script string through the shared splice contract
 (:mod:`wess.core.scanner.probe_assets`), so the two stay in sync
 automatically. Only matched Finding objects (value truncated to <=80 chars)
 cross the IPC boundary; non-matching values never leave the browser.
+
+Shadow-root penetration (``follow_shadow_dom``) covers both halves of a
+ShadowRoot: its script-attached JS properties (the ordinary key walk) and
+its DOM content — element attributes, text nodes, and nested open shadow
+roots — which a key walk alone never reaches because ``Object.keys()`` on
+a ShadowRoot is empty.
 """
 
 from __future__ import annotations
@@ -42,11 +48,61 @@ _WALKER_TEMPLATE = """\
         }
     }
 
+    // Reading .shadowRoot can throw SecurityError on cross-origin frames;
+    // every shadow-root access in the walker goes through this guard.
+    function getShadowRoot(obj) {
+        try { return obj.shadowRoot; } catch { return null; }
+    }
+
+    // Shadow-root DOM content scan. Object.keys() on a ShadowRoot is empty —
+    // its content lives in the DOM tree, which the JS key walk never sees —
+    // so penetration reaches element attributes (location segment
+    // ``.@name``), text nodes (``.#text``), and nested open shadow roots
+    // here. Budget: at most maxProps elements (and text nodes) per level —
+    // the same coarse per-level budget the key walk uses — bounded by
+    // maxDepth. The attribute's own name is the record key, so key patterns
+    // match against attribute names (e.g. data-token).
+    function scanShadowDom(root, path, depth) {
+        if (depth > maxDepth) return;
+
+        // Direct text nodes of this root (or element).
+        const childNodes = root.childNodes;
+        for (let i = 0; i < childNodes.length && i < maxProps; i++) {
+            const node = childNodes[i];
+            if (node.nodeType !== 3) continue;  // Node.TEXT_NODE
+            const text = node.textContent;
+            if (text.trim() === '') continue;
+            recordFinding('text', text, 'string', entropy(text), path + '.#text');
+        }
+
+        // Element children: attributes, their own subtree, nested shadow roots.
+        const children = root.children;
+        for (let i = 0; i < children.length && i < maxProps; i++) {
+            const el = children[i];
+            const seg = path + '.' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : '');
+            const attrs = el.attributes;
+            for (let j = 0; j < attrs.length; j++) {
+                const attr = attrs[j];
+                if (!attr.value) continue;
+                recordFinding(attr.name, attr.value, 'string', entropy(attr.value), seg + '.@' + attr.name);
+            }
+            scanShadowDom(el, seg, depth + 1);
+            const nested = getShadowRoot(el);
+            if (nested) walk(nested, seg + '.shadowRoot', depth + 1);
+        }
+    }
+
     function walk(obj, path, depth) {
         if (depth > maxDepth) return;
         if (obj === null || obj === undefined) return;
         if (visited.has(obj)) return;  // circular ref guard
         visited.add(obj);
+
+        // A ShadowRoot's own JS keys are empty: scan its DOM content before
+        // the key walk (which still picks up script-attached properties).
+        if (typeof ShadowRoot !== 'undefined' && obj instanceof ShadowRoot) {
+            scanShadowDom(obj, path, depth);
+        }
 
         let keys;
         try { keys = Object.keys(obj); } catch { return; }
@@ -63,19 +119,18 @@ _WALKER_TEMPLATE = """\
                 recordFinding(key, String(val), typeof val, 0, fullKey);
             } else if (typeof val === 'object' && val !== null) {
                 if (typeof Node !== 'undefined' && val instanceof Node) {
-                    // Don't descend into the DOM tree itself, but do
-                    // penetrate open shadow roots. Reading shadowRoot can
-                    // throw SecurityError on cross-origin frames; skip.
+                    // Don't descend into the light DOM tree itself, but do
+                    // penetrate open shadow roots — scanShadowDom covers
+                    // their DOM content. Cross-origin reads throw and are
+                    // caught by getShadowRoot.
                     if (followShadowDom) {
-                        let root;
-                        try { root = val.shadowRoot; } catch { root = null; }
+                        const root = getShadowRoot(val);
                         if (root) walk(root, fullKey + '.shadowRoot', depth + 1);
                     }
                     continue;
                 }
                 if (followShadowDom) {
-                    let root;
-                    try { root = val.shadowRoot; } catch { root = null; }
+                    const root = getShadowRoot(val);
                     if (root) walk(root, fullKey + '.shadowRoot', depth + 1);
                 }
                 walk(val, fullKey, depth + 1);

@@ -53,7 +53,7 @@ _ROW: CveRow = CveRow(
     "nvd",
     vendor="eclipse",
     product_name="jetty",
-    severity_label="high",
+    severity_label="HIGH",  # raw feed spelling, as the NVD/GHSA feeds write it
     cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
     cwe_id="CWE-400",
     references=(

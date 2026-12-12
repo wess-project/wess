@@ -21,7 +21,7 @@
 # render_probe_script channels) — the JS assets carry no config of their own.
 
 # Secret-detection patterns and entropy tuning
-# (wess/core/scanner/secret_match.py, wess/core/scanner/storage.py,
+# (wess/core/scanner/secret_match.py, wess/core/scanner/storage/,
 # wess/core/scanner/postprocess.py, wess/core/walker.py,
 # wess/core/orchestrator.py): the JS-compatible regexes the key/value
 # matchers are spliced with in-browser, the vendor-documented dummy values
@@ -59,7 +59,7 @@ secrets:
   exclusions: []
 
 # Storage probe walk bounds and escape-instrumentation recording caps
-# (wess/core/scanner/storage.py, escapes_init.js).  These bound per-page scan
+# (wess/core/scanner/storage/, escapes_init.js).  These bound per-page scan
 # cost and memory: how much of each surface the read-only probes walk before
 # truncating.  Engine operational limits, not user knobs.
 probe_limits:
@@ -98,7 +98,7 @@ posture:
     - usb
 
 # Network detection and body-capture config (wess/core/network.py,
-# wess/core/scanner/vuln.py, wess/core/scanner/storage.py): the response
+# wess/core/scanner/vuln.py, wess/core/scanner/storage/): the response
 # header names fingerprinted for product/version leaks, the sensitive-path
 # regexes a request URL is matched against, the body-preview byte cap, and
 # the Content-Type gating that records a binary response as a placeholder
@@ -232,13 +232,13 @@ network:
     - application/zip
     - application/gzip
 
-# CVE feed reference tuning (wess/db/sync.py): how many reference URLs each
+# CVE feed reference tuning (wess/db/sync/): how many reference URLs each
 # cached CVE keeps (ranked links first, then the rest in feed order).
 sync:
   max_feed_references: 10
 
 # CVE cache location and feed tuning (wess/cli/app.py sync-cache,
-# wess/core/orchestrator.py, wess/db/sync.py): where the CVE cache DB lives,
+# wess/core/orchestrator.py, wess/db/sync/): where the CVE cache DB lives,
 # the optional NVD API key, and the feed endpoints, page sizes, inter-page
 # delays and retry schedules that pace ``wess sync-cache``.  Engine data, not
 # user knobs: no ``--config`` layer can reword these and ``wess show-config``
@@ -248,7 +248,7 @@ cache:
   nvd_api_key: ""
   sync_timeout_seconds: 60
 
-  # Feed endpoints and pacing: wess/config/models.py:SyncFeedSettings declares
+  # Feed endpoints and pacing: wess/config/engine_models.py:SyncFeedSettings declares
   # the fields and their ranges (every field is required); the shipped values
   # live here.  Change a knob here only.
   sync:
@@ -585,7 +585,7 @@ confidence_bands:
   low: 0.0
 
 # Finding type -> risk description (wess/core/scanner/secret.py,
-# wess/core/scanner/vuln.py, wess/core/scanner/storage.py): the text every
+# wess/core/scanner/vuln.py, wess/core/scanner/storage/): the text every
 # report format attaches to each finding, looked up by finding type.
 # ``default`` is the wording for a finding type the section does not name,
 # so a new scanner never reports an empty risk.  Maintainer-managed report

@@ -23,6 +23,33 @@ def _parse_link_next(link_header: str) -> str | None:
     return None
 
 
+#: GitHub Advisory REST ecosystem tokens → the OSV ecosystem spellings the
+#: cache keys ``product`` on (``"<ecosystem>/<package>"``).  The two package
+#: feeds describe the same packages with different vocabularies — GitHub's
+#: registry tokens vs OSV's canonical directory names (verified against the
+#: advisory-database's supported-ecosystem list and the OSV dump's
+#: ``ecosystems.txt``) — and without this map the same package-CVE never
+#: collides on the ``(cve_id, product)`` upsert key, so the cross-feed source
+#: accumulation and COALESCE enrichment stay dead and the cache holds
+#: duplicate rows.  Tokens with no verified OSV counterpart (e.g. ``swift``)
+#: pass through unchanged.  Caches written before this map keep the old
+#: spellings; a ``wess sync-cache --fresh`` re-sync clears the transient
+#: duplicates.
+_GITHUB_ECOSYSTEM_TO_OSV = {
+    "actions": "GitHub Actions",
+    "composer": "Packagist",
+    "erlang": "Hex",
+    "go": "Go",
+    "maven": "Maven",
+    "npm": "npm",
+    "nuget": "NuGet",
+    "pip": "PyPI",
+    "pub": "Pub",
+    "rubygems": "RubyGems",
+    "rust": "crates.io",
+}
+
+
 def _parse_github_range(raw: str) -> tuple[str, str, bool]:
     """Parse a GitHub ``vulnerable_version_range`` string.
 
@@ -38,6 +65,8 @@ def _parse_github_range(raw: str) -> tuple[str, str, bool]:
         as returned by the GitHub Advisory API)
       - ``>= 1.2.3, <= 2.0.0`` → ("1.2.3", "2.0.0", True)
       - ``>= 1.2.3``         → ("1.2.3", "", False)
+      - ``> 1.2.3``          → ("1.2.3", "", False)  — ``>`` is treated as
+        ``>=``: the cache's lower bound is always inclusive
       - ``< 2.0.0``          → ("", "2.0.0", False)
       - ``<= 2.0.0``         → ("", "2.0.0", True)
     """
@@ -152,7 +181,8 @@ def _pick_nvd_cvss(metrics: dict[str, Any]) -> tuple[float | None, str | None, s
     analysts' submissions; the newest CVSS version the CVE carries wins
     overall.
     """
-    for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30", "cvssMetricV2"):
+    # Newest CVSS version first, matching the docstring's contract.
+    for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
         entries = metrics.get(key) or []
         if not entries:
             continue
@@ -176,9 +206,11 @@ _CWE_ID_RE = re.compile(r"CWE-\d+")
 def _first_nvd_cwe(weaknesses: list[dict[str, Any]]) -> str | None:
     """First ``CWE-<n>`` id from an NVD ``weaknesses`` list, if any."""
     for weakness in weaknesses:
-        for desc in weakness.get("description", []):
-            value: str = desc.get("value", "")
-            if _CWE_ID_RE.fullmatch(value):
+        for desc in weakness.get("description") or []:
+            value = desc.get("value")
+            # isinstance guard, matching the OSV twin: a non-string value
+            # (malformed feed) must not crash the extraction.
+            if isinstance(value, str) and _CWE_ID_RE.fullmatch(value):
                 return value
     return None
 

@@ -1,4 +1,4 @@
-"""GitHub Advisory feed sync tests (wess/db/sync.py)."""
+"""GitHub Advisory feed sync tests (wess/db/sync/)."""
 
 from __future__ import annotations
 
@@ -344,6 +344,11 @@ class TestParseGithubRange:
         assert _parse_github_range(">= 1.2.3") == ("1.2.3", "", False)
         assert _parse_github_range("< 2.0.0") == ("", "2.0.0", False)
 
+    def test_greater_than_approximated_as_gte(self) -> None:
+        # Documented approximation: the cache's lower bound is always
+        # inclusive, so "> 1.2.3" maps to ("1.2.3", "", False).
+        assert _parse_github_range("> 1.2.3") == ("1.2.3", "", False)
+
     def test_bare_version(self) -> None:
         assert _parse_github_range("1.2.3") == ("1.2.3", "1.2.3", True)
 
@@ -394,11 +399,12 @@ class TestGithubMultiPackage:
         assert result.inserted == 2
         assert db.count_cves() == 2
         express = db.lookup_cves("npm/express", "4.17.0")
-        requests = db.lookup_cves("pip/requests", "2.27.0")
+        # The GitHub "pip" token normalizes to the OSV canonical spelling.
+        requests = db.lookup_cves("PyPI/requests", "2.27.0")
         assert len(express) == 1
         assert len(requests) == 1
         assert express[0].ecosystem == "npm"
-        assert requests[0].ecosystem == "pip"
+        assert requests[0].ecosystem == "PyPI"
         assert express[0].severity_label == "HIGH"
 
 
@@ -505,3 +511,67 @@ class TestGithubMappingEdges:
         rows = _map_github_advisory(adv)
         assert len(rows) == 1
         assert rows[0].package_name == "lodash"
+
+    def test_explicit_null_fields_do_not_crash(self) -> None:
+        # Explicit JSON nulls where the schema allows them must be treated
+        # as absent (``.get``'s default does not cover ``None``).
+        adv = {
+            "cve_id": None,
+            "ghsa_id": "GHSA-xxxx-xxxx-xxxx",
+            "identifiers": None,
+            "severity": None,
+            "summary": None,
+            "description": None,
+            "published_at": None,
+            "created_at": None,
+            "vulnerabilities": [
+                {"package": None, "vulnerable_version_range": None},
+                {"package": {"ecosystem": "pip", "name": "requests"}, "vulnerable_version_range": ">= 1.0.0"},
+            ],
+        }
+        rows = _map_github_advisory(adv)
+        # The package-less entry is skipped; the rest maps with nulls treated
+        # as absent, and cve_id falls back to the GHSA id.
+        assert len(rows) == 1
+        assert rows[0].cve_id == "GHSA-xxxx-xxxx-xxxx"
+        assert rows[0].product == "PyPI/requests"
+        assert rows[0].severity_label is None
+        assert rows[0].cvss_score is None
+        assert rows[0].description == ""
+        assert rows[0].published_date == ""
+
+    def test_ecosystem_normalized_to_osv_spelling(self) -> None:
+        # GitHub tokens and OSV canonical names are different vocabularies
+        # for the same registries; the mapper normalizes so the same
+        # package-CVE collides on (cve_id, product) across the two feeds.
+        rows = _map_github_advisory(gh_advisory("CVE-2024-0001", "requests", "pip", ">= 2.27.0"))
+        assert rows[0].product == "PyPI/requests"
+        assert rows[0].ecosystem == "PyPI"
+
+
+class TestGithubPageGuard:
+    """One structurally broken advisory must cost one record, not the whole
+    feed: the loop skips it with a warning and keeps the valid rows."""
+
+    async def test_malformed_advisory_skipped_valid_rows_upsert(
+        self, db: CveDatabase, mock_http: MockHttp, sync_logs: list[str]
+    ) -> None:
+        advs = [
+            gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0"),
+            # "vulnerabilities" as a string: iterating it yields characters,
+            # whose .get crashes the mapper — the loop-level guard catches it.
+            {"cve_id": "CVE-2024-0002", "ghsa_id": "GHSA-2222-2222-2222", "vulnerabilities": "not-a-list"},
+            "not-a-dict",  # skipped silently by the non-dict guard
+        ]
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=advs)
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("github-advisory")
+
+        assert result.error is None
+        assert result.fetched == 3
+        assert result.inserted == 1
+        assert db.count_cves() == 1
+        assert any("malformed GitHub advisory" in message for message in sync_logs)

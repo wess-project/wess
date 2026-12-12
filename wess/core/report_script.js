@@ -31,10 +31,11 @@
         return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     }
 
-    // Zebra striping follows the visible rows so filtering does not skip stripes.
+    // Zebra striping follows the visible rows in their current DOM order, so
+    // filtering does not skip stripes and sorting keeps them aligned.
     function stripe() {
         let shown = 0;
-        rows.forEach(function (row) {
+        Array.prototype.forEach.call(body.rows, function (row) {
             if (row.hidden) {
                 return;
             }

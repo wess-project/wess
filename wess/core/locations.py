@@ -16,10 +16,11 @@ grammar (third-party marking, persistent-storage elevation) or extend it
 - the quota-managed durable buckets — ``localStorage:``, ``sessionStorage:``,
   ``indexeddb:``, ``cache:``, ``opfs:`` (:data:`DURABLE_STORAGE_PREFIXES`);
   cookie, service-worker, push and network findings live outside the buckets;
-- everything else — JS paths, ``cookie:<name>``, ``sw:<scope>``,
-  ``network:<header>``, ``permission:<name>``, ``feature-policy:<feature>``,
-  ``security-context`` — describes the scanned page's own context and stays
-  first-party.
+- the Posture probe's shapes — ``permission:<name>``,
+  ``feature-policy:<feature>``, ``security-context`` (emitted by
+  ``posture_probe.js``) — and everything else (JS paths, ``cookie:<name>``,
+  ``sw:<scope>``, ``network:<header>``) describes the scanned page's own
+  context and stays first-party.
 
 The ``@<origin>`` suffix is composed on the Python side (:func:`with_origin`,
 called by the probe runners); the in-browser probes emit plain locations —

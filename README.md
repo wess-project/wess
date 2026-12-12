@@ -104,6 +104,7 @@ wess/
     │       ├── secret.html     # Page with fake AWS keys
     │       ├── circular.html   # Circular JS object graph
     │       ├── shadow.html     # Shadow DOM + ghp_ secret
+    │       ├── nested_shadow.html # Nested shadow roots: JS property + DOM content canaries (walker penetration)
     │       ├── exclusions.html # Exclusion pattern + high-entropy non-secret
     │       ├── longpoll.html   # SPA-like: holds a connection open (never idles)
     │       ├── apache.html     # Apache Server header + /wp-admin reference (v0.2)

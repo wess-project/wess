@@ -41,7 +41,7 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
-from wess.db.aliases import _resolve_token
+from wess.db.aliases import resolve_token
 from wess.utils.logging import get_logger
 
 log = get_logger("db")
@@ -208,17 +208,16 @@ class CveDatabase:
         A token is resolved by a handful of indexed queries and the answer
         memoised for the life of the connection, so opening a cache with
         near a million rows costs nothing until a fingerprint header is
-        actually matched.  Candidates are tried in the precedence order of
-        the keys the cache can carry: curated
-        :data:`wess.db.aliases._SERVER_TOKEN_PRODUCTS` pair, then the
-        ``"vendor product_name"`` pair, then the GitHub package name, then
-        the bare vendor (:func:`wess.db.aliases._canonical_for_vendor`).
+        actually matched.  Candidates are tried in the precedence order
+        documented in :mod:`wess.db.aliases`: the curated server-token
+        pair, then the ``"vendor product_name"`` pair, then the GitHub
+        package name, then the bare vendor.
         """
         token = header_token.lower()
         if not token:
             return None
         if token not in self._alias_cache:
-            self._alias_cache[token] = _resolve_token(self._conn, token)
+            self._alias_cache[token] = resolve_token(self._conn, token)
         return self._alias_cache[token]
 
     # -- upsert ----------------------------------------------------------------

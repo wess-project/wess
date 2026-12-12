@@ -2,6 +2,23 @@
 
 No browser is launched: page.evaluate is an AsyncMock that records the
 script string and returns canned findings.
+
+Coverage decision: the assembled walker script has no Node-level DOM test —
+a DOM stub would cost more than the storage probes' — and that is
+deliberate: the emitted script's runtime behavior is verified end-to-end by
+the integration slice (``tests/test_integration.py``), which scans real
+pages through the real script.  Background (measured against the assembled
+script in Chromium, 2026-12-12):
+
+- ``Object.keys`` on a ``ShadowRoot`` is empty, so the key walk alone never
+  reaches shadow content.  The walker compensates with ``scanShadowDom``:
+  shadow-root penetration also scans element attributes (``.@name``
+  location segments), text nodes (``.#text``), and nested open shadow
+  roots, under the same ``maxProps`` per-level budget and ``maxDepth``
+  bound as the key walk.  The integration slice covers it with
+  ``nested_shadow.html`` (canaries in both halves at two nested levels).
+- The ``shadow.html`` fixture keeps its canary on ``window``: it pins the
+  followShadowDom wiring, not shadow-content traversal.
 """
 
 from __future__ import annotations
@@ -55,9 +72,21 @@ class TestBuildWalkerScript:
 
     def test_shadow_root_access_is_guarded(self) -> None:
         # Reading shadowRoot on a cross-origin frame throws SecurityError;
-        # every access in the walker must be wrapped in try/catch.
+        # every shadow-root access in the walker goes through one guard.
         script = build_walker_script()
-        assert script.count("try { root = val.shadowRoot; } catch { root = null; }") == 2
+        assert script.count("try { return obj.shadowRoot; } catch { return null; }") == 1
+        assert script.count("getShadowRoot(") == 4  # definition + 3 call sites
+
+    def test_script_scans_shadow_dom_content(self) -> None:
+        # A ShadowRoot's own JS keys are empty: penetration must reach its
+        # DOM content (attributes, text nodes, nested roots) explicitly.
+        script = build_walker_script()
+        assert "function scanShadowDom" in script
+        assert "obj instanceof ShadowRoot" in script
+        assert "el.attributes" in script
+        assert "node.nodeType !== 3" in script
+        assert "'.@' + attr.name" in script
+        assert "'.#text'" in script
 
     def test_script_contains_entropy_function(self) -> None:
         script = build_walker_script()

@@ -198,9 +198,9 @@ class CliSettings(SectionModel):
 
     These are configuration, not ephemeral flags: they are part of
     :class:`ScanConfig`, so ``wess show-config`` reveals them and a
-    ``--config`` file can set them.  Options that stay per-run only
-    (``--verbose``, ``--fail-on``, ``--force``, ``--json``) have no field
-    here because they are meaningless outside a single invocation.
+    ``--config`` file can set them.  The one option that stays per-run only
+    (``--verbose``) has no field here because it is meaningless outside a
+    single invocation.
     """
 
     SECTION: ClassVar[str] = "cli"

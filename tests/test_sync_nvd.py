@@ -1,8 +1,9 @@
-"""NVD feed sync tests (wess/db/sync.py)."""
+"""NVD feed sync tests (wess/db/sync/)."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from builders import nvd_page, nvd_vuln, nvd_vuln_multi_product
@@ -10,6 +11,7 @@ from helpers import feed_settings, make_sync
 
 from wess.db.models import CveDatabase
 from wess.db.sync.nvd import _extract_cpe_ranges, _map_nvd_vuln
+from wess.db.sync.parsing import _first_nvd_cwe, _pick_nvd_cvss
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -421,20 +423,33 @@ class TestVersionEndIncluding:
 
 
 class TestNvdIncremental:
-    """Incremental passes (a stored ``last_mod_date``): ``lastModDate`` goes
-    on the wire, the stale full-pass checkpoint is ignored, and the stored
-    cursor advances to the newest record in the page."""
+    """Incremental passes (a stored ``last_mod_date``): the documented
+    ``lastModStartDate``/``lastModEndDate`` window goes on the wire, the
+    stale full-pass checkpoint is ignored, and the stored cursor advances
+    to the newest record in the page."""
 
-    async def test_sends_last_mod_date_param(self, db: CveDatabase, mock_http: MockHttp) -> None:
+    async def test_sends_last_mod_window_params(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        # NVD 2.0 documents the last-modified filter as the pair
+        # lastModStartDate/lastModEndDate; the old single "lastModDate" is
+        # not a documented parameter and the API ignores it (an
+        # "incremental" pass would re-download the whole corpus).
         db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-05-01T00:00:00")
 
+        seen: list[httpx.Request] = []
+
         def handler(request: httpx.Request) -> httpx.Response:
-            assert request.url.params["lastModDate"] == "2024-05-01T00:00:00"
+            seen.append(request)
             return httpx.Response(200, json=nvd_page([], total=0))
 
         sync = make_sync(db, mock_http(handler))
         result = await sync.sync("nvd")
         assert result.error is None
+        assert seen
+        params = seen[0].url.params
+        assert params["lastModStartDate"] == "2024-05-01T00:00:00"
+        assert "lastModDate" not in params
+        # Extended ISO-8601 with milliseconds and Z — the documented format.
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", params["lastModEndDate"])
 
     async def test_stale_checkpoint_ignored(self, db: CveDatabase, mock_http: MockHttp) -> None:
         # The checkpoint belongs to the last full pass; an incremental run
@@ -555,6 +570,87 @@ class TestNvdMappingEdges:
         entry = {"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}
         cve = self._cve([entry, entry])
         assert len(_extract_cpe_ranges(cve)) == 1
+
+    def test_explicit_null_fields_do_not_crash(self) -> None:
+        # The API may send explicit nulls where the schema allows them; the
+        # mapper treats them as absent instead of crashing (``.get``'s
+        # default does not cover ``None``).
+        cve = {
+            "id": "CVE-2024-0001",
+            "published": None,
+            "lastModified": "2024-06-01T00:00:00",
+            "descriptions": None,
+            "metrics": None,
+            "weaknesses": None,
+            "references": None,
+            "configurations": [
+                {"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}]}]}
+            ],
+        }
+        rows = _map_nvd_vuln({"cve": cve}, 5)
+        assert len(rows) == 1
+        assert rows[0].description == ""
+        assert rows[0].cvss_score is None
+        assert rows[0].cwe_id is None
+        assert rows[0].references == ()
+        assert rows[0].published_date == ""
+
+    def test_first_cwe_guards_non_string_values(self) -> None:
+        # The OSV twin isinstance-guards both paths; a non-string value or a
+        # null description list must not crash the NVD extraction.
+        assert _first_nvd_cwe([{"description": [{"value": 42}]}]) is None
+        assert _first_nvd_cwe([{"description": None}]) is None
+        assert _first_nvd_cwe([{"description": [{"value": "CWE-79"}, {"value": "CWE-89"}]}]) == "CWE-79"
+
+
+class TestPickNvdCvss:
+    """The docstring contract: the newest CVSS version the CVE carries wins
+    overall — V40 before V31, even when V31 is the Primary entry."""
+
+    def test_v40_wins_over_v31(self) -> None:
+        metrics = {
+            "cvssMetricV31": [
+                {"type": "Primary", "cvssData": {"baseScore": 7.5, "baseSeverity": "HIGH", "vectorString": "CVSS:3.1/AV:N"}}
+            ],
+            "cvssMetricV40": [
+                {"type": "Secondary", "cvssData": {"baseScore": 9.1, "baseSeverity": "CRITICAL", "vectorString": "CVSS:4.0/AV:N"}}
+            ],
+        }
+        assert _pick_nvd_cvss(metrics) == (9.1, "CRITICAL", "CVSS:4.0/AV:N")
+
+    def test_v31_when_no_v40(self) -> None:
+        metrics = {"cvssMetricV31": [{"type": "Primary", "cvssData": {"baseScore": 7.5}}]}
+        assert _pick_nvd_cvss(metrics) == (7.5, None, None)
+
+    def test_empty_metrics(self) -> None:
+        assert _pick_nvd_cvss({}) == (None, None, None)
+
+
+class TestNvdPageGuard:
+    """One malformed page entry must cost one record, not the whole feed:
+    the loop skips it with a warning and keeps the valid rows."""
+
+    async def test_malformed_entry_skipped_valid_rows_upsert(
+        self, db: CveDatabase, mock_http: MockHttp, sync_logs: list[str]
+    ) -> None:
+        vulns: list[Any] = [
+            nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49"),
+            42,  # not an entry at all — the non-dict guard skips it silently
+            {"cve": {"id": "CVE-2024-0002", "descriptions": None, "configurations": ["not-a-dict"]}},
+            nvd_vuln("CVE-2024-0003", "apache", "http-server", "2.4.50"),
+        ]
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=nvd_page(vulns, total=len(vulns)))
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert result.fetched == 4
+        assert result.inserted == 2
+        assert db.count_cves() == 2
+        assert any("malformed NVD entry" in message for message in sync_logs)
 
 
 class TestNvdCursorStatic:

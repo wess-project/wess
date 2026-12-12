@@ -1,4 +1,4 @@
-"""Unit tests for the CVE sync layer's remaining surface (wess/db/sync.py):
+"""Unit tests for the CVE sync layer's remaining surface (wess/db/sync/):
 the combined ``all`` source, parallel fan-out, ``cache.sync`` wiring, and the
 pure parsing helpers.
 
@@ -141,6 +141,37 @@ class TestAllSource:
         assert rows[0].ghsa_id == "GHSA-aaaa-bbbb-cccc"
         assert rows[0].nvd_url() == "https://nvd.nist.gov/vuln/detail/CVE-2024-0001"
         assert rows[0].github_advisory_url() == "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
+
+    async def test_github_and_osv_same_package_merge(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        """The same package-CVE from GitHub (``pip`` token) and OSV (``PyPI``
+        canonical name) collides on the normalized product key and merges into
+        one dual-source row — the ecosystem map keeps the two feeds' package
+        vocabularies from splitting the cache."""
+        nvd_body = nvd_page([], total=0)
+        gh_body = [gh_advisory("CVE-2024-0001", "requests", "pip", ">= 2.27.0, < 2.28.0")]
+        osv_rec = osv_record("PYSEC-2024-0001", aliases=["CVE-2024-0001"], ecosystem="PyPI", name="requests")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "nvd.nist.gov" in url:
+                return httpx.Response(200, json=nvd_body)
+            if "osv-vulnerabilities" in url:
+                if url.endswith("ecosystems.txt"):
+                    return httpx.Response(200, text="PyPI\n")
+                return httpx.Response(200, content=osv_zip(osv_rec))
+            return httpx.Response(200, json=gh_body)
+
+        client = mock_http(handler)
+        sync = make_sync(db, client)
+        result = await sync.sync("all")
+
+        assert result.error is None
+        assert db.count_cves() == 1  # one merged row, not two
+        rows = db.lookup_cves("PyPI/requests", "2.27.5")
+        assert len(rows) == 1
+        assert rows[0].source == "github-advisory+osv"
+        assert rows[0].product == "PyPI/requests"
+        assert rows[0].ghsa_id == "GHSA-xxxx-xxxx-xxxx"  # kept from the GitHub feed
 
 
 class _BarrierTransport(httpx.AsyncBaseTransport):

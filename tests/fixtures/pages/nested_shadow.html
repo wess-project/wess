@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nested Shadow Roots</title>
+</head>
+<body>
+  <h1>Nested Shadow Roots</h1>
+  <!--
+    Runtime coverage of the walker's shadow-root penetration branch.
+
+    Object.keys on a ShadowRoot is empty, so penetration covers two
+    halves: the key walk over script-attached properties on the root
+    objects, and scanShadowDom over the DOM content — attribute values,
+    text nodes, and nested shadow roots.  Both halves carry canaries at
+    two nested levels; the hosts are exposed on window so the graph walk
+    reaches the roots through the shadowRoot branch.
+  -->
+  <script>
+    const outer = document.createElement("div");
+    const root1 = outer.attachShadow({ mode: "open" });
+    const inner = document.createElement("div");
+    const innerRoot = inner.attachShadow({ mode: "open" });
+    root1.appendChild(inner);
+    document.body.appendChild(outer);
+    // Script-attached properties on the shadow roots (the key-walk half).
+    root1.__level1 = { token: "AKIASHADOWLEVEL1AAAA" }; // gitleaks:allow
+    // The inner host is a DOM child of root1 — unreachable through
+    // Object.keys — so it is also attached as a JS property; walking it
+    // takes the Node -> shadowRoot branch again for the second level.
+    root1.__inner = inner;
+    innerRoot.__level2 = { token: "AKIASHADOWLEVEL2BBBB" }; // gitleaks:allow
+    // DOM content (the scanShadowDom half): an attribute value on a
+    // level-1 child, and prose-embedded text under the level-2 root.
+    const attrHost = document.createElement("div");
+    attrHost.id = "attr-host";
+    attrHost.setAttribute("data-token", "AKIASHADOWDOMATTRAAAA"); // gitleaks:allow
+    attrHost.textContent = "attr canary";
+    root1.appendChild(attrHost);
+    const deep = document.createElement("p");
+    deep.id = "deep-text";
+    deep.textContent = "inner level 2 - deploy token AKIASHADOWDOMTEXTBBBB - do not ship"; // gitleaks:allow
+    innerRoot.appendChild(deep);
+    window.__outer = outer;
+  </script>
+</body>
+</html>

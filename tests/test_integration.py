@@ -10,14 +10,21 @@ end-to-end, pinning the public command surface a refactor must not change.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import runpy
+import socket
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import yaml
-from helpers import make_console
+from helpers import make_console, make_finding
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import async_playwright
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -28,7 +35,10 @@ from wess.config.loading import load_engine_config
 from wess.config.user_models import ScanConfig
 from wess.core import browser as browser_mod
 from wess.core.browser import BrowserController
+from wess.core.findings import Finding
 from wess.core.orchestrator import run_scan as _run_scan_impl
+from wess.core.report import render_html
+from wess.core.scanner.posture import PostureFinding
 from wess.core.scanner.storage import diff_lazy_findings, probe_lazy_storage, probe_web_storage
 from wess.core.scanner.storage.lazy import LAZY_MUTATION_NOTE, LAZY_WRITE_NOTE
 
@@ -38,6 +48,10 @@ if TYPE_CHECKING:
 #: Shipped engine config snapshot for tests that read engine values directly
 #: (the lazy-storage probe below). The run_scan wrapper loads fresh instead.
 _ENGINE = load_engine_config()
+
+#: Repo-root ``examples/``: the bundled demo page, its server, and the CVE
+#: cache seed script — the demo smoke test (``TestDemoSmoke``) drives all three.
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 
 
 async def run_scan(cfg: ScanConfig, console: Console) -> int:
@@ -323,6 +337,32 @@ class TestSecretDetection:
         assert code == 0
         output = console.export_text()
         assert "secret_value" in output
+
+    async def test_nested_shadow_root_penetration(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        """Runtime coverage of the walker's shadow-root penetration branch.
+
+        ``Object.keys`` on a ShadowRoot is empty, so the penetration has
+        two halves: the key walk over script-attached properties on the
+        root objects, and ``scanShadowDom`` over the DOM content —
+        attribute values, text nodes, and nested shadow roots.  The
+        fixture carries canaries in both halves at two nested levels and
+        exposes the hosts on ``window``; all four must come back, and the
+        location segments pin the DOM-content path (``.@name`` / ``.#text``).
+        """
+        cfg = make_cfg(f"{fixture_server.base_url}/nested_shadow.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        output = console.export_text()
+        assert "AKIASHADOWLEVEL1AAAA" in output  # gitleaks:allow — property on the level-1 root
+        assert "AKIASHADOWLEVEL2BBBB" in output  # gitleaks:allow — property on the nested level-2 root
+        assert "AKIASHADOWDOMATTRAAAA" in output  # gitleaks:allow — attribute value (scanShadowDom)
+        assert "AKIASHADOWDOMTEXTBBBB" in output  # gitleaks:allow — prose-embedded text (scanShadowDom)
+        assert "__outer.shadowRoot" in output  # the penetration path itself
+        assert "@data-token" in output  # attribute location segment
+        assert "#text" in output  # text-node location segment
 
     async def test_exclusion_pattern_suppresses_finding(
         self,
@@ -1524,6 +1564,171 @@ class TestMaxDepthPruning:
         assert "a.b.c.apiKey" in deep
 
 
+class TestReportScript:
+    """Behavioral coverage of the inlined report UI script
+    (``report_script.js``): column sorting (text and numeric ``data-sort``
+    keys), keyboard activation, the search filter, the no-match notice,
+    zebra striping, and the severity color bands.
+
+    The script is a document-centric IIFE — a Node DOM stub would cost more
+    than driving the real browser — so it is exercised here against the
+    rendered report in real Chromium.
+    """
+
+    async def test_sort_search_and_severity_colors(self, tmp_path: Path) -> None:
+        findings: list[Finding | PostureFinding] = [
+            make_finding(
+                finding_type="secret_value", severity="high", confidence=0.9, location="window.apiKey", value_preview="AAA-1"
+            ),
+            make_finding(
+                finding_type="cve_match",
+                severity="critical",
+                confidence=0.95,
+                location="Server: Jetty(12.0.9)",
+                value_preview="BBB-2",
+            ),
+            make_finding(
+                finding_type="cookie_flags", severity="low", confidence=0.4, location="cookie:session", value_preview="CCC-3"
+            ),
+        ]
+        html = render_html(findings, "http://example.test/", bands=load_engine_config().confidence_bands)
+        report = tmp_path / "report.html"
+        report.write_text(html)
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            try:
+                page = await browser.new_page()
+                await page.goto(report.as_uri())
+
+                async def column(index: int) -> list[str]:
+                    js = f"() => Array.from(document.querySelectorAll('tbody tr')).map(r => r.cells[{index}].textContent)"
+                    result: list[str] = await page.evaluate(js)
+                    return result
+
+                # Text column: insertion order, then alphabetical, then reversed.
+                assert await column(1) == ["secret_value", "cve_match", "cookie_flags"]
+                await page.click("thead th:nth-child(2)")
+                assert await column(1) == ["cookie_flags", "cve_match", "secret_value"]
+                assert await page.get_attribute("thead th:nth-child(2)", "class") == "sort-asc"
+                assert await page.get_attribute("thead th:nth-child(2)", "aria-sort") == "ascending"
+                await page.click("thead th:nth-child(2)")
+                assert await column(1) == ["secret_value", "cve_match", "cookie_flags"]
+                assert await page.get_attribute("thead th:nth-child(2)", "class") == "sort-desc"
+                assert await page.get_attribute("thead th:nth-child(2)", "aria-sort") == "descending"
+
+                # Numeric data-sort column: severity rank, 0 = most severe first.
+                await page.click("thead th:nth-child(1)")
+                assert await column(0) == ["CRITICAL", "HIGH", "LOW"]
+
+                # Severity cells carry the band color inline.
+                colors = await page.evaluate(
+                    "() => Array.from(document.querySelectorAll('tbody tr td:first-child')).map(c => c.getAttribute('style'))"
+                )
+                assert "#dc2626" in colors[0]
+                assert "#ea580c" in colors[1]
+                assert "#0891b2" in colors[2]
+
+                # Keyboard activation on the focused header toggles direction.
+                await page.focus("thead th:nth-child(1)")
+                await page.press("thead th:nth-child(1)", "Enter")
+                assert await column(0) == ["LOW", "HIGH", "CRITICAL"]
+
+                # Zebra striping on visible rows.
+                alts = await page.evaluate(
+                    "() => Array.from(document.querySelectorAll('tbody tr')).map(r => r.classList.contains('alt'))"
+                )
+                assert alts == [False, True, False]
+
+                # Search filter: every term must appear in the row text.
+                await page.fill("#wess-search", "critical")
+                assert await page.text_content("#wess-status") == "Showing 1 of 3 finding(s) matching the filter."
+                hidden = await page.evaluate("() => Array.from(document.querySelectorAll('tbody tr')).map(r => r.hidden)")
+                assert hidden == [True, True, False]  # current order: LOW, HIGH, CRITICAL
+
+                # No-match notice, then a full restore on clearing.
+                await page.fill("#wess-search", "zzz-nothing")
+                assert await page.is_visible("#wess-nomatch")
+                assert await page.text_content("#wess-status") == "Showing 0 of 3 finding(s) matching the filter."
+                await page.fill("#wess-search", "")
+                assert await page.text_content("#wess-status") == "Showing 3 of 3 finding(s)."
+                hidden = await page.evaluate("() => Array.from(document.querySelectorAll('tbody tr')).map(r => r.hidden)")
+                assert hidden == [False, False, False]
+            finally:
+                await browser.close()
+
+
+class TestDemoSmoke:
+    """The bundled ``examples/`` demo: the README's "every finding type fires"
+    claim, turned into a build failure.
+
+    Serves the demo with its own server (``examples/serve.py``), seeds a
+    temp CVE cache through the seed script itself (in-process, so its
+    self-verification must pass), scans the page, and asserts every
+    ``risk_mapping`` key except ``default`` produced at least one finding
+    in the JSON report.
+    """
+
+    async def test_demo_fires_every_risk_mapping_type(
+        self,
+        make_cfg: Callable[..., ScanConfig],
+        write_engine_config: Callable[..., Path],
+        tmp_path: Path,
+    ) -> None:
+        # Temp CVE cache, seeded through the seed script itself: it is
+        # idempotent and self-verifying (exits 1 on MISS, which fails this
+        # test with the script's own output).  The engine-config redirect
+        # makes both the seed and the scan read the temp cache.
+        write_engine_config(db_path=tmp_path / "cve_cache.db")
+        runpy.run_path(str(EXAMPLES_DIR / "seed_cve_cache.py"), run_name="__main__")
+
+        # Serve the demo page on a free port (the posture child frame derives
+        # its port from ``location``, so any port works).
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port: int = s.getsockname()[1]
+        serve_log = tmp_path / "serve.log"
+        with serve_log.open("wb") as fh:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(EXAMPLES_DIR / "serve.py"),
+                "--port",
+                str(port),
+                stdout=fh,
+                stderr=fh,
+            )
+        try:
+            deadline = time.monotonic() + 15
+            ready = False
+            while time.monotonic() < deadline:
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.25).close()
+                    ready = True
+                    break
+                except OSError:
+                    await asyncio.sleep(0.1)
+            if not ready:
+                proc.kill()
+                await proc.wait()
+                pytest.fail(f"examples/serve.py did not become ready:\n{serve_log.read_text()}")
+
+            cfg = make_cfg(f"http://localhost:{port}/", output_format="json", output_dir=str(tmp_path))
+            console = make_console()
+            code = await run_scan(cfg, console)
+            assert code == 0, console.export_text()
+        finally:
+            proc.terminate()
+            await proc.wait()
+
+        reports = sorted(tmp_path.glob("*-scan-report.json"))  # noqa: ASYNC240 — tiny test directory
+        assert len(reports) == 1
+        data = json.loads(reports[0].read_text())
+        fired = {f["finding_type"] for f in data["findings"]} | {p["finding_type"] for p in data["postureFindings"]}
+        expected = set(load_engine_config().risk_mapping.model_dump()) - {"default"}
+        missing = expected - fired
+        assert not missing, f"demo report is missing finding types: {sorted(missing)}"
+
+
 class TestCliIntegration:
     """End-to-end CLI coverage (the real Typer entry point, not the orchestrator directly).
 
@@ -1590,7 +1795,7 @@ class TestCliIntegration:
         import subprocess  # nosec B404
         import sys
 
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 — argv is fixed: sys.executable, module, --help; no untrusted input
             [sys.executable, "-m", "wess.cli.app", "--help"],
             capture_output=True,
             text=True,

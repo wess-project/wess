@@ -33,7 +33,7 @@ class PostureFinding:
     """
 
     finding_type: str  #: always :data:`POSTURE_FINDING_TYPE`
-    location: str  #: ``permission:<name>``, ``feature-policy:<feature>``, or ``security-context``
+    location: str  #: Location string in the grammar of :mod:`wess.core.locations`
     detail: str  #: human-readable description of the observed state
 
 

@@ -276,7 +276,7 @@ class CveSync:
 
         # A resume point is only valid for the pass that wrote it.  The
         # checkpoint is written by full passes only (see below), and a full
-        # pass is one without a lastModDate filter.  If this run is
+        # pass is one without a last-modified filter.  If this run is
         # incremental (last_mod_date set), a stored checkpoint refers to a
         # different result set and must be discarded.
         start_index = 0
@@ -301,7 +301,16 @@ class CveSync:
                     "startIndex": start_index,
                 }
                 if last_mod_date:
-                    params["lastModDate"] = last_mod_date
+                    # NVD 2.0 documents the last-modified filter as the pair
+                    # lastModStartDate/lastModEndDate (both required, extended
+                    # ISO-8601, e.g. 2023-01-01T00:00:00.000Z).  The old single
+                    # "lastModDate" is not a documented parameter: the API
+                    # ignores it and an "incremental" pass silently re-downloads
+                    # the whole corpus.  The start bound is the feed's own
+                    # lastModified string recorded by the previous pass; the
+                    # end bound is now, in the documented format.
+                    params["lastModStartDate"] = last_mod_date
+                    params["lastModEndDate"] = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
                 page = start_index // page_size + 1
                 if progress:
@@ -318,7 +327,18 @@ class CveSync:
 
                 rows: list[CveRow] = []
                 for v in vulns:
-                    rows.extend(_map_nvd_vuln(v, self._max_feed_references))
+                    if not isinstance(v, dict):
+                        continue
+                    # One malformed entry must cost one record, not the whole
+                    # feed: the mapper treats nulls as absent, but a
+                    # structurally broken entry (a string where an object
+                    # belongs) is skipped with a warning instead of sinking
+                    # the page.
+                    try:
+                        rows.extend(_map_nvd_vuln(v, self._max_feed_references))
+                    except Exception:
+                        log.warning("skipping malformed NVD entry", exc_info=True)
+                        continue
                     # The API wraps each CVE's fields (including lastModified)
                     # in a "cve" object.
                     cve = v.get("cve")
@@ -341,6 +361,15 @@ class CveSync:
                 # interrupted full pass can resume from here.  Full passes
                 # only: an incremental pass is short and its result set
                 # changes shape, so it never writes a checkpoint.
+                #
+                # Drift caveat: NVD keeps adding CVEs while a full pass runs,
+                # and offset pagination (``startIndex``) over a growing corpus
+                # can skip CVEs whose positions shifted between page fetches.
+                # Re-downloaded duplicates are absorbed by the upsert; skipped
+                # ones are not.  The incremental pass (the last-modified
+                # window) is the drift-free mechanism — a resumed full pass
+                # only needs a follow-up incremental run to pick up anything
+                # the drift skipped.
                 if not last_mod_date:
                     self._db.set_resume_point("nvd", start_index, None)
                 await _sleep(sleep)
@@ -420,7 +449,14 @@ class CveSync:
                 for adv in advisories:
                     if not isinstance(adv, dict):
                         continue
-                    rows.extend(_map_github_advisory(adv))
+                    # Same per-record isolation as the NVD loop: one
+                    # structurally broken advisory is skipped with a warning,
+                    # not fatal to the feed.
+                    try:
+                        rows.extend(_map_github_advisory(adv))
+                    except Exception:
+                        log.warning("skipping malformed GitHub advisory", exc_info=True)
+                        continue
                 if rows:
                     result.inserted += self._db.upsert_cves(rows)
                 result.fetched += len(advisories)

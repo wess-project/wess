@@ -46,7 +46,7 @@ _SERVER_TOKEN_PRODUCTS: dict[str, tuple[str, str]] = {
 }
 
 
-def _resolve_token(conn: sqlite3.Connection, token: str) -> str | None:
+def resolve_token(conn: sqlite3.Connection, token: str) -> str | None:
     """Resolve one lowercased, non-empty header token."""
     curated = _SERVER_TOKEN_PRODUCTS.get(token)
     if curated is not None:

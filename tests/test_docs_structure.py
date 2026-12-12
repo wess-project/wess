@@ -1,10 +1,18 @@
-"""The README's project-structure tree must list every shipped file.
+"""Documentation-structure guards: the README tree and in-source path references.
 
-The tree in ``README.md`` (``## Project Structure``) is the map readers
-navigate by; this guard checks it against the repository contents so the
-two cannot drift: every Python module, JS/CSS/HTML asset and YAML config
-under ``wess/``, every ``tests/test_*.py``, and every fixture page must
-appear by basename in the tree's fenced block.
+Two drift classes this file pins:
+
+1. The tree in ``README.md`` (``## Project Structure``) is the map readers
+   navigate by; every Python module, JS/CSS/HTML asset and YAML config
+   under ``wess/``, every ``tests/test_*.py``, and every fixture page must
+   appear by basename in the tree's fenced block.
+2. Every repo-rooted path reference (``wess/…``, ``tests/…``, ``docs/…``,
+   ``examples/…``) in the sources' comments and docs must name a shipped
+   file or directory — module splits left stale pointers (``config/models.py``
+   → ``user_models.py``/``engine_models.py``, ``db/sync.py`` → ``db/sync/``,
+   ``scanner/storage.py`` → ``scanner/storage/``) that nothing else catches.
+   Historical planning artifacts (``PLAN.md``, ``MODULARITY_ANALYSIS.md``,
+   ``TEST_REVIEW.md``) describe earlier states by design and are out of scope.
 """
 
 from __future__ import annotations
@@ -51,3 +59,40 @@ def test_every_shipped_file_appears_in_the_readme_tree() -> None:
         if not re.search(rf"(?<![\w.-]){re.escape(path.name)}(?![\w.-])", tree)
     ]
     assert not missing, "README project tree is missing:\n" + "\n".join(missing)
+
+
+#: Sources whose comments and prose carry repo-rooted path references.
+_REFERENCE_GLOBS = (
+    "wess/**/*.py",
+    "wess/**/*.js",
+    "wess/config/*.yaml",
+    "tests/**/*.py",
+    "tests/node/*.js",
+    "docs/*.md",
+    "examples/*.py",
+    "README.md",
+)
+
+#: A repo-rooted path token; the character class stops at ``:``, so a
+#: ``path:Symbol`` reference contributes just its path part.
+_REFERENCE_RE = re.compile(r"(?:wess|tests|docs|examples)/[A-Za-z0-9_./-]+")
+
+#: What makes a token a complete reference — a file (known extension) or a
+#: directory (trailing slash).  Anything else is a glob fragment
+#: (``tests/test_*.py``) or prose, not a path reference.
+_REFERENCE_SUFFIXES = ("/", ".py", ".js", ".css", ".html", ".yaml", ".md")
+
+
+def test_every_path_reference_in_sources_resolves() -> None:
+    unresolved = []
+    for pattern in _REFERENCE_GLOBS:
+        for path in sorted(ROOT.glob(pattern)):
+            if "__pycache__" in path.parts:
+                continue
+            for raw in _REFERENCE_RE.findall(path.read_text(encoding="utf-8")):
+                token = raw.rstrip(".")  # a sentence-final period is not part of the path
+                if not token.endswith(_REFERENCE_SUFFIXES):
+                    continue
+                if not (ROOT / token).exists():
+                    unresolved.append(f"{path.relative_to(ROOT)}: {token}")
+    assert not unresolved, "unresolved path references:\n" + "\n".join(sorted(set(unresolved)))

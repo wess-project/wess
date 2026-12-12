@@ -38,17 +38,20 @@ def _map_nvd_vuln(vuln: dict[str, Any], max_references: int) -> list[CveRow]:
         # entries); their description is a rejection notice.
         return []
 
+    # The API may send explicit nulls where the schema allows them; the
+    # `or []` / `or ""` idiom treats them as absent (``.get(key, default)``
+    # passes ``None`` through).
     description = ""
-    for desc in cve.get("descriptions", []):
+    for desc in cve.get("descriptions") or []:
         if desc.get("lang") == "en":
-            description = desc.get("value", "")
+            description = desc.get("value") or ""
             break
 
-    cvss_score, severity_label, cvss_vector = _pick_nvd_cvss(cve.get("metrics", {}))
-    cwe_id = _first_nvd_cwe(cve.get("weaknesses", []))
-    references = _ranked_reference_urls(cve.get("references", []), max_references)
+    cvss_score, severity_label, cvss_vector = _pick_nvd_cvss(cve.get("metrics") or {})
+    cwe_id = _first_nvd_cwe(cve.get("weaknesses") or [])
+    references = _ranked_reference_urls(cve.get("references") or [], max_references)
 
-    published = cve.get("published", "")
+    published = cve.get("published") or ""
 
     rows: list[CveRow] = []
     for (
@@ -106,9 +109,9 @@ def _extract_cpe_ranges(
     """
     results: list[tuple[str, str, str, bool, str, str, str]] = []
     seen: set[tuple[str, str, str]] = set()
-    for config in vuln.get("configurations", []):
-        for node in config.get("nodes", []):
-            for cpe in node.get("cpeMatch", []):
+    for config in vuln.get("configurations") or []:
+        for node in config.get("nodes") or []:
+            for cpe in node.get("cpeMatch") or []:
                 if not cpe.get("vulnerable", False):
                     continue
                 uri = cpe.get("cpe23Uri", "") or cpe.get("criteria", "")
