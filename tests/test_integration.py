@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import runpy
 import socket
+import sqlite3
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
+import httpx
 import pytest
 import yaml
 from helpers import make_console, make_finding
@@ -43,7 +46,7 @@ from wess.core.scanner.storage import diff_lazy_findings, probe_lazy_storage, pr
 from wess.core.scanner.storage.lazy import LAZY_MUTATION_NOTE, LAZY_WRITE_NOTE
 
 if TYPE_CHECKING:
-    from conftest import FixtureServer
+    from conftest import FixtureServer, MockHttp
 
 #: Shipped engine config snapshot for tests that read engine values directly
 #: (the lazy-storage probe below). The run_scan wrapper loads fresh instead.
@@ -87,6 +90,31 @@ def _zero_lazy_settle(monkeypatch: pytest.MonkeyPatch) -> None:
         return data
 
     monkeypatch.setattr("wess.config.loading.load_default_config_data", _fast_default_data)
+
+
+@pytest.fixture
+def wess_log_records() -> Iterator[list[str]]:
+    """Collect log messages from the whole ``wess`` logger tree.
+
+    ``setup_logging`` (invoked by the CLI tests in this module) leaves the
+    ``wess`` logger with ``propagate=False``, so root-attached ``caplog``
+    can miss these records depending on test order; a handler on the logger
+    itself always sees them.
+    """
+    records: list[str] = []
+
+    class _Collector(logging.Handler):
+        @override
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    logger = logging.getLogger("wess")
+    handler = _Collector()
+    logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
 
 
 class TestBrowserIntegration:
@@ -566,6 +594,119 @@ class TestVulnScan:
         assert "vuln_path" in text
         assert "cve_match" in text
         assert "CVE-2024-0001" in text
+
+
+class TestParallelSyncScan:
+    """docs/parallel-sync-scan.md §5: ``sync-cache`` and ``scan`` share one
+    cache DB concurrently — the cache file stays in WAL mode and a scan's
+    CVE lookups succeed while a sync-side write transaction is open."""
+
+    def test_sync_cache_leaves_db_in_wal_mode(
+        self,
+        tmp_path: Path,
+        mock_http: MockHttp,
+        write_engine_config: Callable[..., Path],
+    ) -> None:
+        """§5.1 — run ``wess sync-cache`` once, then the cache file reports
+        ``PRAGMA journal_mode`` = ``wal`` to every later connection.
+
+        A sync ``def`` test: the CLI drives the sync with ``asyncio.run``,
+        which refuses to nest inside the async tests' running event loop
+        (same reason as ``TestCliIntegration``)."""
+        from builders import nvd_page, nvd_vuln
+
+        db_path = tmp_path / "cve_cache.db"
+        write_engine_config(db_path=db_path)
+        page = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        # mock_http patched AsyncClient.__init__ in this process; the CLI's
+        # sync builds its own client, which the patch serves.
+        mock_http(handler)
+        result = runner.invoke(wess_app, ["sync-cache", "--source", "nvd"])
+        assert result.exit_code == 0, result.output
+
+        conn = sqlite3.connect(db_path)
+        try:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert conn.execute("SELECT COUNT(*) FROM server_cves").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    async def test_scan_reads_cache_while_write_transaction_is_open(
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+        write_engine_config: Callable[..., Path],
+        wess_log_records: list[str],
+    ) -> None:
+        """§5.2 — a real scan against the apache fixture completes with its
+        ``cve_match`` findings while a sync-side writer holds an open,
+        uncommitted write transaction over the whole scan: no
+        ``database is locked`` warning from either side.  Holding the
+        transaction deterministically guarantees the overlap the section
+        describes (a live concurrent sync would hit the same window)."""
+        from wess.db.models import CveDatabase, CveRow
+
+        db_path = tmp_path / "cve.db"
+        database = CveDatabase(db_path)
+        database.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "Apache HTTP Server",
+                    "2.4.0",
+                    "2.4.50",
+                    9.8,
+                    "Remote code execution via mod_cgi",
+                    "2024-01-15",
+                    "nvd",
+                    vendor="Apache",
+                    product_name="HTTP Server",
+                    severity_label="critical",
+                )
+            ]
+        )
+        database.close()
+
+        engine_data = load_engine_default_data()
+        engine_data["cache"]["db_path"] = str(db_path)
+        write_engine_config(engine_data)
+
+        # The sync-side writer: an open write transaction (uncommitted rows)
+        # spanning the entire scan, like a `sync-cache` mid-upsert.
+        writer = sqlite3.connect(db_path, timeout=30.0)
+        writer.execute("BEGIN")
+        writer.executemany(
+            "INSERT INTO server_cves (cve_id, product, source) VALUES (?, ?, ?)",
+            [(f"CVE-2025-{i:06d}", "nginx/nginx", "osv") for i in range(5000)],
+        )
+
+        cfg = make_cfg(f"{fixture_server.base_url}/apache.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        try:
+            assert code == 0
+            text = console.export_text()
+            # The scan's CVE lookups succeeded against the hot DB…
+            assert "cve_match" in text
+            assert "CVE-2024-0001" in text
+            # …without ever hitting a lock (neither the DB open nor the
+            # per-lookup paths logged one).
+            assert not [m for m in wess_log_records if "database is locked" in m]
+        finally:
+            writer.commit()
+            writer.close()
+
+        # The writer's rows committed; a fresh reader sees them.
+        reader = CveDatabase(db_path)
+        try:
+            assert len(reader.lookup_product("nginx/nginx")) == 5000
+        finally:
+            reader.close()
 
 
 class TestCookieAudit:

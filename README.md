@@ -746,6 +746,13 @@ cache's product aliases and range-checked against stored CVEs
 proceeds without CVE lookups — header and path findings are still
 emitted.
 
+The cache DB is opened in SQLite WAL mode (with a 30 s busy timeout), so
+`wess scan` can run concurrently with `wess sync-cache`: readers are
+never blocked by the sync's write transactions, and OSV dumps are
+upserted in bounded chunks. See
+[docs/parallel-sync-scan.md](docs/parallel-sync-scan.md) for the
+analysis, the measured locking behaviour, and the verification steps.
+
 Exit codes: `0` = success, `2` = configuration error (an unknown `--source`, a
 bad tuning value) or sync error.
 

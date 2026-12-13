@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import pytest
 from builders import nvd_page, nvd_vuln, nvd_vuln_multi_product
 from helpers import feed_settings, make_sync
 
@@ -192,6 +194,30 @@ class TestNvdSync:
         # The error message names the failing page and the HTTP status.
         assert "NVD sync failed on page 1 (HTTP 500)" in result.error
         assert db.count_cves() == 0
+
+    async def test_db_lock_error_becomes_source_error(
+        self, db: CveDatabase, mock_http: MockHttp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ``database is locked`` upsert (a second writer holding the
+        cache) fails the source as a clean Sync Result error with the resume
+        hint, instead of crashing through ``asyncio.gather``
+        (docs/parallel-sync-scan.md §4.3)."""
+        page = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=page)
+
+        def locked(_rows: Any) -> int:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(db, "upsert_cves", locked)
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("nvd")
+
+        assert result.error is not None
+        assert "NVD sync failed on page 1" in result.error
+        assert "database is locked" in result.error
+        assert db.get_sync_state("nvd") is None  # not stamped completed
 
     async def test_progress_callback(self, db: CveDatabase, mock_http: MockHttp) -> None:
         calls: list[tuple[str, int, int | None, bool]] = []

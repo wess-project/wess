@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import TYPE_CHECKING
 
 import httpx
+import pytest
 from builders import gh_advisory
 from helpers import make_sync
 
@@ -185,6 +187,30 @@ class TestGithubSync:
 
         assert result.error is not None
         assert "GitHub Advisory sync failed on page 1 (HTTP 500)" in result.error
+
+    async def test_db_lock_error_becomes_source_error(
+        self, db: CveDatabase, mock_http: MockHttp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ``database is locked`` upsert (a second writer holding the
+        cache) fails the source as a clean Sync Result error with the resume
+        hint, instead of crashing through ``asyncio.gather``
+        (docs/parallel-sync-scan.md §4.3)."""
+        advs = [gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0, < 4.18.0", "high", 7.5)]
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=advs)
+
+        def locked(_rows: list) -> int:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(db, "upsert_cves", locked)
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("github-advisory")
+
+        assert result.error is not None
+        assert "GitHub Advisory sync failed on page 1" in result.error
+        assert "database is locked" in result.error
+        assert db.get_sync_state("github-advisory") is None  # not stamped completed
 
     async def test_resume_from_stored_cursor(self, db: CveDatabase, mock_http: MockHttp) -> None:
         """A stored rel="next" cursor continues the run; the page counter

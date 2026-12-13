@@ -188,8 +188,23 @@ class CveDatabase:
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._path)
+        # Generous busy timeout: in WAL mode the only contention left is
+        # writer-vs-writer (two concurrent sync-cache runs), which resolves
+        # in milliseconds — the wait just has to outlast the other writer's
+        # commit.
+        self._conn = sqlite3.connect(self._path, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
+        # WAL: readers never block on the writer and the writer never blocks
+        # on readers — the one-writer/concurrent-readers profile of a cache
+        # that `wess sync-cache` writes while `wess scan` reads it (see
+        # docs/parallel-sync-scan.md).  journal_mode is a persistent file
+        # property: once set, every later connection inherits it, and an
+        # existing rollback-journal cache converts here on first open.
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        # synchronous=NORMAL is WAL-safe: a crash loses only the tail of the
+        # last transaction, and the sync's per-page checkpointing plus resume
+        # already treat a lost tail as normal.
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
         self._alias_cache: dict[str, str | None] = {}

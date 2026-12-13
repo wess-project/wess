@@ -717,3 +717,82 @@ class TestAliasBranches:
         # Three words, no matching curated/pair/package/vendor: the loop
         # runs every split and returns None.
         assert db.resolve_product("foo bar baz") is None
+
+
+class TestWalMode:
+    """WAL concurrency settings (docs/parallel-sync-scan.md §4.1).
+
+    The cache DB is written by ``wess sync-cache`` and read by ``wess
+    scan``, and the two commands may run in parallel.  In rollback-journal
+    mode an open write transaction blocks every other connection: opening
+    a second :class:`CveDatabase` *and* plain reads fail with
+    ``database is locked`` after the busy timeout.  In WAL mode readers and
+    the writer do not block each other.
+    """
+
+    def test_new_cache_opens_in_wal_mode(self, tmp_path: Path) -> None:
+        with CveDatabase(tmp_path / "cache.db") as db:
+            assert db._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+    def test_wal_mode_persists_across_reopen(self, tmp_path: Path) -> None:
+        # journal_mode is a persistent file property: a cache created (and
+        # synced) by one process stays WAL for every later connection —
+        # e.g. a scan process opening it afterwards.
+        path = tmp_path / "cache.db"
+        CveDatabase(path).close()
+        conn = sqlite3.connect(path)
+        try:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        finally:
+            conn.close()
+
+    def test_reader_not_blocked_by_open_write_transaction(self, tmp_path: Path) -> None:
+        # The parallel-run case itself: a writer holding an open (uncommitted)
+        # write transaction — a sync mid-upsert — must not stop a reader.
+        # Opening a second CveDatabase and reading from it both succeed, and
+        # the reader sees committed data with WAL snapshot isolation:
+        # uncommitted rows stay invisible until the writer commits.
+        path = tmp_path / "cache.db"
+        writer = CveDatabase(path)
+        writer.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "Apache HTTP Server",
+                    "2.4.0",
+                    "2.4.50",
+                    9.8,
+                    "RCE via mod_cgi",
+                    "2024-01-15",
+                    "nvd",
+                    vendor="Apache",
+                    product_name="HTTP Server",
+                )
+            ]
+        )
+
+        # A second connection holding an open write transaction.
+        other = sqlite3.connect(path, timeout=5.0)
+        other.execute("BEGIN")
+        other.executemany(
+            "INSERT INTO server_cves (cve_id, product, source) VALUES (?, ?, ?)",
+            [(f"CVE-2025-{i:06d}", "nginx/nginx", "osv") for i in range(5000)],
+        )
+
+        try:
+            # Opening a reader while the write transaction is open must not
+            # fail with "database is locked"…
+            with CveDatabase(path) as reader:
+                # …and reading through it must not block either.
+                assert len(reader.lookup_cves("Apache HTTP Server", "2.4.49")) == 1
+                # Snapshot isolation: the uncommitted rows stay invisible.
+                assert reader.lookup_cves("nginx/nginx", "1.19.0") == []
+
+            other.commit()
+            with CveDatabase(path) as reader_after:
+                # After the commit a fresh reader sees the rows.
+                assert len(reader_after.lookup_product("nginx/nginx")) == 5000
+        finally:
+            other.rollback()
+            other.close()
+            writer.close()

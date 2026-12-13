@@ -47,6 +47,7 @@ import contextlib
 import json
 import logging
 import re
+import sqlite3
 import tempfile
 import zipfile
 import zlib
@@ -147,6 +148,14 @@ SyncSource = Literal["nvd", "github-advisory", "osv", "all"]
 #: ``source`` tokens.  Callers that walk the feeds (the CLI's resume
 #: preview) iterate this tuple instead of re-typing it.
 SYNC_ORDER = ("nvd", "github-advisory", "osv")
+
+#: OSV ecosystem dumps are upserted in chunks of this many rows.  One dump
+#: can hold hundreds of thousands of records; a single transaction over all
+#: of them holds the cache DB's write lock for seconds to minutes (and an
+#: abort would roll back a journal of the same size).  Chunking bounds each
+#: write transaction; the resume checkpoint stays per-ecosystem, so a crash
+#: mid-dump still re-downloads that dump.
+OSV_UPSERT_CHUNK_ROWS = 5000
 
 
 async def _sleep(seconds: float) -> None:
@@ -469,7 +478,11 @@ class CveSync:
 
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("nvd", now, max_last_modified)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, sqlite3.Error) as exc:
+            # sqlite3.Error (e.g. "database is locked" against a second
+            # writer) fails the source cleanly like any other feed error:
+            # a Sync Result error row plus the resume hint, instead of a
+            # crash escaping through asyncio.gather.
             result.error = _page_failure("NVD", page, exc)
         return result
 
@@ -559,7 +572,7 @@ class CveSync:
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("github-advisory", now)
             self._db.clear_resume_point("github-advisory")
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, sqlite3.Error) as exc:
             result.error = _page_failure("GitHub Advisory", page, exc)
         return result
 
@@ -605,7 +618,10 @@ class CveSync:
                 fetched, rows = await self._sync_osv_ecosystem(client, ecosystem)
                 result.fetched += fetched
                 if rows:
-                    result.inserted += self._db.upsert_cves(rows)
+                    # Chunked so one ecosystem dump is never a single
+                    # multi-second write transaction (OSV_UPSERT_CHUNK_ROWS).
+                    for i in range(0, len(rows), OSV_UPSERT_CHUNK_ROWS):
+                        result.inserted += self._db.upsert_cves(rows[i : i + OSV_UPSERT_CHUNK_ROWS])
                 result.rows.extend(rows)
                 result.pages += 1
                 # Checkpoint after every successfully upserted ecosystem so
@@ -619,7 +635,7 @@ class CveSync:
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("osv", now)
             self._db.clear_resume_point("osv")
-        except (httpx.HTTPError, zipfile.BadZipFile, OSError) as exc:
+        except (httpx.HTTPError, zipfile.BadZipFile, OSError, sqlite3.Error) as exc:
             result.error = _page_failure("OSV", page, exc)
         return result
 

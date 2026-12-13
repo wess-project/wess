@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import zipfile
 from typing import TYPE_CHECKING, Any
 
@@ -13,7 +14,7 @@ from builders import osv_record, osv_zip
 from helpers import SYNC_CAP, feed_settings, make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync.base import _humanize_wait
+from wess.db.sync.base import OSV_UPSERT_CHUNK_ROWS, _humanize_wait
 from wess.db.sync.osv import map_osv_vuln
 from wess.db.sync.parsing import _first_osv_cwe, _osv_range_bounds, _osv_reference_urls
 
@@ -377,6 +378,61 @@ class TestOsvSync:
         assert result.error is not None
         assert "OSV sync failed on page 1" in result.error
         assert "File is not a zip file" in result.error
+
+    async def test_large_ecosystem_upserted_in_chunks(
+        self, db: CveDatabase, mock_http: MockHttp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A dump larger than the chunk bound is upserted in bounded
+        transactions — one ecosystem is never a single write transaction
+        spanning all its rows (docs/parallel-sync-scan.md §4.2)."""
+        total = OSV_UPSERT_CHUNK_ROWS * 2 + 123
+        records = [osv_record(f"PYSEC-2024-{i:06d}") for i in range(total)]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=osv_zip(*records))
+
+        batch_sizes: list[int] = []
+        real_upsert = db.upsert_cves
+
+        def spy(rows: list[Any]) -> int:
+            batch_sizes.append(len(rows))
+            return real_upsert(rows)
+
+        monkeypatch.setattr(db, "upsert_cves", spy)
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.inserted == total
+        assert batch_sizes == [OSV_UPSERT_CHUNK_ROWS, OSV_UPSERT_CHUNK_ROWS, 123]
+        assert db.count_cves() == total
+
+    async def test_db_lock_error_becomes_source_error(
+        self, db: CveDatabase, mock_http: MockHttp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A ``database is locked`` upsert (a second writer holding the
+        cache) fails the source as a clean Sync Result error with the resume
+        hint, instead of crashing through ``asyncio.gather``
+        (docs/parallel-sync-scan.md §4.3)."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url).endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=osv_zip(osv_record()))
+
+        def locked(_rows: list[Any]) -> int:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(db, "upsert_cves", locked)
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is not None
+        assert "OSV sync failed on page 1" in result.error
+        assert "database is locked" in result.error
+        assert db.get_sync_state("osv") is None  # not stamped completed
 
     async def test_429_on_zip_retries_then_succeeds(self, db: CveDatabase, mock_http: MockHttp) -> None:
         calls = {"n": 0}
