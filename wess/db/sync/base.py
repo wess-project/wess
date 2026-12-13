@@ -50,10 +50,11 @@ import re
 import tempfile
 import zipfile
 import zlib
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import quote
 
 import httpx
@@ -169,6 +170,62 @@ class SyncResult:
     error: str | None = None
     pages: int = 0
     rows: list[CveRow] = field(default_factory=list, repr=False)
+
+
+#: The sink result type of :meth:`CveSync._fetch`.
+T = TypeVar("T")
+
+
+async def _json_body(resp: httpx.Response) -> Any:
+    """Sink for :meth:`CveSync._fetch`: the parsed JSON body."""
+    return resp.json()
+
+
+async def _json_and_link(resp: httpx.Response) -> tuple[Any, str]:
+    """Sink for :meth:`CveSync._fetch`: GitHub's paged JSON body plus the
+    raw ``Link`` header (its pagination token)."""
+    return resp.json(), resp.headers.get("Link", "")
+
+
+async def _ecosystem_lines(resp: httpx.Response) -> list[str]:
+    """Sink for :meth:`CveSync._fetch`: the OSV ecosystem listing, with
+    blank lines dropped and the result sorted so page numbering — and the
+    resume checkpoint — is deterministic across runs."""
+    return sorted(name.strip() for name in resp.text.splitlines() if name.strip())
+
+
+def _stream_to(dest: Path) -> Callable[[httpx.Response], Awaitable[None]]:
+    """Sink factory for :meth:`CveSync._fetch`: stream the response body
+    into *dest*, truncating it on every attempt."""
+
+    async def sink(resp: httpx.Response) -> None:
+        with dest.open("wb") as fh:
+            async for chunk in resp.aiter_bytes():
+                fh.write(chunk)
+
+    return sink
+
+
+def _page_failure(source: str, page: int, exc: Exception) -> str:
+    """Log a page-level feed failure and return its ``SyncResult.error`` message.
+
+    One copy for the three feeds: the HTTP status suffix (when the failure
+    carries one), the failing page — or, for *page* 0, the pre-page phase
+    (OSV's ecosystem list) — and the resume hint.
+    """
+    status = ""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = f" (HTTP {exc.response.status_code})"
+    where = f"page {page}" if page > 0 else "the ecosystem list"
+    log.warning(
+        "%s sync error on %s%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
+        source,
+        where,
+        status,
+        type(exc).__name__,
+        exc,
+    )
+    return f"{source} sync failed on {where}{status}: {exc}"
 
 
 class CveSync:
@@ -353,8 +410,7 @@ class CveSync:
                 if progress:
                     progress("nvd", page, total_results, done=False)
 
-                resp = await self._get_with_backoff(client, feed.nvd.base_url, params=params, headers=headers)
-                data = resp.json()
+                data = await self._fetch(client, feed.nvd.base_url, params=params, headers=headers, sink=_json_body)
                 if not isinstance(data, dict):
                     result.error = "NVD returned non-object JSON"
                     return result
@@ -414,17 +470,7 @@ class CveSync:
             now = datetime.now(UTC).isoformat()
             self._db.set_sync_state("nvd", now, max_last_modified)
         except httpx.HTTPError as exc:
-            status = ""
-            if isinstance(exc, httpx.HTTPStatusError):
-                status = f" (HTTP {exc.response.status_code})"
-            result.error = f"NVD sync failed on page {page}{status}: {exc}"
-            log.warning(
-                "NVD sync error on page %d%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
-                page,
-                status,
-                type(exc).__name__,
-                exc,
-            )
+            result.error = _page_failure("NVD", page, exc)
         return result
 
     # -- GitHub Advisory -------------------------------------------------------
@@ -476,8 +522,7 @@ class CveSync:
                 if progress:
                     progress("github-advisory", page, None, done=False)
 
-                resp = await self._get_with_backoff(client, next_url)
-                advisories = resp.json()
+                advisories, link_header = await self._fetch(client, next_url, sink=_json_and_link)
                 if not isinstance(advisories, list):
                     result.error = "GitHub Advisory returned unexpected JSON"
                     return result
@@ -502,7 +547,7 @@ class CveSync:
                 if progress:
                     progress("github-advisory", page, None, done=True)
 
-                next_url = parse_link_next(resp.headers.get("Link", ""))
+                next_url = parse_link_next(link_header)
                 # Checkpoint after every successfully upserted page so an
                 # interrupted run can resume from the stored cursor.  The
                 # completed page count is persisted alongside the cursor so
@@ -515,17 +560,7 @@ class CveSync:
             self._db.set_sync_state("github-advisory", now)
             self._db.clear_resume_point("github-advisory")
         except httpx.HTTPError as exc:
-            status = ""
-            if isinstance(exc, httpx.HTTPStatusError):
-                status = f" (HTTP {exc.response.status_code})"
-            result.error = f"GitHub Advisory sync failed on page {page}{status}: {exc}"
-            log.warning(
-                "GitHub Advisory sync error on page %d%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
-                page,
-                status,
-                type(exc).__name__,
-                exc,
-            )
+            result.error = _page_failure("GitHub Advisory", page, exc)
         return result
 
     # -- OSV -----------------------------------------------------------------
@@ -585,18 +620,7 @@ class CveSync:
             self._db.set_sync_state("osv", now)
             self._db.clear_resume_point("osv")
         except (httpx.HTTPError, zipfile.BadZipFile, OSError) as exc:
-            status = ""
-            if isinstance(exc, httpx.HTTPStatusError):
-                status = f" (HTTP {exc.response.status_code})"
-            where = f"page {page}" if page > 0 else "the ecosystem list"
-            result.error = f"OSV sync failed on {where}{status}: {exc}"
-            log.warning(
-                "OSV sync error on %s%s: %s: %s — re-run `wess sync-cache` to resume from the last checkpoint",
-                where,
-                status,
-                type(exc).__name__,
-                exc,
-            )
+            result.error = _page_failure("OSV", page, exc)
         return result
 
     async def _fetch_osv_ecosystems(self, client: httpx.AsyncClient) -> list[str]:
@@ -606,8 +630,7 @@ class CveSync:
         the result sorted, so page numbering — and the resume checkpoint —
         is deterministic across runs.
         """
-        resp = await self._get_with_backoff(client, f"{self._feed.osv.base_url}/ecosystems.txt")
-        return sorted(name.strip() for name in resp.text.splitlines() if name.strip())
+        return await self._fetch(client, f"{self._feed.osv.base_url}/ecosystems.txt", sink=_ecosystem_lines)
 
     async def _sync_osv_ecosystem(self, client: httpx.AsyncClient, ecosystem: str) -> tuple[int, list[CveRow]]:
         """Download one ecosystem's ``all.zip`` and map every record inside.
@@ -622,7 +645,7 @@ class CveSync:
         with tempfile.NamedTemporaryFile(prefix="wess-osv-", suffix=".zip", delete=False) as tmp:
             tmp_path = Path(tmp.name)
         try:
-            await self._stream_with_backoff(client, url, tmp_path)
+            await self._fetch(client, url, sink=_stream_to(tmp_path))
             fetched = 0
             rows: list[CveRow] = []
             with zipfile.ZipFile(tmp_path) as zf:
@@ -648,19 +671,24 @@ class CveSync:
 
     # -- HTTP helper -----------------------------------------------------------
 
-    async def _get_with_backoff(
+    async def _fetch(
         self,
         client: httpx.AsyncClient,
         url: str,
         *,
         params: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
-        """GET *url* with exponential backoff on rate-limit and 5xx responses.
+        sink: Callable[[httpx.Response], Awaitable[T]],
+    ) -> T:
+        """GET *url* with exponential backoff; *sink* consumes the response.
 
-        Returns the successful :class:`httpx.Response` (the caller parses
-        the JSON body and reads headers, e.g. GitHub's ``Link`` pagination
-        header).
+        The one fetch path for every feed call: the caller's *sink* — the
+        parsed JSON body, the body plus GitHub's ``Link`` header, the
+        ecosystem listing, or a chunk-stream to disk (the OSV dump sizes,
+        hundreds of megabytes, never sit in memory) — runs inside the
+        attempt loop on the successful response, and its result is
+        returned.  Streaming inside the loop is what lets one schedule
+        cover both the buffered and the streamed bodies.
 
         Rate-limit and server-side responses (429, any 5xx, and GitHub's
         403 carrying an exhausted-quota signal) are retried with exponential
@@ -679,69 +707,7 @@ class CveSync:
         last_error: Exception | None = None
         for attempt in range(feed.backoff_max_retries + 1):
             try:
-                resp = await client.get(url, params=params, headers=headers)
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
-                last_error = exc
-                if attempt >= feed.retry_max:
-                    raise
-                log.warning(
-                    "connection error for %s (attempt %d/%d): %s; retrying in %.1fs",
-                    url,
-                    attempt + 1,
-                    feed.retry_max,
-                    exc,
-                    retry_delay,
-                )
-                await _sleep(retry_delay)
-                retry_delay *= 2
-                continue
-            if _is_rate_limited(resp):
-                last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
-                if attempt >= feed.backoff_max_retries:
-                    break
-                indicated = _indicated_wait(resp)
-                if indicated is None:
-                    wait = backoff_delay
-                    backoff_delay *= 2
-                    note = f"backing off {_humanize_wait(wait)}"
-                else:
-                    wait, note = indicated
-                log.warning(
-                    "HTTP %d from %s (attempt %d/%d); %s",
-                    resp.status_code,
-                    url,
-                    attempt + 1,
-                    feed.backoff_max_retries,
-                    note,
-                )
-                await _sleep(wait)
-                continue
-            resp.raise_for_status()
-            return resp
-        if last_error is not None:
-            raise last_error
-        raise httpx.HTTPError("unreachable")
-
-    async def _stream_with_backoff(self, client: httpx.AsyncClient, url: str, dest: Path) -> None:
-        """GET *url* and stream the response body into the file *dest*.
-
-        Mirrors :meth:`_get_with_backoff` statement for statement — same
-        retry schedule (rate-limit/5xx: ``backoff_base_seconds`` doubling up
-        to ``backoff_max_retries``, yielding to a server-indicated wait when
-        present; connection errors: ``retry_base_delay_seconds`` doubling up
-        to ``retry_max``) — but
-        the body is streamed to disk instead of buffered in memory, which
-        the OSV dump sizes (hundreds of megabytes) require.  Each attempt
-        truncates *dest*; on exhaustion the last error is re-raised and
-        the caller deletes the partial file.
-        """
-        feed = self._feed
-        backoff_delay = feed.backoff_base_seconds
-        retry_delay = feed.retry_base_delay_seconds
-        last_error: Exception | None = None
-        for attempt in range(feed.backoff_max_retries + 1):
-            try:
-                async with client.stream("GET", url) as resp:
+                async with client.stream("GET", url, params=params, headers=headers) as resp:
                     if _is_rate_limited(resp):
                         last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
                         if attempt >= feed.backoff_max_retries:
@@ -764,9 +730,7 @@ class CveSync:
                         await _sleep(wait)
                         continue
                     resp.raise_for_status()
-                    with dest.open("wb") as fh:
-                        async for chunk in resp.aiter_bytes():
-                            fh.write(chunk)
+                    return await sink(resp)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
                 last_error = exc
                 if attempt >= feed.retry_max:
@@ -782,7 +746,6 @@ class CveSync:
                 await _sleep(retry_delay)
                 retry_delay *= 2
                 continue
-            else:
-                return
         if last_error is not None:
             raise last_error
+        raise httpx.HTTPError("unreachable")
