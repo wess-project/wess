@@ -13,27 +13,26 @@ from typing import Any
 from wess.db.models import CveRow
 from wess.db.sync.parsing import _first_osv_cwe, _osv_range_bounds, _osv_reference_urls, _severity_to_score
 
-#: OSV ``details`` blocks run to several KB of markdown per record; the cache
-#: stores them as the description, so the fallback is capped here (references
-#: already are, via ``max_feed_references``).  The ``summary`` fallback is a
-#: one-liner by spec and is never truncated.
-_DETAILS_CAP = 4096
 
-
-def _osv_description(rec: dict[str, Any]) -> str:
-    """``summary`` when present, else the ``details`` block capped at :data:`_DETAILS_CAP`."""
+def _osv_description(rec: dict[str, Any], details_cap: int) -> str:
+    """``summary`` when present, else the ``details`` block capped at
+    *details_cap* (``cache.sync.osv.details_cap``).  OSV ``details`` blocks
+    run to several KB of markdown per record and the cache stores them as
+    the description, so the fallback is capped (references already are, via
+    ``max_feed_references``).  The ``summary`` fallback is a one-liner by
+    spec and is never truncated."""
     summary = rec.get("summary")
     if isinstance(summary, str) and summary:
         return summary
     details = rec.get("details")
     if isinstance(details, str) and details:
-        if len(details) <= _DETAILS_CAP:
+        if len(details) <= details_cap:
             return details
-        return details[: _DETAILS_CAP - 1] + "…"
+        return details[: details_cap - 1] + "…"
     return ""
 
 
-def map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
+def map_osv_vuln(rec: dict[str, Any], max_references: int, details_cap: int) -> list[CveRow]:
     """Map one OSV record (a ``.json`` member of an ecosystem dump) to rows.
 
     One row per ``affected`` entry whose package name and version-shaped
@@ -100,7 +99,7 @@ def map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
 
     cwe_id = _first_osv_cwe(db_specific)
     references = _osv_reference_urls(rec.get("references") or [], max_references)
-    description = _osv_description(rec)
+    description = _osv_description(rec, details_cap)
     published = rec.get("published") or rec.get("modified") or ""
 
     rows: list[CveRow] = []

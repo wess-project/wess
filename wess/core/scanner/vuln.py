@@ -58,22 +58,6 @@ _PAREN_RE = re.compile(r"([A-Za-z][\w.-]*)\((\d+\.\d+[\w.]*)\)")
 #: Any dotted version, for headers whose *name* identifies the product.
 _VERSION_RE = re.compile(r"\d+\.\d+[\w.]*")
 
-#: Header names (lowercased) that identify a specific product, mapped to
-#: the product token their version refers to.  These headers carry only
-#: a bare version, or a version that does not match the product name
-#: inside the value, so the header name - not the value - picks the
-#: product.  X-AspNet-Version / X-AspNetMvc-Version are deliberately
-#: absent: the ASP.NET version they report is not the IIS version, so
-#: range-checking it would yield wrong CVE sets.
-_HEADER_PRODUCTS: dict[str, str] = {
-    "x-jenkins": "Jenkins",
-    "x-php-version": "PHP",
-    "x-owa-version": "Microsoft-OWA",
-    "microsoftsharepointteamservices": "Microsoft-SharePoint",
-    "liferay-portal": "Liferay-Portal",
-    "x-cf-powered-by": "Adobe ColdFusion",
-}
-
 
 @dataclass(frozen=True)
 class _Fingerprint:
@@ -259,7 +243,7 @@ class VulnMatcher:
                     if value is None:
                         continue
                     values = [value]
-                mapped = _HEADER_PRODUCTS.get(header_name.lower())
+                mapped = self._config.header_products.get(header_name.lower())
                 for value in values:
                     if mapped is not None:
                         # The header name identifies the product; the

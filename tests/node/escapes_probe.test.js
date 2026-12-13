@@ -40,6 +40,9 @@ const patterns = {
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    entropyStrongMargin: 1.5,
+    gatedConfidence: [0.6, 0.8],
+    opaqueConfidence: [0.4, 0.6],
     previewLimit: 80,
 };
 

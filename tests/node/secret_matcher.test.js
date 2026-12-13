@@ -19,6 +19,9 @@ const defaultPatterns = {
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    entropyStrongMargin: 1.5,
+    gatedConfidence: [0.6, 0.8],
+    opaqueConfidence: [0.4, 0.6],
     previewLimit: 80,
 };
 
@@ -120,7 +123,7 @@ test('high-entropy value under non-secret key produces opaque finding', () => {
 
 test('entropy confidence scales with H: the strong bucket takes the tier ceiling', () => {
     const m = buildMatcher(defaultPatterns);
-    // 50 distinct characters: H ≈ 5.64, at or above threshold + 1.5.
+    // 50 distinct characters: H ≈ 5.64, at or above threshold + the strong margin.
     const strong = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345';
     const ent = m.entropy(strong);
     assert.ok(ent >= 4.0 + 1.5, `expected entropy >= 5.5, got ${ent}`);
@@ -218,6 +221,9 @@ test('(?i) prefix is translated to case-insensitive flag', () => {
         exclusions: [],
         entropyThreshold: 4.0,
         entropyMinLength: 16,
+        entropyStrongMargin: 1.5,
+        gatedConfidence: [0.6, 0.8],
+        opaqueConfidence: [0.4, 0.6],
         previewLimit: 80,
     });
     const findings = m.matchRecord('password', 'x', 'string', 0);
@@ -232,6 +238,9 @@ test('invalid pattern is skipped without crashing', () => {
         exclusions: [],
         entropyThreshold: 4.0,
         entropyMinLength: 16,
+        entropyStrongMargin: 1.5,
+        gatedConfidence: [0.6, 0.8],
+        opaqueConfidence: [0.4, 0.6],
         previewLimit: 80,
     });
     // Should not throw; no key findings

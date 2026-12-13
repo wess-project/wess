@@ -20,7 +20,7 @@
 //     observation for the wildcard usage.
 //
 // Only matched findings and the deterministic observations cross the IPC
-// boundary (values appear as <= 80-char previews), mirroring the walker's
+// boundary (values appear as <= previewLimit-char previews), mirroring the walker's
 // privacy invariant.  The probe is read-only in the strictest sense: the
 // recordings are the page's own past calls — it never sends, posts,
 // listens, or changes anything.

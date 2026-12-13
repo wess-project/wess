@@ -2,7 +2,7 @@
 // system — navigator.storage.getDirectory() roots a recursive walk,
 // bounded by an entry budget and a depth cap — and runs the secret
 // matcher over the content of text-ish files read under a byte cap. Only
-// matched findings cross the IPC boundary (values appear as <= 80-char
+// matched findings cross the IPC boundary (values appear as <= previewLimit-char
 // previews), mirroring the walker's privacy invariant. The probe is
 // read-only: it never writes, removes or renames anything.
 //

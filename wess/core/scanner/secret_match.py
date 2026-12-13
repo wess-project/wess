@@ -5,7 +5,7 @@ The JS walker matches inside the browser (``secret_matcher.js``, spliced by
 Python (``context.cookies()``), so it needs the same engine here.  This
 module is that engine: a direct Python mirror of ``secret_matcher.js`` —
 identical ``(?i)``-flag handling, tiers, severities, confidences, detail
-wording, normalization views, and the ≤ 80-char preview policy — so a
+wording, normalization views, and the ``preview_limit`` preview policy — so a
 secret matches alike wherever it sits.  (Pattern syntax is validated as
 JS-compatible at config load; a pattern Python's ``re`` still cannot
 compile is skipped with a debug log rather than failing the audit,
@@ -56,25 +56,6 @@ _BAD_PERCENT_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _B64_STANDARD = re.compile(r"([A-Za-z0-9+/]+)={0,2}")
 _B64_URLSAFE = re.compile(r"([A-Za-z0-9_-]+)={0,2}")
 
-#: Entropy confidence buckets — engine constants, not config knobs; mirrors
-#: ``secret_matcher.js``.  An entropy finding at or above
-#: ``entropy_threshold + _ENTROPY_STRONG_MARGIN`` carries its tier's ceiling
-#: confidence; below the margin, the floor.  Gated (credential-shaped key)
-#: buckets sit at or above the opaque (any key) ones at equal H, and the
-#: severity-dominant ordering keeps cross-tier ranking intact regardless.
-#: Two coarse buckets keep the numbers ordinal — the detail already prints
-#: H, so the score reads as a function of the evidence.
-_ENTROPY_STRONG_MARGIN = 1.5
-_GATED_CONFIDENCE = (0.6, 0.8)
-_OPAQUE_CONFIDENCE = (0.4, 0.6)
-
-
-def _entropy_confidence(entropy: float, threshold: float, *, gated: bool) -> float:
-    """The confidence bucket for an entropy finding: the tier ceiling at or
-    above ``threshold + _ENTROPY_STRONG_MARGIN``, the floor below."""
-    floor, ceiling = _GATED_CONFIDENCE if gated else _OPAQUE_CONFIDENCE
-    return ceiling if entropy >= threshold + _ENTROPY_STRONG_MARGIN else floor
-
 
 def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
     """The browser-IPC wire format ``buildMatcher()`` in ``secret_matcher.js``
@@ -88,6 +69,9 @@ def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
         "exclusions": list(secrets.exclusions),
         "entropyThreshold": secrets.entropy_threshold,
         "entropyMinLength": secrets.entropy_min_length,
+        "entropyStrongMargin": secrets.entropy_strong_margin,
+        "gatedConfidence": list(secrets.gated_confidence),
+        "opaqueConfidence": list(secrets.opaque_confidence),
         "previewLimit": secrets.preview_limit,
     }
 
@@ -305,6 +289,9 @@ class SecretMatcher:
         self._exclusion_re = _compile(secrets.exclusions)
         self._entropy_threshold = secrets.entropy_threshold
         self._entropy_min_length = secrets.entropy_min_length
+        self._strong_margin = secrets.entropy_strong_margin
+        self._gated_confidence = secrets.gated_confidence
+        self._opaque_confidence = secrets.opaque_confidence
         self._preview_limit = secrets.preview_limit
 
     @staticmethod
@@ -322,6 +309,18 @@ class SecretMatcher:
         length = len(value)
         return -sum((count / length) * math.log2(count / length) for count in freq.values())
 
+    def _entropy_confidence(self, entropy: float, *, gated: bool) -> float:
+        """The confidence bucket for an entropy finding: the tier ceiling at
+        or above ``entropy_threshold + entropy_strong_margin`` (both from the
+        ``secrets`` config), the floor below.  Gated (credential-shaped key)
+        buckets sit at or above the opaque (any key) ones at equal H, and the
+        severity-dominant ordering keeps cross-tier ranking intact regardless.
+        Two coarse buckets keep the numbers ordinal — the detail already
+        prints H, so the score reads as a function of the evidence.  Mirrors
+        ``entropyConfidence`` in ``secret_matcher.js``."""
+        floor, ceiling = self._gated_confidence if gated else self._opaque_confidence
+        return ceiling if entropy >= self._entropy_threshold + self._strong_margin else floor
+
     def key_matches(self, key: str) -> bool:
         """Whether *key* matches any key pattern (the gated entropy tier's gate, reused by the cookie audit)."""
         return any(compiled.regex.search(key) for compiled in self._key_re)
@@ -335,7 +334,7 @@ class SecretMatcher:
         high-entropy under a credential-like key (high), or an opaque
         token-shaped high-entropy value under any other key (medium) — each
         tier's confidence scales with the measured entropy in two coarse
-        buckets around ``entropy_threshold + 1.5``.  A
+        buckets around ``entropy_threshold + entropy_strong_margin``.  A
         view matching a ``placeholder_patterns`` entry — a vendor-documented
         dummy — is demoted to ``secret_placeholder`` (info, 0.3) and never
         feeds the value or entropy tiers.  A pair can hit several tiers, like
@@ -404,7 +403,7 @@ class SecretMatcher:
                     SecretMatch(
                         finding_type="secret_value",
                         severity="high",
-                        confidence=_entropy_confidence(entropy, self._entropy_threshold, gated=True),
+                        confidence=self._entropy_confidence(entropy, gated=True),
                         detail=f"High-entropy value (H={entropy:.2f}) under key '{key}'",
                         value_preview=view[: self._preview_limit],
                         matched_pattern="entropy",
@@ -416,7 +415,7 @@ class SecretMatcher:
                     SecretMatch(
                         finding_type="secret_value",
                         severity="medium",
-                        confidence=_entropy_confidence(entropy, self._entropy_threshold, gated=False),
+                        confidence=self._entropy_confidence(entropy, gated=False),
                         detail=f"Opaque high-entropy value (H={entropy:.2f}) under key '{key}'",
                         value_preview=view[: self._preview_limit],
                         matched_pattern="entropy_opaque",

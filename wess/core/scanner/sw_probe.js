@@ -6,7 +6,7 @@
 // hanging off the registrations (registration.pushManager.getSubscription()):
 // the endpoint — a bearer-like URL carrying the subscription token — and
 // whether a VAPID applicationServerKey was supplied. Only enumerated facts
-// and matched findings cross the IPC boundary (values appear as <= 80-char
+// and matched findings cross the IPC boundary (values appear as <= previewLimit-char
 // previews), mirroring the walker's privacy invariant. The probe is
 // read-only: it never registers, unregisters, updates or subscribes.
 //

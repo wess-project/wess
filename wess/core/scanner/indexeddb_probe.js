@@ -2,7 +2,7 @@
 // the calling frame's own context and runs the secret matcher over record
 // keys, record values, Blob/File payloads (under a byte cap) and stored
 // CryptoKey objects. Only matched findings cross the IPC boundary (values
-// appear as <= 80-char previews), mirroring the walker's privacy invariant.
+// appear as <= previewLimit-char previews), mirroring the walker's privacy invariant.
 // The probe is read-only: it never writes, puts, deletes or clears anything.
 //
 // The matcher body (secret_matcher.js) is spliced in at the sole marker in

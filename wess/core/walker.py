@@ -7,7 +7,7 @@ probe asset, node-tested by ``tests/node/walker.test.js``; the matcher
 source (``secret_matcher.js``) is spliced into it through the shared
 splice contract (:mod:`wess.core.scanner.probe_assets`), so the two stay
 in sync automatically. Only matched Finding objects (value truncated to
-<=80 chars) cross the IPC boundary; non-matching values never leave the
+<= preview_limit chars) cross the IPC boundary; non-matching values never leave the
 browser.
 
 Shadow-root penetration (``follow_shadow_dom``) covers both halves of a

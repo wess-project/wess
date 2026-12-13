@@ -36,6 +36,7 @@ cache:
       # a large file (the public bucket is unthrottled — the pause keeps the
       # bulk transfer polite).
       sleep_seconds: 1.0
+      details_cap: 4096      # OSV "details" markdown fallback stored per record; longer blocks are truncated with an ellipsis
 
     # Shared retry schedules.  Rate-limit/server-side responses (429, 5xx,
     # GitHub's quota-signal 403): the delay starts here and doubles per

@@ -660,7 +660,7 @@ class CveSync:
                     if not isinstance(rec, dict):
                         continue
                     fetched += 1
-                    rows.extend(map_osv_vuln(rec, self._max_feed_references))
+                    rows.extend(map_osv_vuln(rec, self._max_feed_references, self._feed.osv.details_cap))
             return fetched, rows
         finally:
             # Deliberately synchronous: an awaited offload here could be skipped by

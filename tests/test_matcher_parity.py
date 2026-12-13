@@ -48,7 +48,7 @@ RAW_KEYS = sorted(RawFinding.__annotations__)
 FRAME_FIELDS = {"location", "source"}
 
 #: 50 distinct characters: H ≈ 5.64, at or above the shipped threshold +
-#: 1.5 — the strong entropy bucket on both tiers.
+#: strong margin — the strong entropy bucket on both tiers.
 STRONG = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345"
 
 #: The shipped AKIA example key, base64url-wrapped: the value tier must

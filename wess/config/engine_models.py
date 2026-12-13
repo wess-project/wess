@@ -24,7 +24,7 @@ import re as _re
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from wess.config.user_models import ScanConfig
 from wess.config.vocabulary import SEVERITY_LEVELS
@@ -99,6 +99,11 @@ class SecretPatterns(BaseModel):
 
     ``preview_limit`` is the value-preview cap: only that many leading
     characters of a matched value reach a finding — in both languages.
+
+    ``entropy_strong_margin`` and the two ``*_confidence`` pairs are the
+    entropy tiers' scoring policy: a finding at or above
+    ``entropy_threshold + entropy_strong_margin`` carries its tier's
+    ceiling confidence (the pair's second element), below it the floor.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -108,6 +113,9 @@ class SecretPatterns(BaseModel):
     placeholder_patterns: list[str]
     entropy_threshold: float = Field(gt=0.0, le=8.0)
     entropy_min_length: int = Field(gt=0)
+    entropy_strong_margin: float = Field(gt=0.0)
+    gated_confidence: tuple[float, float]
+    opaque_confidence: tuple[float, float]
     preview_limit: int = Field(gt=0)
     exclusions: list[str]
 
@@ -117,6 +125,14 @@ class SecretPatterns(BaseModel):
         for pattern in patterns:
             validate_js_pattern(pattern, info.field_name)
         return patterns
+
+    @model_validator(mode="after")
+    def _validate_confidence_pairs(self) -> SecretPatterns:
+        for name in ("gated_confidence", "opaque_confidence"):
+            floor, ceiling = getattr(self, name)
+            if not 0.0 <= floor <= ceiling <= 1.0:
+                raise ValueError(f"{name} must be [floor, ceiling] within 0..1, floor <= ceiling")
+        return self
 
 
 class ProbeLimits(BaseModel):
@@ -166,8 +182,10 @@ class NetworkEngine(BaseModel):
 
     The passive network layer's engine data: the response header names
     fingerprinted for product/version leaks (``vuln_header`` findings), the
-    sensitive-path regexes a request URL is matched against (``vuln_path``
-    findings), the body-preview byte cap, and the Content-Type gating that
+    header-name→product map for headers whose name — not their value —
+    picks the product (``header_products``), the sensitive-path regexes a
+    request URL is matched against (``vuln_path`` findings), the body-preview
+    byte cap, and the Content-Type gating that
     records a captured response whose type matches as a binary placeholder
     instead of decoding it as text (prefixes match the type before any ``;``
     parameter; exact matches are the whole type).  Maintainer-managed data,
@@ -177,6 +195,7 @@ class NetworkEngine(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     fingerprint_headers: list[str]
+    header_products: dict[str, str]
     suspicious_paths: list[str]
     capture_body_preview_bytes: int = Field(gt=0)
     binary_content_type_prefixes: list[str]
@@ -377,6 +396,10 @@ class OsvFeedSettings(BaseModel):
 
     # Sleep between ecosystem-dump downloads (each dump is a large file).
     sleep_seconds: float = Field(ge=0)
+
+    # OSV "details" markdown fallback cap: blocks longer than this are
+    # truncated with an ellipsis before they reach the cache.
+    details_cap: int = Field(gt=0)
 
 
 class SyncFeedSettings(BaseModel):

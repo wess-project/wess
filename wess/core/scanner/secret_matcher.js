@@ -39,7 +39,7 @@ const TOKEN_SHAPE = /^[A-Za-z0-9_+/=-]+$/;
 
 function buildMatcher(config) {
     // Every pattern value comes from wess/config/engine/secrets.yaml (secrets:)
-    // and the Python bridge (core/walker.py) always supplies all seven, so
+    // and the Python bridge (core/walker.py) always supplies all ten, so
     // nothing is defaulted here: a second copy of those numbers would be free
     // to drift from the shipped config.
     const {
@@ -49,6 +49,9 @@ function buildMatcher(config) {
         exclusions,
         entropyThreshold,
         entropyMinLength,
+        entropyStrongMargin,
+        gatedConfidence,
+        opaqueConfidence,
         previewLimit,
     } = config ?? {};
     const missing = Object.entries({
@@ -58,6 +61,9 @@ function buildMatcher(config) {
         exclusions,
         entropyThreshold,
         entropyMinLength,
+        entropyStrongMargin,
+        gatedConfidence,
+        opaqueConfidence,
         previewLimit,
     })
         .filter(([, value]) => value === undefined)
@@ -103,17 +109,17 @@ function buildMatcher(config) {
     }
 
     // Entropy confidence buckets: at or above threshold + margin the tier
-    // carries its ceiling confidence, below it the floor.  Gated (key
+    // carries its ceiling confidence, below it the floor.  The margin and
+    // the [floor, ceiling] pairs come from the secrets config.  Gated (key
     // matches a key pattern) buckets sit at or above the opaque (any key)
     // ones at equal H; the severity-dominant ordering keeps cross-tier
     // ranking intact regardless.  Two coarse buckets keep the numbers
     // ordinal — the detail already prints H, so the score reads as a
     // function of the evidence.  Mirrors ``_entropy_confidence`` in
     // secret_match.py.
-    const ENTROPY_STRONG_MARGIN = 1.5;
     function entropyConfidence(e, gated) {
-        const [floor, ceiling] = gated ? [0.6, 0.8] : [0.4, 0.6];
-        return e >= entropyThreshold + ENTROPY_STRONG_MARGIN ? ceiling : floor;
+        const [floor, ceiling] = gated ? gatedConfidence : opaqueConfidence;
+        return e >= entropyThreshold + entropyStrongMargin ? ceiling : floor;
     }
 
     // --- normalization -------------------------------------------------
@@ -386,7 +392,7 @@ function buildMatcher(config) {
     // (a NumericDate number in the past; medium, 0.7), and sensitive claims
     // (top-level payload names matching the key patterns; medium, 0.7).  A
     // well-formed token with none of the signals is not a finding.  The
-    // token itself is the value preview (<= 80 chars), the same policy as
+    // token itself is the value preview (<= previewLimit chars), the same policy as
     // every other tier.  Exclusions win first, on the raw value, like
     // matchRecord.  The Python mirror is SecretMatcher.analyze_jwt in
     // core/scanner/secret_match.py.

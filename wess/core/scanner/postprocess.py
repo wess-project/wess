@@ -13,7 +13,7 @@ cookie, the same token riding an Authorization header).  This module folds
   best-evidenced member (most severe, ties to higher confidence), the
   folded finding carries the group's highest confidence, and the other
   members are named in the keeper's detail as cross-references.  The
-  preview IS the fingerprint — the ≤ 80-char value
+  preview IS the fingerprint — the ≤ preview_limit-char value
   prefix the privacy policy already allows to cross the IPC boundary — so
   dedup needs no hash of the full value and nothing extra leaves the browser.
 - :func:`correlate_findings` — a stored value's preview that also appears in

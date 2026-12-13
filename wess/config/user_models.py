@@ -235,6 +235,12 @@ class ScanConfig(BaseModel):
     headless: bool
     output_dir: Path
     user_agent: str = Field(min_length=1)
+
+    #: Browser viewport in px — the rendering half of the browser identity
+    #: (``user_agent``, ``headless``).
+    viewport_width: int = Field(gt=0)
+    viewport_height: int = Field(gt=0)
+
     walker: WalkerConfig
     storage: StorageConfig
 

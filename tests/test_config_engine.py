@@ -29,6 +29,7 @@ class TestEngineConfig:
         assert engine.probe_limits.max_blob_bytes > 0
         assert engine.sync.max_feed_references > 0
         assert engine.network.fingerprint_headers
+        assert engine.network.header_products
         assert engine.network.suspicious_paths
         assert engine.network.capture_body_preview_bytes > 0
         assert engine.network.binary_content_type_prefixes
@@ -40,6 +41,7 @@ class TestEngineConfig:
         assert engine.risk_mapping.default
         assert engine.cache.sync_timeout_seconds > 0
         assert engine.cache.sync.nvd.page_size > 0
+        assert engine.cache.sync.osv.details_cap > 0
 
     def test_shipped_secrets_patterns(self) -> None:
         # The secret-detection table lives in the engine config now (it moved out of
@@ -48,6 +50,9 @@ class TestEngineConfig:
         secrets = load_engine_config().secrets
         assert secrets.entropy_threshold == 4.0
         assert secrets.entropy_min_length == 16
+        assert secrets.entropy_strong_margin == 1.5
+        assert secrets.gated_confidence == (0.6, 0.8)
+        assert secrets.opaque_confidence == (0.4, 0.6)
         assert secrets.preview_limit == 80
         assert secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
         assert secrets.value_patterns == [

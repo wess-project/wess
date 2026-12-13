@@ -17,7 +17,6 @@ from wess.core.scanner.secret_match import (
     MAX_VIEWS,
     SecretMatcher,
     _collect_json_leaves,
-    _entropy_confidence,
     _json_views,
     _normalized_views,
     _percent_decode,
@@ -93,25 +92,31 @@ class TestSecretMatcher:
         assert SecretMatcher(make_secrets()).match("buildId", url) == []
 
     def test_entropy_confidence_scales_with_h(self) -> None:
-        # 50 distinct characters: H ≈ 5.64 — at or above threshold + 1.5,
+        # 50 distinct characters: H ≈ 5.64 — at or above threshold + margin,
         # the strong bucket.  The gated tier takes its ceiling; the opaque
         # tier takes its own ceiling.
+        secrets = make_secrets()
         strong = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345"
-        matcher = SecretMatcher(make_secrets())
+        matcher = SecretMatcher(secrets)
         gated = [m for m in matcher.match("auth_token", strong) if m.matched_pattern == "entropy"]
-        assert [(m.severity, m.confidence) for m in gated] == [("high", 0.8)]
+        assert [(m.severity, m.confidence) for m in gated] == [("high", secrets.gated_confidence[1])]
         opaque = [m for m in matcher.match("buildId", strong) if m.matched_pattern == "entropy_opaque"]
-        assert [(m.severity, m.confidence) for m in opaque] == [("medium", 0.6)]
+        assert [(m.severity, m.confidence) for m in opaque] == [("medium", secrets.opaque_confidence[1])]
 
     def test_entropy_bucket_boundary_is_inclusive(self) -> None:
         # At exactly threshold + margin the tier takes its ceiling; a hair
         # below takes the floor.  The bucket gradient is the one confidence
         # signal computed from evidence (H), so its boundary semantics are
         # part of the scoring contract.
-        assert _entropy_confidence(5.5, 4.0, gated=True) == 0.8
-        assert _entropy_confidence(5.499999, 4.0, gated=True) == 0.6
-        assert _entropy_confidence(5.5, 4.0, gated=False) == 0.6
-        assert _entropy_confidence(5.499999, 4.0, gated=False) == 0.4
+        secrets = make_secrets()
+        matcher = SecretMatcher(secrets)
+        at = secrets.entropy_threshold + secrets.entropy_strong_margin
+        g_floor, g_ceiling = secrets.gated_confidence
+        o_floor, o_ceiling = secrets.opaque_confidence
+        assert matcher._entropy_confidence(at, gated=True) == g_ceiling
+        assert matcher._entropy_confidence(at - 1e-9, gated=True) == g_floor
+        assert matcher._entropy_confidence(at, gated=False) == o_ceiling
+        assert matcher._entropy_confidence(at - 1e-9, gated=False) == o_floor
 
     def test_encoded_secret_found_via_base64_view(self) -> None:
         blob = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()

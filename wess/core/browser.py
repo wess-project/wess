@@ -51,7 +51,7 @@ class BrowserController:
         self._browser = await self._playwright.chromium.launch(headless=config.headless)
         self._context = await self._browser.new_context(
             user_agent=config.user_agent,
-            viewport={"width": 1920, "height": 1080},
+            viewport={"width": config.viewport_width, "height": config.viewport_height},
         )
         self._page = await self._context.new_page()
         self._page.set_default_timeout(config.timeout_seconds * 1000)

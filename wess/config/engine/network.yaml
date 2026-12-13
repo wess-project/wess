@@ -18,6 +18,19 @@ network:
     - Liferay-Portal
     - X-CF-Powered-By
     - X-Turbo-Powered-By
+  header_products:
+    # Headers whose *name* (lowercased) picks the product token their version
+    # refers to: these carry only a bare version, or a version that does not
+    # match the product name inside the value.  X-AspNet-Version /
+    # X-AspNetMvc-Version are deliberately absent: the ASP.NET version they
+    # report is not the IIS version, so range-checking it would yield wrong
+    # CVE sets.
+    x-jenkins: Jenkins
+    x-php-version: PHP
+    x-owa-version: Microsoft-OWA
+    microsoftsharepointteamservices: Microsoft-SharePoint
+    liferay-portal: Liferay-Portal
+    x-cf-powered-by: Adobe ColdFusion
   suspicious_paths:
     - "/\\.env"
     - "/\\.git"

@@ -946,7 +946,7 @@ Constraints enforced per field:
    origin's storage — reporting `localStorage:<key>` /
    `sessionStorage:<key>` findings (an `@<origin>` suffix labels findings
    from frames whose origin differs from the page's). Only matched
-   findings cross the IPC boundary, values only as ≤ 80-char previews, and
+   findings cross the IPC boundary, values only as previews capped at `secrets.preview_limit` chars, and
    each store is capped at 256 keys per frame — over the cap, the run logs
    truncation rather than silently dropping keys. **IndexedDB** next: the
    same read-only discipline extends to databases — a bounded cursor walk
@@ -981,7 +981,7 @@ Constraints enforced per field:
    and matched value-only under a 256 KiB stream cap → `sw:<script-url>`
    findings remapped to `storage_secret`; each registration's push
    subscription reported as a `push_subscription` finding at
-   `push:endpoint` (the endpoint as a ≤80-char preview, VAPID
+   `push:endpoint` (the endpoint as a preview capped at `secrets.preview_limit` chars, VAPID
    `applicationServerKey` presence noted). **Cookies** next: every
    one of them — HttpOnly ones included, via Playwright's
    `context.cookies([url])`, scoped so a script-readability claim can never
@@ -1000,7 +1000,8 @@ Constraints enforced per field:
    `__Host-`/`__Secure-` prefix violations → `cookie_flags` findings
    (medium, confidence 0.8). Each detail names provenance — *server-set*
    (the name appeared in a captured `Set-Cookie` response header) vs
-   *script-set*. Cookie values reach findings only as ≤ 80-char previews,
+   *script-set*. Cookie values reach findings only as previews capped at
+   `secrets.preview_limit` chars,
    and the audit never modifies the jar. Gated by `storage.enabled` and,
    per surface, `storage.surfaces`; `storage.cookie_check_flags` narrows
    the cookie surface to secret matching.
@@ -1078,7 +1079,7 @@ Constraints enforced per field:
    (each also needing its surface in `storage.surfaces`); the elevation and
    token and URL-query passes run under the master switch alone.
 8. **Report** — Findings are printed to the console with severity, type,
-   location, confidence, a truncated value preview (≤ 80 chars), and a
+   location, confidence, a truncated value preview (capped at `secrets.preview_limit` chars), and a
    risk description looked up from the `risk_mapping` config section by finding type.
    Findings are ranked by descending `(severity, confidence)`: the most
    severe finding wins, and confidence only breaks ties within one

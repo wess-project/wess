@@ -7,7 +7,7 @@
 // the marked line by build_walker_script() (the shared splice
 // contract lives in wess/core/scanner/probe_assets.py — the walker
 // splices the matcher only; the probe helpers belong to the frame
-// probes).  Only matched Finding objects (values truncated to <=80
+// probes).  Only matched Finding objects (values truncated to <= previewLimit
 // chars) cross the IPC boundary; non-matching values never leave the
 // browser.
 //

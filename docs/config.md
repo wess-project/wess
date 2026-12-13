@@ -58,16 +58,16 @@ indirect signals and known dummies score low.
 | Confidence | Meaning | Rules that use it |
 |---|---|---|
 | 0.9 | the finding is near-certain | a value matching a known secret format (`AKIA…`, `sk-…`, `ghp_…`, private-key blocks); an exact CVE match; an unsigned JWT (`alg=none`) |
-| 0.8 | a deterministic structural check; the strongest entropy evidence | cookie flag violations; server-header product/version fingerprints (`vuln_header`); a strong entropy signal under a credential-like key (`H ≥ entropy_threshold + 1.5`) |
+| 0.8 | a deterministic structural check; the strongest entropy evidence | cookie flag violations; server-header product/version fingerprints (`vuln_header`); a strong entropy signal under a credential-like key (`H ≥ entropy_threshold + entropy_strong_margin`) |
 | 0.7 | a strong heuristic | an expired or sensitive-claim JWT; a suspicious path hit |
-| 0.6 | a moderate heuristic | an entropy signal at its bucket edge: a barely-qualified gated hit (`H < entropy_threshold + 1.5`), or a strong opaque token (`H ≥ entropy_threshold + 1.5`) |
+| 0.6 | a moderate heuristic | an entropy signal at its bucket edge: a barely-qualified gated hit (`H < entropy_threshold + entropy_strong_margin`), or a strong opaque token (`H ≥ entropy_threshold + entropy_strong_margin`) |
 | 0.5 | a suggestive signal | a credential-bearing key name (`secret_key`); a CryptoKey object stored in IndexedDB (`storage_secret` — presence only, key material is never read) |
-| 0.4 | circumstantial evidence | a version adjacent (±1 patch) to a vulnerable CVE range; a barely-qualified opaque token (`H < entropy_threshold + 1.5`) |
+| 0.4 | circumstantial evidence | a version adjacent (±1 patch) to a vulnerable CVE range; a barely-qualified opaque token (`H < entropy_threshold + entropy_strong_margin`) |
 | 0.3 | a known dummy | a value exactly matching an engine-managed placeholder pattern — a vendor-documented example, demoted instead of reported at full confidence |
 
 Entropy confidence is the one score that scales with the evidence: the
 gated and opaque tiers each pick between a floor and a ceiling bucket at
-`entropy_threshold + 1.5` — the detail string prints `H`, so the score
+`entropy_threshold + entropy_strong_margin` — the detail string prints `H`, so the score
 reads as a function of it.  Two coarse buckets keep the numbers ordinal,
 and the severity-dominant ordering means the buckets never compete across
 tiers (gated is `high`, opaque `medium`).
@@ -113,6 +113,8 @@ non-goals, with reasons:
 | `headless` | bool | `true` | Run Chromium headless. `false` shows the browser window (useful for debugging what the walker sees). |
 | `output_dir` | path | `./reports` | Directory for non-console report files. Created if missing; must be writable. |
 | `user_agent` | str | `Wess-Audit-Tool/0.1 (+https://github.com/example/wess)` | User-Agent sent by the browser. Must be non-empty. |
+| `viewport_width` | int | `1920` | Browser viewport width in px. The rendering half of the browser identity, next to `user_agent` and `headless`; a different viewport changes what the page renders and reports. |
+| `viewport_height` | int | `1080` | Browser viewport height in px. |
 | `walker` | `WalkerConfig` | see [`walker`](#walker-walkerconfig) | In-browser JS object-graph traversal limits. |
 | `storage` | `StorageConfig` | see [`storage`](#storage-storageconfig) | Client-side storage audit (shipped surfaces: cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push, Posture, Quota inventory, and the escape surfaces). |
 | `cli` | `CliSettings` | see [`cli`](#cli-clisettings) | Defaults for the command-line options of `wess scan` and `wess sync-cache`. |
@@ -180,8 +182,8 @@ frame — including cross-origin iframes — is matched against its own
 origin's storage (a partitioned iframe sees its CHIPS bucket). Findings
 are labelled `localStorage:<key>` / `sessionStorage:<key>`, with an
 `@<origin>` suffix when the frame's origin differs from the page's. Only
-matched findings cross the IPC boundary (values appear as ≤80-char
-previews); each store is capped at 256 keys per frame, and a store over
+matched findings cross the IPC boundary (values appear as previews capped at
+``secrets.preview_limit`` chars); each store is capped at 256 keys per frame, and a store over
 the cap is reported truncated, never silently dropped.
 
 IndexedDB is probed in-browser as well: a read-only probe asset with the
@@ -241,7 +243,7 @@ under a 256 KiB stream cap (`sw:<script-url>` findings, remapped to
 `storage_secret`). The push half reads each registration's
 `registration.pushManager.getSubscription()`: an existing subscription is
 reported as a `push_subscription` finding at `push:endpoint` — the
-endpoint (a bearer-like URL) as a ≤80-char preview — noting whether a
+endpoint (a bearer-like URL) as a preview capped at ``secrets.preview_limit`` chars — noting whether a
 VAPID `applicationServerKey` was supplied. Both halves share one probe
 asset with scan flags, so deselecting one surface never leaks the other's
 data. Service Workers are a secure-context API: on plain HTTP targets
