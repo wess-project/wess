@@ -1,10 +1,11 @@
-"""Engine-only configuration models: the declared fields of ``engine.yaml``.
+"""Engine-only configuration models: the declared fields of the shipped
+engine config (``wess/config/engine/``).
 
 Maintainer-managed data — operational bounds, name lists, secret-detection
 patterns and curated knowledge — that no user ``--config`` layer or CLI flag
 can reword.  These models are deliberately NOT ``SectionModel`` subclasses: a
 section model's shipped values are a section of ``default.yaml`` (merged with
-user layers), whereas engine values are loaded once from ``engine.yaml`` by
+user layers), whereas engine values are loaded once from the engine config by
 :func:`wess.config.loading.load_engine_config` and never merged with the user
 config.  ``extra="forbid"`` still applies, and because ``engine`` is not a
 ``ScanConfig`` field a user config naming an engine key is a hard error
@@ -64,15 +65,15 @@ def validate_js_pattern(pattern: str, field: str) -> None:
         raise ValueError(f"Pattern in '{field}' is not a valid regex: {e}") from e
 
 
-# Engine configuration (engine.yaml — maintainer-managed, not user-facing)
+# Engine configuration (wess/config/engine/ — maintainer-managed, not user-facing)
 # ---------------------------------------------------------------------------
 #
 # These models describe the engine-only config: operational bounds, name
 # lists, secret-detection patterns and curated knowledge that live in
-# ``wess/config/engine.yaml`` rather than the user-facing ``default.yaml``.  They are deliberately NOT
+# ``wess/config/engine/`` rather than the user-facing ``default.yaml``.  They are deliberately NOT
 # ``SectionModel`` subclasses: a section model's shipped values are a section
 # of ``default.yaml`` (merged with user ``--config`` layers), whereas engine
-# values are loaded once from ``engine.yaml`` by
+# values are loaded once from the engine config by
 # :func:`wess.config.loading.load_engine_config` and never merged with the
 # user config.  ``extra="forbid"`` still applies, and because ``engine`` is
 # not a ``ScanConfig`` field a user config naming an engine key is a hard
@@ -82,7 +83,7 @@ def validate_js_pattern(pattern: str, field: str) -> None:
 class SecretPatterns(BaseModel):
     """Secret-detection patterns and entropy tuning (``secrets``).
 
-    Maintainer-managed engine data from ``wess/config/engine.yaml``: every
+    Maintainer-managed engine data from ``wess/config/engine/``: every
     matcher — the JS object-graph walk, the storage surfaces, the cookie
     audit, the network-token and URL-query passes — is built from these
     values, and no user ``--config`` layer or CLI flag can reword them.
@@ -223,7 +224,7 @@ class RiskMapping(BaseModel):
     """Finding type -> human risk description, one field per known type (``risk_mapping``).
 
     Values come only from the ``risk_mapping`` section of
-    ``wess/config/engine.yaml``; ``default`` is the wording for a finding
+    ``wess/config/engine/risk_mapping.yaml``; ``default`` is the wording for a finding
     type the section does not name, so a new scanner never reports an empty
     risk.  Maintainer-managed report wording, never merged with the user
     config: a ``--config`` file cannot reword findings and ``show-config``
@@ -330,7 +331,7 @@ class NvdFeedSettings(BaseModel):
     """NVD feed endpoint and pacing (``cache.sync.nvd``).
 
     Declares the fields and their ranges; the shipped values live only in
-    ``wess/config/engine.yaml`` under ``cache.sync.nvd``.
+    ``wess/config/engine/cache.yaml`` under ``cache.sync.nvd``.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -347,7 +348,7 @@ class GithubFeedSettings(BaseModel):
     """GitHub Advisory feed endpoint and pacing (``cache.sync.github``).
 
     Declares the fields and their ranges; the shipped values live only in
-    ``wess/config/engine.yaml`` under ``cache.sync.github``.
+    ``wess/config/engine/cache.yaml`` under ``cache.sync.github``.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -363,7 +364,7 @@ class OsvFeedSettings(BaseModel):
     """OSV dump-bucket endpoint and pacing (``cache.sync.osv``).
 
     Declares the fields and their ranges; the shipped values live only in
-    ``wess/config/engine.yaml`` under ``cache.sync.osv``.
+    ``wess/config/engine/cache.yaml`` under ``cache.sync.osv``.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -378,7 +379,7 @@ class SyncFeedSettings(BaseModel):
     """Feed endpoints and rate-limit/retry tuning for :class:`wess.db.sync.CveSync` (``cache.sync``).
 
     Values come only from the ``cache.sync`` section of
-    ``wess/config/engine.yaml``; every field is required.  Maintainer-managed
+    ``wess/config/engine/cache.yaml``; every field is required.  Maintainer-managed
     feed data: no ``--config`` layer or CLI flag can reach it.
 
     Each feed's endpoint, page size and inter-page sleep live in its own
@@ -408,7 +409,7 @@ class SyncFeedSettings(BaseModel):
 class CacheEngine(BaseModel):
     """CVE cache location and feed tuning (``cache``).
 
-    Values come only from the ``cache`` section of ``wess/config/engine.yaml``
+    Values come only from the ``cache`` section of ``wess/config/engine/cache.yaml``
     (every field is required).  Maintainer-managed engine data: a ``--config``
     file or CLI flag cannot reach these values and ``wess show-config`` does
     not print them.  ``wess sync-cache`` and the scan's offline CVE lookup
@@ -435,7 +436,7 @@ class CacheEngine(BaseModel):
 class EngineConfig(BaseModel):
     """The engine-only config: bounds, name lists, secret-detection patterns, confidence band labels and curated knowledge.
 
-    Values come only from ``wess/config/engine.yaml``, loaded by
+    Values come only from ``wess/config/engine/``, loaded by
     :func:`wess.config.loading.load_engine_config`.  Never merged with the
     user config: :attr:`AppConfig.engine` is not a ``ScanConfig`` field, so a
     user ``--config`` file or CLI flag cannot reach these values, and
@@ -491,7 +492,7 @@ class AppConfig(BaseModel):
     ``scan`` is the user-facing contract (``default.yaml`` < ``--config``
     file < CLI overrides,
     printed by ``show-config``); ``engine`` is maintainer-managed data from
-    ``engine.yaml``, isolated from the user layers.  Components receive the
+    the engine config, isolated from the user layers.  Components receive the
     section they need (``config.scan.storage`` / ``config.engine.probe_limits``).
     """
 

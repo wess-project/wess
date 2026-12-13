@@ -8,8 +8,8 @@ The models declare fields, types and constraint ranges only, never values:
 shipped values live in ``wess/config/default.yaml`` (the user config), read
 through :mod:`wess.config.defaults`.
 
-The engine-only half — bounds, matchers and curated knowledge from
-``engine.yaml`` — lives in :mod:`wess.config.engine_models` and is
+The engine-only half — bounds, matchers and curated knowledge from the
+engine config (``wess/config/engine/``) — lives in :mod:`wess.config.engine_models` and is
 deliberately NOT :class:`SectionModel` subclasses, so a user ``--config``
 layer can never reach them.  The closed name sets the validators enforce
 live in :mod:`wess.config.vocabulary`.

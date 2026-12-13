@@ -32,10 +32,20 @@ wess/
 │   ├── config/
 │   │   ├── __init__.py     # Public API: load_config, ConfigError, config models
 │   │   ├── default.yaml    # Built-in defaults (every config value, single source of truth)
-│   │   ├── engine.yaml     # Engine-internal data: detection patterns, bounds, name lists, curated tables (never user-configurable)
+│   │   ├── engine/         # Engine-internal data, one YAML per section (never user-configurable): detection patterns, bounds, name lists, curated tables
+│   │   │   ├── cache.yaml            # CVE cache location + feed tuning: endpoints, page sizes, inter-page delays, retry schedules
+│   │   │   ├── confidence_bands.yaml # Confidence score -> band label floors
+│   │   │   ├── finding_scoring.yaml  # Finding type -> fixed (severity, confidence) scoring policy for both languages
+│   │   │   ├── libraries.yaml        # Curated JS library signature tables: aliases, probe filenames, self-hosted names
+│   │   │   ├── network.yaml          # Fingerprint headers, suspicious-path regexes, body-preview + binary-content caps
+│   │   │   ├── posture.yaml          # Permissions and feature-policy name lists
+│   │   │   ├── probe_limits.yaml     # Storage probe walk bounds + escape-instrumentation recording caps
+│   │   │   ├── risk_mapping.yaml     # Finding type -> risk description wording
+│   │   │   ├── secrets.yaml          # Secret-detection patterns, vendor placeholder values, entropy tiers
+│   │   │   └── sync.yaml             # CVE feed reference-count cap
 │   │   ├── vocabulary.py   # The closed name sets the config layer enforces (output formats, severities, CVE sources, storage surfaces)
 │   │   ├── user_models.py  # User-facing Pydantic models (walker, storage, CLI, scan): default.yaml sections
-│   │   ├── engine_models.py # Engine-only Pydantic models (bounds, patterns, curated tables): engine.yaml, never user-mergeable
+│   │   ├── engine_models.py # Engine-only Pydantic models (bounds, patterns, curated tables): the engine config, never user-mergeable
 │   │   ├── defaults.py     # Cached default.yaml reads, ConfigError, deep merge
 │   │   └── loading.py      # The one layered loader: default.yaml < --config file < flags
 │   ├── core/
@@ -149,7 +159,7 @@ wess/
     │   ├── quota_probe.test.js    # Node tests for the Quota inventory probe asset
     │   └── escapes_probe.test.js  # Node tests for the escape instrumentation + probe assets
     ├── test_config.py      # Config model + validation tests
-    ├── test_config_cache.py # CacheEngine + engine.yaml parity
+    ├── test_config_cache.py # CacheEngine + engine config parity
     ├── test_config_defaults.py # Shipped-config helpers: format_violations + text-read cache
     ├── test_config_engine.py # Engine config surface: EngineConfig model + engine/user isolation
     ├── test_docs_config.py # docs/config.md ↔ default.yaml field parity (both directions)
@@ -452,7 +462,7 @@ four formats list findings in this order.
 The console and HTML reports render the score as a band label — `high`,
 `medium`, or `low` under the shipped table — instead of the raw number;
 the score-to-label mapping is engine-managed data in
-`wess/config/engine.yaml`.  CSV and JSON carry the numeric score, and
+`wess/config/engine/`.  CSV and JSON carry the numeric score, and
 ranking and `--min-confidence` always compare scores.
 
 A value that exactly matches a documented placeholder (an engine-managed
@@ -499,7 +509,7 @@ rather than the feed's; a CVE whose stored label is unrecognised (for example
 
 Every finding carries a `risk` field describing what the risk related to
 the finding is. The text is looked up from the `risk_mapping` section of
-`wess/config/engine.yaml` by `finding_type` (see below). All four formats render it: the console
+`wess/config/engine/risk_mapping.yaml` by `finding_type` (see below). All four formats render it: the console
 prints a `risk:` line per finding, CSV adds a `risk` column, JSON includes
 a `risk` key, and HTML adds a `Risk` table column.
 
@@ -569,7 +579,7 @@ empty `findings`/`postureFindings` arrays.
 
 ### Risk mapping
 
-The `risk_mapping` section of `wess/config/engine.yaml` maps each finding
+The `risk_mapping` section of `wess/config/engine/risk_mapping.yaml` maps each finding
 type to a risk description:
 
 ```yaml
@@ -650,7 +660,7 @@ uv run wess sync-cache --source all          # default
 `wess/config/default.yaml`, so a `--config` file sets them too; `-v` stays
 per-run. Not passing `--source` lets `cli.sync_cache.source` from the file
 win over the shipped `all`.  The cache DB path and feed tuning live in the
-engine config (the `cache` section of `wess/config/engine.yaml`), not in a
+engine config (the `cache` section of `wess/config/engine/cache.yaml`), not in a
 `--config` file.
 
 **Progress output.** Each page is announced twice: once as it starts
@@ -678,7 +688,7 @@ not re-downloaded (for OSV, per ecosystem dump: the interrupted dump is
 re-downloaded, completed ones are skipped).
 
 Endpoints, page sizes, per-page sleeps and both retry schedules are
-engine-managed: the `cache.sync` section of `wess/config/engine.yaml`
+engine-managed: the `cache.sync` section of `wess/config/engine/cache.yaml`
 (maintainer-managed — a `--config` file cannot reach them).  Bad values
 (a page size below 1, a negative delay) or unknown keys there abort with
 exit code 2 and name the offending field, e.g. `cache.sync.nvd.page_size`.

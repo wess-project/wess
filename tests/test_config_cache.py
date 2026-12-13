@@ -1,5 +1,5 @@
 """Unit tests for the engine cache config: the ``CacheEngine`` model, its
-parity with ``engine.yaml``, and the isolation that keeps cache values out of
+parity with the engine config, and the isolation that keeps cache values out of
 user config (the cache section is engine-managed, like ``network``)."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from wess.config.loading import load_config, load_engine_config
 
 class TestCacheEngineModel:
     def test_fields_are_required(self) -> None:
-        # No defaults in the model: values come only from engine.yaml. This
+        # No defaults in the model: values come only from the engine config. This
         # direct-constructor path is test-only; the CLI feeds the values in.
         with pytest.raises(ValidationError):
             CacheEngine()  # type: ignore[missing-argument]
@@ -75,7 +75,7 @@ class TestEngineCacheParity:
 
 
 class TestSyncFeedSettings:
-    """``SyncFeedSettings`` declares the fields; ``engine.yaml`` holds the values."""
+    """``SyncFeedSettings`` declares the fields; the engine config holds the values."""
 
     def test_feed_fields_are_required(self) -> None:
         with pytest.raises(ValidationError):

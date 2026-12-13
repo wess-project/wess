@@ -4,7 +4,7 @@ All network access goes through ``httpx.AsyncClient`` so tests can substitute
 a ``MockTransport``.  Endpoints, page sizes, inter-page delays and the two
 retry schedules are configuration, not code: they are declared by
 :class:`wess.config.engine_models.SyncFeedSettings` and their shipped values are
-written down only in ``wess/config/engine.yaml`` under ``cache.sync``.
+written down only in ``wess/config/engine/cache.yaml`` under ``cache.sync``.
 
 Rate limits are enforced client-side by the configured inter-page delays;
 rate-limit and server-side responses (429, any 5xx, and GitHub's 403 that

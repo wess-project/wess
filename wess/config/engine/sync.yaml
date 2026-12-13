@@ -1,0 +1,4 @@
+# CVE feed reference tuning (wess/db/sync/): how many reference URLs each
+# cached CVE keeps (ranked links first, then the rest in feed order).
+sync:
+  max_feed_references: 10

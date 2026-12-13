@@ -368,17 +368,14 @@ class TestSecretDetection:
         self,
         fixture_server: FixtureServer,
         make_cfg: Callable[..., ScanConfig],
-        redirect_engine_config: Callable[[Path], Path],
-        tmp_path: Path,
+        write_engine_config: Callable[..., Path],
     ) -> None:
         """Acceptance #4: exclusion pattern suppresses the apiKey finding."""
         # exclusions are engine data: a user config cannot name ``secrets``,
-        # so the override goes through a redirected engine.yaml instead.
+        # so the override goes through a redirected engine config instead.
         data = load_engine_default_data()
         data["secrets"]["exclusions"] = ["placeholder"]
-        p = tmp_path / "engine.yaml"
-        p.write_text(yaml.safe_dump(data))
-        redirect_engine_config(p)
+        write_engine_config(data)
         cfg = make_cfg(f"{fixture_server.base_url}/exclusions.html")
         console = make_console()
         code = await run_scan(cfg, console)
@@ -525,7 +522,7 @@ class TestVulnScan:
         fixture_server: FixtureServer,
         tmp_path: Path,
         make_cfg: Callable[..., ScanConfig],
-        redirect_engine_config: Callable[[Path], Path],
+        write_engine_config: Callable[..., Path],
     ) -> None:
         """The /apache fixture serves an Apache Server header and references
         /wp-admin; a scan must yield vuln_header, vuln_path, and cve_match
@@ -557,9 +554,7 @@ class TestVulnScan:
         # seeded DB so the scan's offline CVE lookup finds it.
         engine_data = load_engine_default_data()
         engine_data["cache"]["db_path"] = str(db_path)
-        engine_path = tmp_path / "engine.yaml"
-        engine_path.write_text(yaml.safe_dump(engine_data))
-        redirect_engine_config(engine_path)
+        write_engine_config(engine_data)
 
         cfg = make_cfg(f"{fixture_server.base_url}/apache.html")
         console = make_console()

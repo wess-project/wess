@@ -17,7 +17,7 @@ its generic CDN-URL and license-banner patterns:
   ``jquery-3.6.0.min.js``) whose name one of the tables knows.
 
 The curated table is engine data — the ``libraries`` section of
-``wess/config/engine.yaml``, typed as
+``wess/config/engine/libraries.yaml``, typed as
 :class:`~wess.config.engine_models.LibrariesEngine` — injected by the caller:
 every accessor takes it as a parameter, like every other scanner module.
 This module reads no configuration itself and keeps no cache of its own,

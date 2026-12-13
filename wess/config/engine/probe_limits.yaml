@@ -1,0 +1,19 @@
+# Storage probe walk bounds and escape-instrumentation recording caps
+# (wess/core/scanner/storage/, escapes_init.js).  These bound per-page scan
+# cost and memory: how much of each surface the read-only probes walk before
+# truncating.  Engine operational limits, not user knobs.
+probe_limits:
+  max_keys_per_store: 256        # Web Storage / IndexedDB key cursor cap
+  max_records_per_store: 256     # IndexedDB per-store record cap
+  max_blob_bytes: 8192           # IndexedDB Blob/File + escape payload byte cap
+  max_record_depth: 2            # IndexedDB record property-walk depth
+  max_cache_entries: 256         # Cache API per-cache entry cap
+  max_body_bytes: 8192           # Cache API response-body byte cap
+  max_opfs_entries: 256          # OPFS per-root entry budget (files + dirs)
+  max_opfs_depth: 4              # OPFS recursive-walk depth cap
+  max_opfs_file_bytes: 8192      # OPFS per-file content byte cap
+  max_sw_registrations: 16       # Service Worker per-origin registration cap
+  max_sw_script_bytes: 262144    # Service Worker script fetch byte cap
+  max_escape_records: 64         # escape instrumentation per-kind record cap
+  max_escape_text: 4096          # escape instrumentation payload-text cap
+  max_escape_form_entries: 32    # escape instrumentation FormData-entry cap

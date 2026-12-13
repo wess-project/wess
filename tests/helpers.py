@@ -181,7 +181,7 @@ def make_sync(
 ) -> CveSync:
     """Build a CveSync with everything injected (mirrors the CLI wiring).
 
-    The uninteresting knobs come from the shipped ``engine.yaml`` (same
+    The uninteresting knobs come from the shipped engine config (same
     accessor library code uses); tests override only what they assert on.
     """
     cache = ENGINE_CONFIG.cache

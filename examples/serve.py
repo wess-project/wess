@@ -3,7 +3,7 @@
     uv run python examples/serve.py [--port 8000]
 
 The example page is designed to trigger one finding type per
-``risk_mapping`` entry in ``wess/config/engine.yaml``.  This server adds
+``risk_mapping`` entry in ``wess/config/engine/risk_mapping.yaml``.  This server adds
 the response-side traits the page cannot produce itself:
 
 - every response advertises ``Server: Jetty(12.0.9)`` — the

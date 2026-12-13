@@ -21,7 +21,7 @@ runner = CliRunner()
 
 # Small page window so the resume fixtures only need two pages.  The cache
 # knobs are engine-managed: the window and the DB path come from a redirected
-# engine.yaml (the ``_engine_cache`` autouse fixture), not from CLI args or
+# engine config (the ``_engine_cache`` autouse fixture), not from CLI args or
 # ``--config``.
 TEST_PAGE_SIZE = 3
 
@@ -34,7 +34,7 @@ def _engine_cache(tmp_path: Path, write_engine_config) -> Path:
 
 
 def _nvd_args(*extra: str) -> list[str]:
-    """CLI arguments for an NVD run; the DB path and page window come from engine.yaml."""
+    """CLI arguments for an NVD run; the DB path and page window come from the engine config."""
     return ["sync-cache", "--source", "nvd", *extra]
 
 

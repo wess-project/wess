@@ -20,7 +20,7 @@ hosts the helpers the configuration layers share:
 * :func:`validate_data` -- the single "data must carry exactly the model's
   fields, then validate."  :func:`default_section_model` applies it to
   one section of the shipped file.  :func:`engine_section_model` does the
-  same for one section of the shipped ``engine.yaml`` (tests only).
+  same for one section of the shipped engine config (tests only).
   :func:`wess.config.loading.load_config` applies it to the whole merged
   tree.
 * :func:`deep_merge` / :func:`set_dotted` -- layering a partial override onto
@@ -46,11 +46,15 @@ CONFIG_DIR = Path(__file__).parent
 #: default values.
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "default.yaml"
 
-#: Shipped engine configuration; the single source of truth for the
-#: engine-only values (operational bounds, name lists, curated knowledge)
-#: that are NOT user-facing knobs.  Loaded separately from DEFAULT_CONFIG_PATH
-#: and never merged with it (see :mod:`wess.config.loading`).
-ENGINE_CONFIG_PATH = CONFIG_DIR / "engine.yaml"
+#: Shipped engine configuration directory; the single source of truth for
+#: the engine-only values (operational bounds, name lists, curated
+#: knowledge) that are NOT user-facing knobs.  One YAML file per top-level
+#: section, deep-merged in sorted order by :func:`load_engine_default_data`.
+#: Loaded separately from DEFAULT_CONFIG_PATH and never merged with it (see
+#: :mod:`wess.config.loading`): engine data is maintainer-managed, never
+#: printed by ``wess show-config``, absent from docs/config.md, and every
+#: field is required (parity with the models is enforced by validate_data).
+ENGINE_CONFIG_DIR = CONFIG_DIR / "engine"
 
 
 class ConfigError(Exception):
@@ -168,12 +172,17 @@ def load_engine_default_data() -> dict[str, Any]:
     """Return the raw engine config mapping.
 
     The engine-only counterpart of :func:`load_default_config_data`: it reads
-    ``ENGINE_CONFIG_PATH`` (``wess/config/engine.yaml``) at call time so tests
-    can redirect it, caches the parsed file per path, and returns a deep copy
-    callers may mutate.  This data is never merged with the user default
-    config — it is the maintainer-managed engine surface.
+    every ``*.yaml`` file in ``ENGINE_CONFIG_DIR`` (``wess/config/engine/``,
+    one file per top-level section) at call time so tests can redirect the
+    directory, deep-merges the sections in sorted file order, caches each
+    parsed file per path, and returns a deep copy callers may mutate.  This
+    data is never merged with the user default config — it is the
+    maintainer-managed engine surface.
     """
-    return copy.deepcopy(read_mapping(ENGINE_CONFIG_PATH, label="Engine config", cached=True))
+    merged: dict[str, Any] = {}
+    for path in sorted(ENGINE_CONFIG_DIR.glob("*.yaml")):
+        merged = deep_merge(merged, read_mapping(path, label=f"Engine config ({path.stem})", cached=True))
+    return copy.deepcopy(merged)
 
 
 def deep_merge(base: dict[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
@@ -313,11 +322,11 @@ def engine_section_model[T: BaseModel](
     overrides: Mapping[str, Any] | None = None,
     label: str = "Engine config",
 ) -> T:
-    """Build *model_cls* from the section *dotted* of the shipped ``engine.yaml``.
+    """Build *model_cls* from the section *dotted* of the shipped engine config.
 
     The engine counterpart of :func:`default_section_model`: the same
     deep-merge and single-pass validation semantics, reading
-    ``wess/config/engine.yaml`` instead of ``default.yaml``.  Production code
+    ``wess/config/engine/`` instead of ``default.yaml``.  Production code
     never calls it — an engine section is consumed through the tree
     :func:`wess.config.loading.load_engine_config` builds — so, like
     ``SectionModel._from_default_config``, it exists for tests that need one

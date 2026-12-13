@@ -293,7 +293,7 @@ class TestNormalizeSeverity:
 class TestRiskMapping:
     def test_the_shipped_file_holds_every_risk_text(self) -> None:
         # the model holds no second copy of the values: the ``risk_mapping``
-        # section of ``engine.yaml`` is the only source
+        # section of the engine config is the only source
         assert all(f.is_required() for f in RiskMapping.model_fields.values())
 
     def test_default_key_describes_unnamed_finding_types(self) -> None:

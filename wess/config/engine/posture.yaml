@@ -1,0 +1,18 @@
+# Posture probe name lists (posture_probe.js): the permissions queried via
+# navigator.permissions.query() and the features read from the document
+# feature policy.  Arbitrary names — extending a list needs no code change.
+posture:
+  permissions:
+    - geolocation
+    - clipboard-read
+    - notifications
+    - camera
+    - microphone
+    - persistent-storage
+  features:
+    - camera
+    - microphone
+    - geolocation
+    - fullscreen
+    - payment
+    - usb

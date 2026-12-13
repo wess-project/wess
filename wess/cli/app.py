@@ -133,7 +133,7 @@ def _load_or_exit(
 def _load_engine_or_exit(console: Console) -> EngineConfig:
     """Load the engine config, printing a clear error and exiting 2 if invalid.
 
-    The engine config (``wess/config/engine.yaml``) is a shipped asset, so a
+    The engine config (``wess/config/engine/``) is a shipped asset, so a
     validation failure here is a maintainer bug rather than a user typo — but
     it still gets a clean message instead of a traceback.  Engine values are
     never user-overridable, so there are no per-field violations to enumerate.
@@ -302,7 +302,7 @@ def sync_cache(
 
     Which feeds to run and whether to resume come from the ``cli.sync_cache``
     section; endpoints, page sizes, inter-page delays and retry budgets come
-    from the engine config (the ``cache.sync`` section of ``engine.yaml``).
+    from the engine config (the ``cache.sync`` section of ``wess/config/engine/cache.yaml``).
     """
     from rich.table import Table
 

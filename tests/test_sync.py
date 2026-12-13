@@ -10,12 +10,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 import httpx
 import pytest
-import yaml
 from builders import gh_advisory, nvd_page, nvd_vuln, osv_record, osv_zip
 from helpers import ENGINE_CONFIG, feed_settings, make_sync
 
@@ -283,7 +281,7 @@ class TestParallelSources:
 
 
 # ---------------------------------------------------------------------------
-# Feed settings (cache.sync in engine.yaml) wiring
+# Feed settings (cache.sync in the engine config) wiring
 # ---------------------------------------------------------------------------
 
 
@@ -457,18 +455,16 @@ class TestFeedSettings:
         assert result.error is not None
         assert calls["n"] == 2
 
-    async def test_shipped_values_come_from_the_engine_config_file(
-        self, db: CveDatabase, tmp_path: Path, redirect_engine_config: Any, mock_http: MockHttp
+    async def test_shipped_values_come_from_the_engine_config(
+        self, db: CveDatabase, write_engine_config: Any, mock_http: MockHttp
     ) -> None:
         # CveSync takes every knob as an argument, so the wiring that hands it
-        # the values from the shipped engine.yaml (load_engine_config's cache
-        # section, as the CLI does) must actually carry a changed file through.
+        # the values from the shipped engine config (load_engine_config's cache
+        # section, as the CLI does) must actually carry a changed config through.
         raw = load_engine_default_data()
         raw["cache"]["sync"]["nvd"]["base_url"] = "https://nvd.from-config.test/rest/json/cves/2.0"
         raw["cache"]["sync"]["nvd"]["page_size"] = 1234
-        p = tmp_path / "engine.yaml"
-        p.write_text(yaml.safe_dump(raw))
-        redirect_engine_config(p)
+        write_engine_config(raw)
 
         urls: list[str] = []
 

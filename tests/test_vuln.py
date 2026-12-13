@@ -31,7 +31,7 @@ from wess.db.models import CveDatabase, CveRow, open_cve_db
 
 
 def shipped_paths() -> list[str]:
-    """The shipped suspicious-path patterns (`wess/config/engine.yaml`).
+    """The shipped suspicious-path patterns (`wess/config/engine/network.yaml`).
 
     Read inside the test rather than at import time so the per-test cache
     reset hands each test a fresh parse of the shipped table.

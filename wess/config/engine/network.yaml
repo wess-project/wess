@@ -1,0 +1,134 @@
+# Network detection and body-capture config (wess/core/network.py,
+# wess/core/scanner/vuln.py, wess/core/scanner/storage/): the response
+# header names fingerprinted for product/version leaks, the sensitive-path
+# regexes a request URL is matched against, the body-preview byte cap, and
+# the Content-Type gating that records a binary response as a placeholder
+# instead of decoding it as text.  Engine data, not user knobs.
+network:
+  fingerprint_headers:
+    - Server
+    - X-Powered-By
+    - X-AspNet-Version
+    - X-AspNetMvc-Version
+    - X-Php-Version
+    - X-OWA-Version
+    - X-Generator
+    - X-Jenkins
+    - MicrosoftSharePointTeamServices
+    - Liferay-Portal
+    - X-CF-Powered-By
+    - X-Turbo-Powered-By
+  suspicious_paths:
+    - "/\\.env"
+    - "/\\.git"
+    - "/\\.svn"
+    - "/\\.hg"
+    - "/admin"
+    - "/wp-admin"
+    - "/wp-login"
+    - "/wp-content"
+    - "/xmlrpc\\.php"
+    - "/administrator"
+    - "/phpmyadmin"
+    - "/phpinfo"
+    - "/config\\.php"
+    - "/actuator"
+    - "/swagger"
+    - "/debug"
+    - "/server-status"
+    - "/server-info"
+    - "/\\.ssh"
+    - "/\\.aws"
+    - "/\\.npmrc"
+    - "/\\.git-credentials"
+    - "/\\.netrc"
+    - "/\\.htpasswd"
+    - "/\\.dockerenv"
+    - "/secrets\\.(yml|yaml|json)"
+    - "/credentials\\.json"
+    - "/key\\.pem"
+    - "/server\\.key"
+    - "/private\\.key"
+    - "/\\.env\\.(bak|old|local|production|development|dist)"
+    # Application servers / admin consoles
+    - "/manager/html"
+    - "/host-manager"
+    - "/web-console"
+    - "/invoker"
+    - "/solr"
+    - "/jolokia"
+    - "/h2-console"
+    - "/nacos"
+    - "/otrs"
+    - "/nagios"
+    - "/zabbix"
+    - "/jenkins"
+    - "/hudson"
+    - "/teamcity"
+    - "/glpi"
+    - "/moodle"
+    - "/wiki/"
+    - "/dokuwiki"
+    - "/typo3"
+    - "/index\\.php/admin"
+    - "/owa"
+    - "/autodiscover"
+    - "/cpanel"
+    - "/webmail"
+    - "/webmin"
+    - "/pma"
+    - "/adminer"
+    - "/mysql"
+    - "/kibana"
+    - "/grafana"
+    - "/jira"
+    - "/confluence"
+    - "/axis2"
+    - "/druid"
+    - "/cgi-bin"
+    - "/graphql"
+    - "/metrics"
+    - "/_cat/"
+    - "/heapdump"
+    - "/api-docs"
+    - "/_profiler"
+    - "/telescope"
+    - "/login\\.action"
+    - "/php\\.ini"
+    - "/install\\.php"
+    - "/wp-json"
+    - "/configuration\\.php"
+    - "/WEB-INF"
+    # Information / credential leaks
+    - "/composer\\.json"
+    - "/package\\.json"
+    - "/web\\.config"
+    - "/vendor/composer"
+    - "/phpunit\\.phar"
+    - "/\\.bash_history"
+    - "/\\.mysql_history"
+    - "/\\.kube"
+    - "/\\.terraform\\.tfstate"
+    - "/\\.DS_Store"
+    - "/\\.vscode"
+    - "/\\.htaccess"
+    - "/\\.docker/config"
+    - "/id_rsa"
+    - "/database\\.sqlite"
+    - "/backup\\.(sql|tar\\.gz|tar\\.bz2|zip|7z)"
+    - "/dump\\.sql"
+  capture_body_preview_bytes: 4096  # must be > 0
+  # Body-capture content-type gating: a response whose Content-Type matches
+  # these is recorded as a binary placeholder, never decoded as a text
+  # preview.  Prefixes match on the type before any ";" parameter; exact
+  # matches are the whole type.
+  binary_content_type_prefixes:
+    - image/
+    - video/
+    - audio/
+    - application/octet-stream
+    - font/
+  binary_content_type_exact:
+    - application/pdf
+    - application/zip
+    - application/gzip

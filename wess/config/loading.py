@@ -80,7 +80,7 @@ def load_config(
 
 
 def load_engine_config() -> EngineConfig:
-    """Build the engine-only config from the shipped ``wess/config/engine.yaml``.
+    """Build the engine-only config from the shipped ``wess/config/engine/`` directory.
 
     The engine counterpart of :func:`load_config`, and deliberately its
     opposite in one respect: there is no merge.  Engine values are

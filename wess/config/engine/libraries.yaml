@@ -1,0 +1,280 @@
+# Curated JS library fingerprint knowledge (library_signatures.py): the name
+# aliases folded onto canonical npm packages, the runtime-global version
+# signatures the in-browser probe reads, and the high-value self-hosted
+# filename names.  Maintainer-curated data — the generic CDN/banner grammar
+# stays in code (libraries.py).  A version_parts segment ending in "()" is
+# called before the walk continues; several parts compose as "<part>.<part>".
+libraries:
+  aliases:
+    a-frame: aframe
+    angular.js: angular
+    babylon.js: babylonjs
+    bootstrap.js: bootstrap
+    ember: ember-source
+    foundation: foundation-sites
+    hammer: hammerjs
+    hammer.js: hammerjs
+    handlebars.js: handlebars
+    howler.js: howler
+    interact.js: interactjs
+    jquery.js: jquery
+    jquery.ui: jquery-ui
+    lodash.js: lodash
+    moment.js: moment
+    paper.js: paper
+    pixi: pixi.js
+    popper: '@popperjs/core'
+    popper.js: '@popperjs/core'
+    react.js: react
+    sortable.js: sortablejs
+    three.js: three
+    tone.js: tone
+    vue.js: vue
+    vuejs: vue
+  signatures:
+  - name: '@angular/core'
+    global_path: getAllAngularRootElements()
+    version_parts:
+    - 0.attributes.ng-version.value
+  - name: ace-builds
+    global_path: ace
+    version_parts:
+    - version
+  - name: aframe
+    global_path: AFRAME
+    version_parts:
+    - version
+  - name: alpinejs
+    global_path: Alpine
+    version_parts:
+    - version
+  - name: angular
+    global_path: angular
+    version_parts:
+    - version.full
+  - name: babylonjs
+    global_path: BABYLON
+    version_parts:
+    - Engine.Version
+  - name: backbone
+    global_path: Backbone
+    version_parts:
+    - VERSION
+  - name: bootstrap
+    global_path: jQuery
+    version_parts:
+    - fn.tooltip.Constructor.VERSION
+  - name: chart.js
+    global_path: Chart
+    version_parts:
+    - version
+  - name: codemirror
+    global_path: CodeMirror
+    version_parts:
+    - version
+  - name: d3
+    global_path: d3
+    version_parts:
+    - version
+  - name: datatables
+    global_path: jQuery
+    version_parts:
+    - fn.DataTable.version
+  - name: dojo
+    global_path: dojo
+    version_parts:
+    - version.major
+    - version.minor
+    - version.patch
+  - name: dompurify
+    global_path: DOMPurify
+    version_parts:
+    - version
+  - name: dropzone
+    global_path: Dropzone
+    version_parts:
+    - version
+  - name: echarts
+    global_path: echarts
+    version_parts:
+    - version
+  - name: ember-source
+    global_path: Ember
+    version_parts:
+    - VERSION
+  - name: fabric
+    global_path: fabric
+    version_parts:
+    - version
+  - name: fingerprintjs2
+    global_path: Fingerprint2
+    version_parts:
+    - VERSION
+  - name: flv.js
+    global_path: flvjs
+    version_parts:
+    - Version
+  - name: foundation-sites
+    global_path: Foundation
+    version_parts:
+    - version
+  - name: gsap
+    global_path: gsap
+    version_parts:
+    - version
+  - name: hammerjs
+    global_path: Hammer
+    version_parts:
+    - VERSION
+  - name: handlebars
+    global_path: Handlebars
+    version_parts:
+    - VERSION
+  - name: highcharts
+    global_path: Highcharts
+    version_parts:
+    - version
+  - name: hls.js
+    global_path: Hls
+    version_parts:
+    - version
+  - name: htmx.org
+    global_path: htmx
+    version_parts:
+    - version
+  - name: interactjs
+    global_path: interact
+    version_parts:
+    - version
+  - name: jquery
+    global_path: jQuery
+    version_parts:
+    - fn.jquery
+  - name: jquery-mobile
+    global_path: jQuery
+    version_parts:
+    - mobile.version
+  - name: jquery-ui
+    global_path: jQuery.ui
+    version_parts:
+    - version
+  - name: katex
+    global_path: katex
+    version_parts:
+    - version
+  - name: konva
+    global_path: Konva
+    version_parts:
+    - version
+  - name: leaflet
+    global_path: L
+    version_parts:
+    - version
+  - name: lodash
+    global_path: _
+    version_parts:
+    - VERSION
+  - name: marionette
+    global_path: Marionette
+    version_parts:
+    - VERSION
+  - name: mathjax
+    global_path: MathJax
+    version_parts:
+    - version
+  - name: modernizr
+    global_path: Modernizr
+    version_parts:
+    - version
+  - name: moment
+    global_path: moment
+    version_parts:
+    - version
+  - name: mootools
+    global_path: MooTools
+    version_parts:
+    - version
+  - name: numbro
+    global_path: numbro
+    version_parts:
+    - version
+  - name: paper
+    global_path: paper
+    version_parts:
+    - version
+  - name: phaser
+    global_path: Phaser
+    version_parts:
+    - VERSION
+  - name: pixi.js
+    global_path: PIXI
+    version_parts:
+    - VERSION
+  - name: plotly.js
+    global_path: Plotly
+    version_parts:
+    - version
+  - name: plupload
+    global_path: plupload
+    version_parts:
+    - VERSION
+  - name: prototype
+    global_path: Prototype
+    version_parts:
+    - Version
+  - name: quill
+    global_path: Quill
+    version_parts:
+    - version
+  - name: raphael
+    global_path: Raphael
+    version_parts:
+    - version
+  - name: react
+    global_path: React
+    version_parts:
+    - version
+  - name: requirejs
+    global_path: requirejs
+    version_parts:
+    - version
+  - name: snap.svg
+    global_path: Snap
+    version_parts:
+    - version
+  - name: sortablejs
+    global_path: Sortable
+    version_parts:
+    - version
+  - name: tinymce
+    global_path: tinymce
+    version_parts:
+    - majorVersion
+    - minorVersion
+  - name: tone
+    global_path: Tone
+    version_parts:
+    - version
+  - name: video.js
+    global_path: videojs
+    version_parts:
+    - VERSION
+  - name: vue
+    global_path: Vue
+    version_parts:
+    - version
+  - name: vue-router
+    global_path: VueRouter
+    version_parts:
+    - version
+  - name: vuex
+    global_path: Vuex
+    version_parts:
+    - version
+  - name: xlsx
+    global_path: XLSX
+    version_parts:
+    - version
+  filename_extra_names:
+  - bootstrap
+  - underscore

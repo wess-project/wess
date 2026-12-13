@@ -77,7 +77,7 @@ number: the console line reads ``(confidence high)`` and the HTML table's
 Confidence column shows the label (its cell keeps the numeric score as the
 column's sort key).  The label-to-score mapping — which floors make
 ``high`` vs ``medium`` vs ``low`` — is maintainer-managed engine data
-(``wess/config/engine.yaml``): a label-to-floor table — the order of keys
+(``wess/config/engine/confidence_bands.yaml``): a label-to-floor table — the order of keys
 in the file is irrelevant; a finding takes the highest band whose floor it
 reaches (inclusive), and a score below every floor takes the lowest band.
 Machine-readable output keeps the number — CSV and JSON
@@ -120,7 +120,7 @@ non-goals, with reasons:
 ## Secret detection (engine-managed)
 
 The patterns and entropy thresholds every surface is matched with are
-engine data — the `secrets` section of `wess/config/engine.yaml`, not a
+engine data — the `secrets` section of `wess/config/engine/secrets.yaml`, not a
 user knob: no `--config` file or CLI flag can reword them, and
 `wess show-config` does not print them.  All patterns are **JS-compatible
 regex**, evaluated in-browser via `JS RegExp` on every string value the
@@ -377,7 +377,7 @@ in no config file and not in `wess show-config`.
 Controls the local CVE cache populated by `wess sync-cache` and queried
 offline by `wess scan` for `cve_match` findings.  The cache location, the
 optional NVD API key and the feed endpoints, page sizes, delays and retry
-schedules are engine-managed: the `cache` section of `wess/config/engine.yaml`
+schedules are engine-managed: the `cache` section of `wess/config/engine/cache.yaml`
 (maintainer-managed, not user-facing — `wess show-config` does not print
 these values and a `--config` file cannot reach them).
 

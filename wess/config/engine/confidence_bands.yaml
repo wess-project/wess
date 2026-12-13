@@ -1,0 +1,15 @@
+# Confidence band labels for human-facing reports (wess/core/report.py):
+# the label the console and HTML reports show next to each finding's
+# confidence.  A mapping of label -> floor; the order of the keys in the
+# file is irrelevant — a finding takes the highest band whose floor it
+# reaches (inclusive, >=), and a score below every floor takes the lowest
+# band.  The float score stays the source of truth — report ranking, dedup,
+# and --min-confidence all compare scores, and the CSV/JSON formats carry
+# them — so this section only shapes what a human reads.  Maintainer-
+# managed presentation data, not user knobs: no ``--config`` layer can
+# reword it and ``wess show-config`` does not print it.  Floors must be
+# unique and within 0.0-1.0.
+confidence_bands:
+  high: 0.8
+  medium: 0.5
+  low: 0.0

@@ -1,8 +1,8 @@
-"""Tests for the engine config surface: ``engine.yaml``, ``EngineConfig``, and
+"""Tests for the engine config surface: ``wess/config/engine/``, ``EngineConfig``, and
 the structural isolation that keeps engine values out of user config.
 
-The engine config (``wess/config/engine.yaml``) is maintainer-managed data, not
-a user knob.  ``load_engine_config`` reads that file alone — no merge with the
+The engine config (``wess/config/engine/``) is maintainer-managed data, not
+a user knob.  ``load_engine_config`` reads those files alone — no merge with the
 user/default config, no ``--config`` layer, no CLI overrides — and
 ``ScanConfig`` forbids an ``engine`` key, so a user file naming one is a hard
 error rather than a silent override.  These tests pin that isolation plus the
@@ -20,8 +20,8 @@ from wess.config.user_models import ScanConfig
 
 
 class TestEngineConfig:
-    def test_shipped_engine_yaml_loads(self) -> None:
-        # engine.yaml is valid, standalone-loaded YAML and every section the
+    def test_shipped_engine_config_loads(self) -> None:
+        # The shipped engine config is valid, standalone-loaded YAML and every section the
         # engine consumers read is populated by the shipped table.
         engine = load_engine_config()
         assert isinstance(engine, EngineConfig)
@@ -42,7 +42,7 @@ class TestEngineConfig:
         assert engine.cache.sync.nvd.page_size > 0
 
     def test_shipped_secrets_patterns(self) -> None:
-        # The secret-detection table lives in engine.yaml now (it moved out of
+        # The secret-detection table lives in the engine config now (it moved out of
         # default.yaml): the shipped values feed every matcher, so they are
         # pinned here.
         secrets = load_engine_config().secrets

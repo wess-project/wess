@@ -79,15 +79,15 @@ def write_default_config(redirect_default_config: Callable[[Path], Path], tmp_pa
 
 @pytest.fixture
 def redirect_engine_config(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], Path]:
-    """Return a helper that points the engine-config loader at *path* and returns it.
+    """Return a helper that points the engine-config loader at *dir* and returns it.
 
     The engine twin of :func:`redirect_default_config`: it patches
-    ``ENGINE_CONFIG_PATH`` and clears the parse caches, so a redirected
-    engine.yaml is never served from a stale parse.
+    ``ENGINE_CONFIG_DIR`` and clears the parse caches, so a redirected
+    engine config is never served from a stale parse.
     """
 
     def redirect(path: Path) -> Path:
-        monkeypatch.setattr("wess.config.defaults.ENGINE_CONFIG_PATH", path)
+        monkeypatch.setattr("wess.config.defaults.ENGINE_CONFIG_DIR", path)
         defaults.reset_config_caches()
         return path
 
@@ -96,13 +96,14 @@ def redirect_engine_config(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path], 
 
 @pytest.fixture
 def write_engine_config(redirect_engine_config: Callable[[Path], Path], tmp_path: Path) -> Callable[..., Path]:
-    """Return a helper that writes *data* as engine.yaml and points the loader at it.
+    """Return a helper that writes *data* as engine section files and points the loader at them.
 
     The engine twin of :func:`write_default_config`.  With no *data* the
     shipped engine defaults are used; *db_path* replaces ``cache.db_path``;
     every *sync* keyword deep-merges into ``cache.sync`` (a dict override
     merges field-by-field, anything else replaces the key) — the knobs the
-    CLI-cache tests tune.
+    CLI-cache tests tune.  The payload is written one file per top-level
+    section, mirroring the shipped ``wess/config/engine/`` layout.
     """
 
     def write(data: dict | None = None, *, db_path: Path | None = None, **sync: Any) -> Path:
@@ -115,9 +116,13 @@ def write_engine_config(redirect_engine_config: Callable[[Path], Path], tmp_path
                 sync_section[key] = {**sync_section[key], **value}
             else:
                 sync_section[key] = value
-        p = tmp_path / "engine.yaml"
-        p.write_text(yaml.safe_dump(payload))
-        return redirect_engine_config(p)
+        d = tmp_path / "engine"
+        d.mkdir(exist_ok=True)
+        for stale in d.glob("*.yaml"):
+            stale.unlink()
+        for section, value in payload.items():
+            (d / f"{section}.yaml").write_text(yaml.safe_dump({section: value}))
+        return redirect_engine_config(d)
 
     return write
 

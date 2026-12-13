@@ -1,0 +1,26 @@
+# Finding type -> fixed (severity, confidence) scoring policy for the
+# probe-native finding types — the numbers report ranking, dedup folding,
+# and --min-confidence/--min-severity compare.  One table for both
+# languages: the Python producers (vuln.py, the cookie audit) read it
+# through the engine, and the JS probes (Cache API, service worker,
+# escapes, quota, IndexedDB) receive it as their `scoring` option, so a
+# policy cannot desynchronise into two copies.  `severity: null` marks
+# the one score whose severity is not fixed: cve_match carries the CVE
+# feed's own label.  storage_secret here is the CryptoKey-presence
+# finding the IndexedDB probe reports; the secret matcher's own
+# storage_secret scores come from its value tiers.  Maintainer-managed
+# engine data, not user knobs: no `--config` layer can re-score findings
+# and `wess show-config` does not print it.
+finding_scoring:
+  vuln_header: {severity: info, confidence: 0.8}
+  cve_match: {severity: null, confidence: 0.9}
+  cve_match_adjacent: {severity: info, confidence: 0.4}
+  vuln_path: {severity: medium, confidence: 0.7}
+  cookie_flags: {severity: medium, confidence: 0.8}
+  service_worker: {severity: medium, confidence: 0.9}
+  push_subscription: {severity: medium, confidence: 0.9}
+  beacon_exposure: {severity: medium, confidence: 0.9}
+  cross_tab_leak: {severity: medium, confidence: 0.9}
+  wildcard_postmessage: {severity: medium, confidence: 0.9}
+  storage_quota: {severity: info, confidence: 0.9}
+  storage_secret: {severity: medium, confidence: 0.5}
