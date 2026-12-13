@@ -10,10 +10,11 @@
   CWE, references).
 
 This module is the re-export layer: the public surface (``CveSync``,
-``SyncResult``, ``SyncSource``, ``ProgressCallback``) is imported from
-:mod:`~wess.db.sync.base`, so ``wess.db.sync`` stays the one import path.
+``SyncResult``, ``SyncSource``, ``ProgressCallback``, ``SYNC_ORDER``) is
+imported from :mod:`~wess.db.sync.base`, so ``wess.db.sync`` stays the one
+import path.
 """
 
-from wess.db.sync.base import CveSync, ProgressCallback, SyncResult, SyncSource
+from wess.db.sync.base import SYNC_ORDER, CveSync, ProgressCallback, SyncResult, SyncSource
 
-__all__ = ["CveSync", "ProgressCallback", "SyncResult", "SyncSource"]
+__all__ = ["SYNC_ORDER", "CveSync", "ProgressCallback", "SyncResult", "SyncSource"]

@@ -306,7 +306,7 @@ def sync_cache(
     """
     from rich.table import Table
 
-    from wess.db.sync import CveSync, SyncSource
+    from wess.db.sync import SYNC_ORDER, CveSync, SyncSource
 
     console = setup_logging(verbose)
     overrides = _config_overrides(sync_cache, locals())
@@ -346,19 +346,14 @@ def sync_cache(
     resume = not cfg.cli.sync_cache.fresh
     console.print(f"[bold]Syncing CVE cache[/bold] (source={sync_source}, db={db_path_resolved})")
     if resume:
-        for src in ("nvd", "github-advisory", "osv"):
+        # The resume lines are the sync layer's: it owns the checkpoint
+        # encoding (and the NVD full-pass validity rule), so the CLI prints
+        # what it says instead of re-deriving page numbers from raw points.
+        for src in SYNC_ORDER:
             if sync_source in (src, "all"):
-                point = db.get_resume_point(src)
-                if point is not None:
-                    if src == "nvd" and point[0] is not None:
-                        console.print(
-                            f"[yellow]resuming {src} from startIndex={point[0]} "
-                            f"(page {point[0] // engine.cache.sync.nvd.page_size + 1})[/yellow]"
-                        )
-                    elif src == "osv" and point[0] is not None:
-                        console.print(f"[yellow]resuming {src} from ecosystem {point[0] + 1}[/yellow]")
-                    elif point[1]:
-                        console.print(f"[yellow]resuming {src} from stored cursor[/yellow]")
+                line = sync.describe_resume(src, resume=resume)
+                if line is not None:
+                    console.print(f"[yellow]{line}[/yellow]")
     else:
         console.print("[dim]  --fresh: starting from page 1, ignoring any stored checkpoint[/dim]")
 

@@ -493,6 +493,63 @@ class TestFeedSettings:
 
 
 # ---------------------------------------------------------------------------
+# Resume descriptions (the CLI's resume preview)
+# ---------------------------------------------------------------------------
+
+
+class TestDescribeResume:
+    """The sync layer describes resume points and the CLI prints them
+    verbatim: the checkpoint encoding — and the NVD full-pass validity
+    rule — live here, not in the caller."""
+
+    def _sync(self, db: CveDatabase, mock_http: MockHttp) -> CveSync:
+        return make_sync(db, mock_http(lambda _request: pytest.fail("describe_resume must not fetch")))
+
+    def test_nvd_full_pass_describes_start_index_and_page(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        page_size = ENGINE_CONFIG.cache.sync.nvd.page_size
+        db.set_resume_point("nvd", 2 * page_size, None)
+        assert sync.describe_resume("nvd", resume=True) == f"resuming nvd from startIndex={2 * page_size} (page 3)"
+
+    def test_nvd_without_a_checkpoint_has_no_line(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        assert sync.describe_resume("nvd", resume=True) is None
+
+    def test_nvd_incremental_run_discards_the_checkpoint(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        # The engine writes NVD checkpoints on full passes only; with a
+        # last-modified filter stored, the engine discards the point — the
+        # description must not promise a resume the run will not perform.
+        sync = self._sync(db, mock_http)
+        db.set_resume_point("nvd", 500, None)
+        db.set_sync_state("nvd", "2026-01-01T00:00:00+00:00", "2026-01-01")
+        assert sync.describe_resume("nvd", resume=True) is None
+
+    def test_github_describes_the_stored_cursor(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        db.set_resume_point("github-advisory", 2, "https://api.github.com/advisories?after=abc&page=3")
+        assert sync.describe_resume("github-advisory", resume=True) == "resuming github-advisory from stored cursor"
+
+    def test_github_without_a_cursor_has_no_line(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        db.set_resume_point("github-advisory", 2, None)
+        assert sync.describe_resume("github-advisory", resume=True) is None
+
+    def test_osv_describes_the_next_ecosystem(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        db.set_resume_point("osv", 3, None)
+        assert sync.describe_resume("osv", resume=True) == "resuming osv from ecosystem 4"
+
+    def test_fresh_run_has_no_line(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        db.set_resume_point("nvd", 500, None)
+        assert sync.describe_resume("nvd", resume=False) is None
+
+    def test_unknown_source_has_no_line(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        sync = self._sync(db, mock_http)
+        assert sync.describe_resume("mal", resume=True) is None
+
+
+# ---------------------------------------------------------------------------
 # Helper function tests
 # ---------------------------------------------------------------------------
 

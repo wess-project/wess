@@ -143,8 +143,9 @@ SyncSource = Literal["nvd", "github-advisory", "osv", "all"]
 #: Feed order for ``source="all"``: the feeds fan out concurrently, results
 #: aggregate in this order regardless of completion order, and it is the
 #: same order in which :meth:`CveDatabase.upsert_cves` accumulates
-#: ``source`` tokens.
-_SYNC_ORDER = ("nvd", "github-advisory", "osv")
+#: ``source`` tokens.  Callers that walk the feeds (the CLI's resume
+#: preview) iterate this tuple instead of re-typing it.
+SYNC_ORDER = ("nvd", "github-advisory", "osv")
 
 
 async def _sleep(seconds: float) -> None:
@@ -215,7 +216,7 @@ class CveSync:
         With *source* ``"all"`` the feeds fan out concurrently: their rate
         limits, checkpoints and upserts are independent, so the run takes as
         long as its slowest feed rather than the sum of the three.  Results
-        aggregate in :data:`_SYNC_ORDER` regardless of completion order; a
+        aggregate in :data:`SYNC_ORDER` regardless of completion order; a
         source that exhausts its retries — or crashes unexpectedly — reports
         its error there while the other feeds still finish.
 
@@ -227,7 +228,7 @@ class CveSync:
         """
         client = self._external_client or httpx.AsyncClient(timeout=self._timeout)
         try:
-            names = [name for name in _SYNC_ORDER if source in (name, "all")]
+            names = [name for name in SYNC_ORDER if source in (name, "all")]
             results: list[SyncResult | BaseException] = await asyncio.gather(
                 *(self._sync_source(client, name, progress, resume=resume) for name in names),
                 return_exceptions=True,
@@ -250,6 +251,42 @@ class CveSync:
         finally:
             if self._external_client is None:
                 await client.aclose()
+
+    def describe_resume(self, source: str, *, resume: bool) -> str | None:
+        """The ready-to-print resume line for *source*, or ``None``.
+
+        The checkpoint encoding is the sync layer's own knowledge — what a
+        stored resume point means for this feed, and how it maps to a page
+        number — so callers print this line verbatim instead of re-deriving
+        it from :meth:`CveDatabase.get_resume_point`.  A fresh run
+        (*resume* false) has no line: the engine clears every stored
+        checkpoint.  An NVD checkpoint belongs to the full pass that wrote
+        it; when the stored sync state carries a last-modified filter the
+        engine discards the checkpoint, and so does this.
+        """
+        if not resume:
+            return None
+        if source == "nvd":
+            state = self._db.get_sync_state("nvd")
+            if state and state[1]:
+                return None  # incremental pass: the engine discards the checkpoint
+            point = self._db.get_resume_point("nvd")
+            if point is None or point[0] is None:
+                return None
+            start_index = point[0]
+            page = start_index // self._feed.nvd.page_size + 1
+            return f"resuming nvd from startIndex={start_index} (page {page})"
+        if source == "github-advisory":
+            point = self._db.get_resume_point("github-advisory")
+            if point is None or not point[1]:
+                return None
+            return "resuming github-advisory from stored cursor"
+        if source == "osv":
+            point = self._db.get_resume_point("osv")
+            if point is None or point[0] is None:
+                return None
+            return f"resuming osv from ecosystem {point[0] + 1}"
+        return None
 
     async def _sync_source(
         self, client: httpx.AsyncClient, name: str, progress: ProgressCallback | None, *, resume: bool
