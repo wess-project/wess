@@ -58,13 +58,14 @@ wess/
 │   │       ├── libraries.py  # JS library fingerprinting: name + version inventory (CDN URLs, filenames, banners, globals)
 │   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, persistence severity elevation
 │   │       ├── posture.py   # Posture probe finding model: PostureFinding + build_posture_findings
-│   │       ├── probe_assets.py # Shared matcher-splice contract: secret_matcher.js inlined into the walker script and the probe assets
+│   │       ├── probe_assets.py # Shared splice contract: secret_matcher.js + probe_helpers.js inlined into the walker script and the probe assets
+│   │       ├── probe_helpers.js # JS: shared probe helpers (pushAt, readBodyExcerpt, readBlobSlice, compilePattern, envelope) spliced into the value-bearing probes
 │   │       ├── secret.py   # Finding dataclass + SecretScanner adapter
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
 │   │       ├── storage/    # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
 │   │       │   ├── __init__.py      # Re-export layer: the one import path for the package's 28 public names
-│   │       │   ├── assets.py        # Shipped probe-asset paths + script builders (matcher-splice contract)
+│   │   │   ├── assets.py        # Shipped probe-asset paths + script builders (matcher + helpers splice contract)
 │   │       │   ├── cookies.py       # Python-side cookie audit: secret matching, JWT analysis, flag checks, Set-Cookie header inspection
 │   │       │   ├── inventory.py     # Quota/persistence inventory probe
 │   │       │   ├── lazy.py          # Lazy/SPA second-probe pass + snapshot diff

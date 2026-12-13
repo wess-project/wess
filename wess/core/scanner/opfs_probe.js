@@ -40,6 +40,8 @@
 async ({ maxEntries, maxDepth, maxFileBytes, patterns }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
+    // --- inlined from core/scanner/probe_helpers.js ---
+    __PROBE_HELPERS__;
     const matcher = buildMatcher(patterns);
     const { matchRecord, entropy, analyzeJwt } = matcher;
 
@@ -82,17 +84,6 @@ async ({ maxEntries, maxDepth, maxFileBytes, patterns }) => {
         'toml',
     ]);
 
-    // Attach one matcher finding list at a location: the matcher leaves
-    // location empty (the walker fills it) and stamps its js_walk source;
-    // the storage audit rewrites both.
-    function pushAt(list, location) {
-        for (const f of list) {
-            f.location = location;
-            f.source = 'storage';
-            findings.push(f);
-        }
-    }
-
     // One file: extension gate, then the content read as a slice under
     // the byte cap (a huge file is never fully buffered), then the NUL
     // sniff and the fatal UTF-8 decode, then the value-only match. The
@@ -124,8 +115,8 @@ async ({ maxEntries, maxDepth, maxFileBytes, patterns }) => {
             // excerpt cut mid-character at the byte cap.
             return;
         }
-        pushAt(matchRecord('', text, 'string', entropy(text)), 'opfs:' + relPath);
-        pushAt(analyzeJwt(text), 'opfs:' + relPath);
+        pushAt(findings, matchRecord('', text, 'string', entropy(text)), 'opfs:' + relPath);
+        pushAt(findings, analyzeJwt(text), 'opfs:' + relPath);
     }
 
     // Recursive walk: a directory at maxDepth is not entered (reported
@@ -165,15 +156,15 @@ async ({ maxEntries, maxDepth, maxFileBytes, patterns }) => {
         !navigator.storage ||
         typeof navigator.storage.getDirectory !== 'function'
     ) {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     let root;
     try {
         root = await navigator.storage.getDirectory();
     } catch {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     await walk(root, 0, '');
 
-    return { findings: findings, stats: stats, truncated: truncated };
+    return envelope(findings, stats, truncated);
 };

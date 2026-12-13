@@ -43,6 +43,8 @@
 async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
+    // --- inlined from core/scanner/probe_helpers.js ---
+    __PROBE_HELPERS__;
     const matcher = buildMatcher(patterns);
     const { matchRecord, entropy, analyzeJwt } = matcher;
 
@@ -50,36 +52,7 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
     const stats = {};
     const truncated = {};
 
-    // Compile the configured suspicious-path patterns for in-browser
-    // matching, with the matcher's own inline (?i) convention. A pattern
-    // JS cannot compile is skipped, never fatal: the Python side validates
-    // these patterns for its own engine (the network layer compiles them
-    // with re), so a JS-incompatible one is a config edge, not a crash.
-    function compilePattern(pattern) {
-        let src = pattern;
-        let flags = 'u';
-        if (src.startsWith('(?i)')) {
-            src = src.slice(4);
-            flags += 'i';
-        }
-        try {
-            return { re: new RegExp(src, flags), source: pattern };
-        } catch {
-            return null;
-        }
-    }
     const pathPatterns = (Array.isArray(suspiciousPaths) ? suspiciousPaths : []).map(compilePattern).filter(Boolean);
-
-    // Attach one matcher finding list at a location: the matcher leaves
-    // location empty (the walker fills it) and stamps its js_walk source;
-    // the storage audit rewrites both.
-    function pushAt(list, location) {
-        for (const f of list) {
-            f.location = location;
-            f.source = 'storage';
-            findings.push(f);
-        }
-    }
 
     // The leading name=value pair of one Set-Cookie value: the ';'-separated
     // attributes after it are hygiene noise the cookie surface already
@@ -108,53 +81,6 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
             t.includes('csv') ||
             t.includes('yaml')
         );
-    }
-
-    // Read at most maxBytes of the response body through its stream, then
-    // cancel: an oversized body is never fully buffered. Returns the
-    // excerpt decoded as UTF-8, or null when the body is missing,
-    // unreadable, or not valid UTF-8 text (binary that slipped past the
-    // gate, or an excerpt cut mid-character).
-    async function readBodyExcerpt(res, maxBytes) {
-        if (!res.body) return null;
-        let reader;
-        try {
-            reader = res.body.getReader();
-        } catch {
-            return null;
-        }
-        const chunks = [];
-        let total = 0;
-        try {
-            for (;;) {
-                const step = await reader.read();
-                if (step.done) break;
-                chunks.push(step.value);
-                total += step.value.length;
-                if (total > maxBytes) break;
-            }
-        } catch {
-            return null;
-        } finally {
-            try {
-                await reader.cancel();
-            } catch {
-                // The stream already errored or closed.
-            }
-        }
-        const excerpt = new Uint8Array(Math.min(total, maxBytes));
-        let pos = 0;
-        for (const chunk of chunks) {
-            const n = Math.min(chunk.length, maxBytes - pos);
-            excerpt.set(chunk.subarray(0, n), pos);
-            pos += n;
-            if (pos >= maxBytes) break;
-        }
-        try {
-            return new TextDecoder('utf-8', { fatal: true }).decode(excerpt);
-        } catch {
-            return null;
-        }
     }
 
     // One cached entry: URL (suspicious path, then query parameters), then
@@ -197,8 +123,8 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
         // key tier on the parameter name and the value tiers (known
         // formats, both entropy tiers) on the value's normalized views.
         url.searchParams.forEach((value, name) => {
-            pushAt(matchRecord(name, value, 'string', entropy(value)), base + '?' + name);
-            pushAt(analyzeJwt(value), base + '?' + name);
+            pushAt(findings, matchRecord(name, value, 'string', entropy(value)), base + '?' + name);
+            pushAt(findings, analyzeJwt(value), base + '?' + name);
         });
 
         let res;
@@ -219,15 +145,23 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
         try {
             res.headers.forEach((value, name) => {
                 if (name.toLowerCase() === 'set-cookie') return;
-                pushAt(matchRecord(name, value, 'string', entropy(value)), base + '/response-headers/' + name);
-                pushAt(analyzeJwt(value), base + '/response-headers/' + name);
+                pushAt(
+                    findings,
+                    matchRecord(name, value, 'string', entropy(value)),
+                    base + '/response-headers/' + name
+                );
+                pushAt(findings, analyzeJwt(value), base + '/response-headers/' + name);
             });
             const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
             for (const raw of setCookies) {
                 const pair = cookiePair(raw);
                 if (pair) {
-                    pushAt(matchRecord(pair[0], pair[1], 'string', entropy(pair[1])), base + '/set-cookie/' + pair[0]);
-                    pushAt(analyzeJwt(pair[1]), base + '/set-cookie/' + pair[0]);
+                    pushAt(
+                        findings,
+                        matchRecord(pair[0], pair[1], 'string', entropy(pair[1])),
+                        base + '/set-cookie/' + pair[0]
+                    );
+                    pushAt(findings, analyzeJwt(pair[1]), base + '/set-cookie/' + pair[0]);
                 }
             }
         } catch {
@@ -240,18 +174,18 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
         if (!isReadableBody(res.headers.get('content-type'), res.headers.get('content-encoding'))) return;
         const text = await readBodyExcerpt(res, maxBodyBytes);
         if (text === null) return;
-        pushAt(matchRecord('', text, 'string', entropy(text)), base + '/body');
-        pushAt(analyzeJwt(text), base + '/body');
+        pushAt(findings, matchRecord('', text, 'string', entropy(text)), base + '/body');
+        pushAt(findings, analyzeJwt(text), base + '/body');
     }
 
     if (typeof caches === 'undefined' || typeof caches.keys !== 'function') {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     let names;
     try {
         names = await caches.keys();
     } catch {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     for (const name of names) {
         if (!name) continue;
@@ -282,5 +216,5 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
         }
     }
 
-    return { findings: findings, stats: stats, truncated: truncated };
+    return envelope(findings, stats, truncated);
 };

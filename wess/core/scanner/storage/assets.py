@@ -3,10 +3,11 @@
 One builder per in-browser probe asset.  The five value-bearing probes
 (Web Storage, IndexedDB, Cache API, OPFS, service worker + push) and the
 escape probe splice the JS matcher into the asset at the ``__MATCHER_BODY__``
-marker (:func:`wess.core.scanner.probe_assets.splice` — the shared splice
-contract :func:`wess.core.walker.build_walker_script` uses too); the
-posture, quota/inventory and escape-instrumentation assets match no secrets
-and are read straight.
+marker and the shared probe helpers at the ``__PROBE_HELPERS__`` marker
+(:func:`wess.core.scanner.probe_assets.splice` — the shared splice
+contract :func:`wess.core.walker.build_walker_script` uses for the matcher
+alone); the posture, quota/inventory and escape-instrumentation assets
+match no secrets and are read straight.
 
 The assets live one directory up (in :mod:`wess.core.scanner`), next to the
 walker script and the matcher: the package splits the Python side only —
@@ -52,45 +53,46 @@ _ESCAPES_INIT_JS_PATH = Path(__file__).parent.parent / "escapes_init.js"
 _ESCAPES_PROBE_JS_PATH = Path(__file__).parent.parent / "escapes_probe.js"
 
 
-def _splice_matcher(probe_js_path: Path, probe_label: str) -> str:
-    """Splice the matcher body into one of the in-browser probe assets.
+def _splice_probe(probe_js_path: Path, probe_label: str) -> str:
+    """Splice the matcher and helper bodies into one of the in-browser probe assets.
 
     The shared splice contract (:mod:`wess.core.scanner.probe_assets`, the
-    one :func:`wess.core.walker.build_walker_script` uses too): the asset
-    is read through the cached shipped-asset reader, its trailing ``;``
-    dropped — prettier keeps module-style files in expression-statement
-    form — and the matcher body inlined into the probe's arrow-function
-    scope at the ``__MATCHER_BODY__`` marker.  The asset is a bare
+    one :func:`wess.core.walker.build_walker_script` uses for the matcher):
+    the asset is read through the cached shipped-asset reader, its trailing
+    ``;`` dropped — prettier keeps module-style files in
+    expression-statement form — and the matcher body inlined into the
+    probe's arrow-function scope at the ``__MATCHER_BODY__`` marker, the
+    helpers body at the ``__PROBE_HELPERS__`` marker.  The asset is a bare
     arrow-function expression (the runner splices it as
     ``(<script>)(<args>)``).
     """
     probe_js = read_text(probe_js_path, label=probe_label, cached=True).strip()
-    return splice(probe_js.removesuffix(";"), asset=probe_label)
+    return splice(probe_js.removesuffix(";"), asset=probe_label, helpers=True)
 
 
 def build_storage_probe_script() -> str:
-    """Return the Web Storage probe script with the matcher body spliced in."""
-    return _splice_matcher(_STORAGE_PROBE_JS_PATH, "Storage probe script")
+    """Return the Web Storage probe script with the matcher and helper bodies spliced in."""
+    return _splice_probe(_STORAGE_PROBE_JS_PATH, "Storage probe script")
 
 
 def build_indexeddb_probe_script() -> str:
-    """Return the IndexedDB probe script with the matcher body spliced in."""
-    return _splice_matcher(_INDEXEDDB_PROBE_JS_PATH, "IndexedDB probe script")
+    """Return the IndexedDB probe script with the matcher and helper bodies spliced in."""
+    return _splice_probe(_INDEXEDDB_PROBE_JS_PATH, "IndexedDB probe script")
 
 
 def build_cache_probe_script() -> str:
-    """Return the Cache API probe script with the matcher body spliced in."""
-    return _splice_matcher(_CACHE_PROBE_JS_PATH, "Cache API probe script")
+    """Return the Cache API probe script with the matcher and helper bodies spliced in."""
+    return _splice_probe(_CACHE_PROBE_JS_PATH, "Cache API probe script")
 
 
 def build_opfs_probe_script() -> str:
-    """Return the OPFS probe script with the matcher body spliced in."""
-    return _splice_matcher(_OPFS_PROBE_JS_PATH, "OPFS probe script")
+    """Return the OPFS probe script with the matcher and helper bodies spliced in."""
+    return _splice_probe(_OPFS_PROBE_JS_PATH, "OPFS probe script")
 
 
 def build_sw_probe_script() -> str:
-    """Return the Service Worker + Push probe script with the matcher body spliced in."""
-    return _splice_matcher(_SW_PROBE_JS_PATH, "Service Worker probe script")
+    """Return the Service Worker + Push probe script with the matcher and helper bodies spliced in."""
+    return _splice_probe(_SW_PROBE_JS_PATH, "Service Worker probe script")
 
 
 def build_posture_probe_script() -> str:
@@ -129,5 +131,5 @@ def build_escapes_init_script(limits: ProbeLimits) -> str:
 
 
 def build_escapes_probe_script() -> str:
-    """Return the escape probe script with the matcher body spliced in."""
-    return _splice_matcher(_ESCAPES_PROBE_JS_PATH, "Escape probe script")
+    """Return the escape probe script with the matcher and helper bodies spliced in."""
+    return _splice_probe(_ESCAPES_PROBE_JS_PATH, "Escape probe script")

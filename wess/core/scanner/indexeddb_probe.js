@@ -32,6 +32,8 @@
 async ({ maxRecordsPerStore, maxBlobBytes, maxDepth, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
+    // --- inlined from core/scanner/probe_helpers.js ---
+    __PROBE_HELPERS__;
     const matcher = buildMatcher(patterns);
     const { matchRecord, entropy, analyzeJwt } = matcher;
 
@@ -69,16 +71,8 @@ async ({ maxRecordsPerStore, maxBlobBytes, maxDepth, patterns, scoring }) => {
         const t = typeof val;
         if (t === 'string' || t === 'number') {
             const s = String(val);
-            for (const f of matchRecord(key, s, 'string', entropy(s))) {
-                f.location = label;
-                f.source = 'storage';
-                findings.push(f);
-            }
-            for (const f of analyzeJwt(s)) {
-                f.location = label;
-                f.source = 'storage';
-                findings.push(f);
-            }
+            pushAt(findings, matchRecord(key, s, 'string', entropy(s)), label);
+            pushAt(findings, analyzeJwt(s), label);
             return;
         }
         if (isBlobLike(val)) {
@@ -241,5 +235,5 @@ async ({ maxRecordsPerStore, maxBlobBytes, maxDepth, patterns, scoring }) => {
         }
     }
 
-    return { findings: findings, stats: stats, truncated: truncated };
+    return envelope(findings, stats, truncated);
 };

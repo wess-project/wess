@@ -27,6 +27,8 @@
 ({ maxKeysPerStore, patterns }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
+    // --- inlined from core/scanner/probe_helpers.js ---
+    __PROBE_HELPERS__;
     const matcher = buildMatcher(patterns);
     const { matchRecord, entropy, analyzeJwt } = matcher;
 
@@ -70,16 +72,8 @@
                 // The same tiers as the walker: key patterns on the key,
                 // value patterns + both entropy tiers over the value's
                 // normalized views.
-                for (const f of matchRecord(key, value, 'string', entropy(value))) {
-                    f.location = label + ':' + key;
-                    f.source = 'storage';
-                    findings.push(f);
-                }
-                for (const f of analyzeJwt(value)) {
-                    f.location = label + ':' + key;
-                    f.source = 'storage';
-                    findings.push(f);
-                }
+                pushAt(findings, matchRecord(key, value, 'string', entropy(value)), label + ':' + key);
+                pushAt(findings, analyzeJwt(value), label + ':' + key);
             }
         } catch {
             // getItem/key can throw on a mutating store; skip the frame.
@@ -89,5 +83,5 @@
     probeStore('localStorage', () => window.localStorage);
     probeStore('sessionStorage', () => window.sessionStorage);
 
-    return { findings: findings, stats: stats, truncated: truncated };
+    return envelope(findings, stats, truncated);
 };

@@ -57,6 +57,8 @@
 async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
+    // --- inlined from core/scanner/probe_helpers.js ---
+    __PROBE_HELPERS__;
     const matcher = buildMatcher(patterns);
     const { matchRecord, entropy, analyzeJwt } = matcher;
 
@@ -67,7 +69,7 @@ async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns, scor
     // The recordings the instrumentation accumulated in this frame.
     const recording = typeof window !== 'undefined' && window.__wessEscapes ? window.__wessEscapes : null;
     if (!recording) {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     if (recording.truncated) {
         for (const [kind, flag] of Object.entries(recording.truncated)) {
@@ -153,14 +155,12 @@ async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns, scor
                 }
             }
             if (b.blob && typeof b.blob.slice === 'function') {
-                try {
-                    const buf = await b.blob.slice(0, maxBlobBytes).arrayBuffer();
-                    const text = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(buf));
+                // Unreadable blob (detached, or binary that is not valid
+                // UTF-8) reads as null: the URL findings still stand.
+                const text = await readBlobSlice(b.blob, maxBlobBytes);
+                if (text !== null) {
                     pushEscape(matchRecord('', text, 'string', entropy(text)), base + '/payload', 'beacon_exposure');
                     pushEscape(analyzeJwt(text), base + '/payload', 'beacon_exposure');
-                } catch {
-                    // Unreadable blob (detached, or binary that is not
-                    // valid UTF-8): the URL findings still stand.
                 }
             }
         }
@@ -231,5 +231,5 @@ async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns, scor
         }
     }
 
-    return { findings: findings, stats: stats, truncated: truncated };
+    return envelope(findings, stats, truncated);
 };

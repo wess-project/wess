@@ -44,6 +44,8 @@
 async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
+    // --- inlined from core/scanner/probe_helpers.js ---
+    __PROBE_HELPERS__;
     const matcher = buildMatcher(patterns);
     const { matchRecord, entropy, analyzeJwt } = matcher;
 
@@ -51,75 +53,18 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
     const stats = {};
     const truncated = {};
 
-    // Attach one matcher finding list at a location: the matcher leaves
-    // location empty (the walker fills it) and stamps its js_walk source;
-    // the storage audit rewrites both.
-    function pushAt(list, location) {
-        for (const f of list) {
-            f.location = location;
-            f.source = 'storage';
-            findings.push(f);
-        }
-    }
-
-    // Read at most maxBytes of a response body through its stream, then
-    // cancel: an oversized worker bundle is never fully buffered. Returns
-    // the excerpt decoded as UTF-8, or null when the body is missing,
-    // unreadable, or not valid UTF-8 text (an excerpt cut mid-character).
-    async function readBodyExcerpt(res, maxBytes) {
-        if (!res.body) return null;
-        let reader;
-        try {
-            reader = res.body.getReader();
-        } catch {
-            return null;
-        }
-        const chunks = [];
-        let total = 0;
-        try {
-            for (;;) {
-                const step = await reader.read();
-                if (step.done) break;
-                chunks.push(step.value);
-                total += step.value.length;
-                if (total > maxBytes) break;
-            }
-        } catch {
-            return null;
-        } finally {
-            try {
-                await reader.cancel();
-            } catch {
-                // The stream already errored or closed.
-            }
-        }
-        const excerpt = new Uint8Array(Math.min(total, maxBytes));
-        let pos = 0;
-        for (const chunk of chunks) {
-            const n = Math.min(chunk.length, maxBytes - pos);
-            excerpt.set(chunk.subarray(0, n), pos);
-            pos += n;
-            if (pos >= maxBytes) break;
-        }
-        try {
-            return new TextDecoder('utf-8', { fatal: true }).decode(excerpt);
-        } catch {
-            return null;
-        }
-    }
-
     if (
         typeof navigator === 'undefined' ||
         !navigator.serviceWorker ||
         typeof navigator.serviceWorker.getRegistrations !== 'function'
     ) {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     let registrations;
     try {
         registrations = await navigator.serviceWorker.getRegistrations();
     } catch {
-        return { findings: findings, stats: stats, truncated: truncated };
+        return envelope(findings, stats, truncated);
     }
     // Registrations first, before any fetch: the list is capped before a
     // single worker script is fetched, so an origin with a huge number of
@@ -171,8 +116,8 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
                 // Value-only match: the empty key can never fire the key
                 // tier, and the opaque entropy tier stays quiet on code
                 // prose — not token-shaped.
-                pushAt(matchRecord('', text, 'string', entropy(text)), 'sw:' + scriptURL);
-                pushAt(analyzeJwt(text), 'sw:' + scriptURL);
+                pushAt(findings, matchRecord('', text, 'string', entropy(text)), 'sw:' + scriptURL);
+                pushAt(findings, analyzeJwt(text), 'sw:' + scriptURL);
             }
         }
         if (scanPush) {
@@ -224,5 +169,5 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
     }
     if (scanPush) stats.subscriptions = subscriptions;
 
-    return { findings: findings, stats: stats, truncated: truncated };
+    return envelope(findings, stats, truncated);
 };
