@@ -3,11 +3,16 @@
 No browser is launched: page.evaluate is an AsyncMock that records the
 script string and returns canned findings.
 
-Coverage decision: the assembled walker script has no Node-level DOM test —
-a DOM stub would cost more than the storage probes' — and that is
-deliberate: the emitted script's runtime behavior is verified end-to-end by
-the integration slice (``tests/test_integration.py``), which scans real
-pages through the real script.  Background (measured against the assembled
+Coverage decision: the assembled walker script (asset ``wess/core/walker.js``)
+has two runtime guards.  ``tests/node/walker.test.js`` runs it against a
+minimal DOM/window mock — depth cap, circular refs, shadow-root
+penetration, iframe following, attribute/text-node recording — and the
+integration slice (``tests/test_integration.py``) scans real pages through
+the real script in Chromium.  The string-level pins below keep the splice
+contract honest on the Python side: matcher body inlined, export line
+stripped, shadow-root guards present in the assembled asset.
+
+Background on the shadow-root logic (measured against the assembled
 script in Chromium, 2026-12-12):
 
 - ``Object.keys`` on a ``ShadowRoot`` is empty, so the key walk alone never
@@ -44,7 +49,7 @@ def make_page(findings: list[dict[str, Any]] | None = None) -> AsyncMock:
 
 class TestBuildWalkerScript:
     """Pin the splice contract of the generated script: string-level
-    assertions against the Python-side JS template (matcher body,
+    assertions against the assembled ``walker.js`` asset (matcher body,
     shadow-root guards, entropy function) that ``build_walker_script``
     embeds in browser probes.  The emitted JavaScript's behavior itself
     is covered by ``tests/node/*.test.js`` and the integration suite.
@@ -59,8 +64,9 @@ class TestBuildWalkerScript:
 
     def test_script_is_valid_function_expression(self) -> None:
         script = build_walker_script()
-        # The script is an IIFE-style function expression: ({...}) => {...}
-        assert script.startswith("({ maxDepth, maxProps")
+        # The asset is an IIFE-style function expression behind its header
+        # comment: ({...}) => {...}
+        assert "({ maxDepth, maxProps, followIframes, followShadowDom, patterns }) => {" in script
         assert "const matcher = buildMatcher(patterns)" in script
 
     def test_script_contains_walker_logic(self) -> None:
@@ -74,7 +80,7 @@ class TestBuildWalkerScript:
         # Reading shadowRoot on a cross-origin frame throws SecurityError;
         # every shadow-root access in the walker goes through one guard.
         script = build_walker_script()
-        assert script.count("try { return obj.shadowRoot; } catch { return null; }") == 1
+        assert script.count("return obj.shadowRoot;") == 1
         assert script.count("getShadowRoot(") == 4  # definition + 3 call sites
 
     def test_script_scans_shadow_dom_content(self) -> None:

@@ -51,6 +51,7 @@ wess/
 │   │   ├── report_script.js # HTML report table controls: sorting + filtering (self-contained, no deps)
 │   │   ├── report_style.css # HTML report page styling
 │   │   ├── report_template.html # HTML report page skeleton ({url}/{count}/{style}/{body}/{script} placeholders)
+│   │   ├── walker.js       # In-browser JS object graph traversal asset (matcher spliced in by walker.py; node-tested)
 │   │   ├── walker.py       # In-browser JS object graph traversal bridge
 │   │   └── scanner/
 │   │       ├── __init__.py

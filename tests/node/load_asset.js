@@ -13,7 +13,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SCANNER_DIR = path.join(__dirname, '..', '..', 'wess', 'core', 'scanner');
+const CORE_DIR = path.join(__dirname, '..', '..', 'wess', 'core');
+const SCANNER_DIR = path.join(CORE_DIR, 'scanner');
 
 const MATCHER_MARKER = '__MATCHER_BODY__';
 const MATCHER_EXPORT_LINE = 'module.exports = { buildMatcher };';
@@ -36,14 +37,23 @@ function loadHelpers() {
  * ``__MATCHER_BODY__`` marker replaced with the matcher body and the
  * ``__PROBE_HELPERS__`` marker with the helpers body, each when the asset
  * carries it (posture, quota and the escape instrumentation match nothing,
- * so they carry no markers), trimmed.  ``loadProbe`` drops the
- * statement-terminating semicolon on top of this before evaluating.
+ * so they carry no markers; the walker splices the matcher only), trimmed.
+ * ``loadProbeFrom`` drops the statement-terminating semicolon on top of
+ * this before evaluating.
  */
-function loadSource(name) {
-    let src = fs.readFileSync(path.join(SCANNER_DIR, name), 'utf8');
-    if (src.includes(MATCHER_MARKER)) src = src.replace(MATCHER_MARKER, loadMatcher());
-    if (src.includes(HELPERS_MARKER)) src = src.replace(HELPERS_MARKER, loadHelpers());
+function loadSourceFrom(dir, name) {
+    let src = fs.readFileSync(path.join(dir, name), 'utf8');
+    // replaceAll mirrors the Python side's str.replace: every marker
+    // occurrence is spliced, so a stray marker in a comment fails loudly
+    // on both sides instead of diverging.
+    if (src.includes(MATCHER_MARKER)) src = src.replaceAll(MATCHER_MARKER, loadMatcher());
+    if (src.includes(HELPERS_MARKER)) src = src.replaceAll(HELPERS_MARKER, loadHelpers());
     return src.trim();
+}
+
+/** ``loadSourceFrom`` rooted at the scanner directory — the frame probes' home. */
+function loadSource(name) {
+    return loadSourceFrom(SCANNER_DIR, name);
 }
 
 /**
@@ -51,11 +61,17 @@ function loadSource(name) {
  * it: a bare arrow function, not a CommonJS module, with the
  * statement-terminating semicolon dropped before it is wrapped as an
  * expression.  The ``sourceURL`` comment makes stack traces name the asset
- * file.
+ * file.  *dir* is the asset's directory (``SCANNER_DIR`` for the frame
+ * probes, ``CORE_DIR`` for the walker).
  */
+function loadProbeFrom(dir, name) {
+    const assetPath = path.join(dir, name);
+    return eval(`(${loadSourceFrom(dir, name).replace(/;$/, '')})\n//# sourceURL=${assetPath}`);
+}
+
+/** ``loadProbeFrom`` rooted at the scanner directory. */
 function loadProbe(name) {
-    const assetPath = path.join(SCANNER_DIR, name);
-    return eval(`(${loadSource(name).replace(/;$/, '')})\n//# sourceURL=${assetPath}`);
+    return loadProbeFrom(SCANNER_DIR, name);
 }
 
 /**
@@ -69,4 +85,13 @@ function evalScript(source, name) {
     return eval(`${source}\n//# sourceURL=${path.join(SCANNER_DIR, name)}`);
 }
 
-module.exports = { evalScript, loadHelpers, loadMatcher, loadProbe, loadSource };
+module.exports = {
+    CORE_DIR,
+    evalScript,
+    loadHelpers,
+    loadMatcher,
+    loadProbe,
+    loadProbeFrom,
+    loadSource,
+    loadSourceFrom,
+};
