@@ -2,26 +2,11 @@
 'use strict';
 
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
+const { loadProbe } = require('./load_asset');
 
-const scannerDir = path.join(__dirname, '..', '..', 'wess', 'core', 'scanner');
-const matcherSrc = fs
-    .readFileSync(path.join(scannerDir, 'secret_matcher.js'), 'utf8')
-    .replace('module.exports = { buildMatcher };', '')
-    .trim();
-const probeSrc = fs
-    .readFileSync(path.join(scannerDir, 'indexeddb_probe.js'), 'utf8')
-    .replace('__MATCHER_BODY__', matcherSrc)
-    .trim()
-    // The asset is a bare arrow function, not a CommonJS module: prettier
-    // keeps module-style files in expression-statement form, so drop the
-    // statement-terminating semicolon before wrapping it as an expression.
-    .replace(/;$/, '');
-// The probe asset is a single async arrow function: evaluate it the way the
-// Python runner hands it to frame.evaluate().
-const probe = eval(`(${probeSrc})
-//# sourceURL=${path.join(scannerDir, 'indexeddb_probe.js')}`);
+// The probe asset is a single async arrow function: loadProbe evaluates it
+// the way the Python runner hands it to frame.evaluate().
+const probe = loadProbe('indexeddb_probe.js');
 
 // Mirrors the shipped default.yaml secrets section, with an exclusion added
 // to exercise the exclusion path and placeholder rules emptied so the

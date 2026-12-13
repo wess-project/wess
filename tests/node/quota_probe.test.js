@@ -2,20 +2,11 @@
 'use strict';
 
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
+const { loadProbe } = require('./load_asset');
 
-const scannerDir = path.join(__dirname, '..', '..', 'wess', 'core', 'scanner');
-const probeSrc = fs
-    .readFileSync(path.join(scannerDir, 'quota_probe.js'), 'utf8')
-    .trim()
-    // The asset is a bare arrow function, not a CommonJS module: drop the
-    // statement-terminating semicolon before wrapping it as an expression.
-    .replace(/;$/, '');
-// The probe asset is a single async arrow function: evaluate it the way the
-// Python runner hands it to frame.evaluate().
-const probe = eval(`(${probeSrc})
-//# sourceURL=${path.join(scannerDir, 'quota_probe.js')}`);
+// The probe asset is a single async arrow function: loadProbe evaluates it
+// the way the Python runner hands it to frame.evaluate().
+const probe = loadProbe('quota_probe.js');
 
 // Fake navigator: pass `{}` (or any value without a storage member) for an
 // engine without navigator.storage; setStorage() installs the two APIs.

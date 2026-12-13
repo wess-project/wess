@@ -4,29 +4,16 @@
 // The instrumentation is evaluated against a fake page environment
 // (fake navigator / BroadcastChannel / window / location); the probe
 // reads the recordings the fakes accumulate.  The matcher is spliced
-// into the probe the same way storage.py does it, so the tests run the
-// shipped source without a browser.
+// into the probe through the shared loader (tests/node/load_asset.js, the
+// JS twin of the Python splice contract), so the tests run the shipped
+// source without a browser.
 'use strict';
 
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
+const { evalScript, loadProbe, loadSource } = require('./load_asset');
 
-const scannerDir = path.join(__dirname, '..', '..', 'wess', 'core', 'scanner');
-const matcherSrc = fs
-    .readFileSync(path.join(scannerDir, 'secret_matcher.js'), 'utf8')
-    .replace('module.exports = { buildMatcher };', '')
-    .trim();
-const probeSrc = fs
-    .readFileSync(path.join(scannerDir, 'escapes_probe.js'), 'utf8')
-    .replace('__MATCHER_BODY__', matcherSrc)
-    .trim()
-    .replace(/;$/, '');
-const probe = eval(`(${probeSrc})
-//# sourceURL=${path.join(scannerDir, 'escapes_probe.js')}`);
-const initSrc = fs
-    .readFileSync(path.join(scannerDir, 'escapes_init.js'), 'utf8')
-    .trim()
+const probe = loadProbe('escapes_probe.js');
+const initSrc = loadSource('escapes_init.js')
     // build_escapes_init_script() substitutes the engine recording caps into
     // the asset's placeholder tokens; the tests pin the shipped values so the
     // instrumentation runs under the same bounds the browser would get.
@@ -92,8 +79,7 @@ function installGlobals() {
 // the page's own escape calls now accumulate into.
 function runInit() {
     installGlobals();
-    eval(`${initSrc}
-//# sourceURL=${path.join(scannerDir, 'escapes_init.js')}`);
+    evalScript(initSrc, 'escapes_init.js');
     return globalThis.window.__wessEscapes;
 }
 
@@ -347,8 +333,7 @@ async function main() {
         assert.strictEqual(beaconCalls[0][0], '/a');
         // Re-running the instrumentation is a no-op: the guard sees the
         // recording and the APIs are not wrapped twice.
-        eval(`${initSrc}
-//# sourceURL=${path.join(scannerDir, 'escapes_init.js')}`);
+        evalScript(initSrc, 'escapes_init.js');
         assert.strictEqual(globalThis.window.__wessEscapes, rec);
         navigator.sendBeacon('/b', 'data');
         assert.strictEqual(beaconCalls.length, 2);

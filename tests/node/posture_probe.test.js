@@ -2,22 +2,14 @@
 'use strict';
 
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
+const { loadProbe } = require('./load_asset');
 
-const scannerDir = path.join(__dirname, '..', '..', 'wess', 'core', 'scanner');
-const probeSrc = fs
-    .readFileSync(path.join(scannerDir, 'posture_probe.js'), 'utf8')
-    .trim()
-    // The asset is a bare arrow function, not a CommonJS module: drop the
-    // statement-terminating semicolon before wrapping it as an expression.
-    .replace(/;$/, '');
 // The probe asset is a single async arrow function taking an options argument
-// (the permission/feature name lists): evaluate it the way the Python runner
-// hands it to frame.evaluate(), and default the options to the shipped engine
-// lists so the bare probe() calls below exercise the engine-config names.
-const rawProbe = eval(`(${probeSrc})
-//# sourceURL=${path.join(scannerDir, 'posture_probe.js')}`);
+// (the permission/feature name lists): loadProbe evaluates it the way the
+// Python runner hands it to frame.evaluate(); the wrapper below defaults the
+// options to the shipped engine lists so the bare probe() calls exercise the
+// engine-config names.
+const rawProbe = loadProbe('posture_probe.js');
 const OPTIONS = {
     permissions: ['geolocation', 'clipboard-read', 'notifications', 'camera', 'microphone', 'persistent-storage'],
     features: ['camera', 'microphone', 'geolocation', 'fullscreen', 'payment', 'usb'],

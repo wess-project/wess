@@ -13,6 +13,10 @@ and the marker from here, so the contract lives in one place: a prettier
 reformat or an export-list change to the JS file fails fast with an error
 naming the asset, instead of silently shipping a probe that matches
 nothing.
+
+The node-side suites assemble the same artifact through
+``tests/node/load_asset.js`` — the JS twin of this contract — so a marker
+or export-line change fails in both languages' tests at once.
 """
 
 from __future__ import annotations

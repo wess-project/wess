@@ -135,6 +135,7 @@ wess/
     │       └── deep.html            # Three-level nested window graph (max_depth pruning)
     ├── node/
     │   ├── dump_matcher_findings.js # Parity harness driven by test_matcher_parity.py (not a test itself)
+    │   ├── load_asset.js        # Shared asset loader for the node suites: JS twin of probe_assets.py (not a test itself)
     │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
     │   ├── indexeddb_probe.test.js # Node tests for the IndexedDB probe asset
