@@ -65,7 +65,7 @@ def test_every_shipped_file_appears_in_the_readme_tree() -> None:
 _REFERENCE_GLOBS = (
     "wess/**/*.py",
     "wess/**/*.js",
-    "wess/config/*.yaml",
+    "wess/config/**/*.yaml",
     "tests/**/*.py",
     "tests/node/*.js",
     "docs/*.md",
