@@ -1,20 +1,93 @@
 """Unit tests for the scan orchestration helpers (``wess/core/orchestrator.py``).
 
 The end-to-end scan flow is covered by ``test_integration.py``; this file
-pins the pure helper behavior in isolation.
+pins the pure helper behavior and the stage registry in isolation.
 """
 
 from __future__ import annotations
 
+import inspect
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from helpers import make_finding
+from helpers import ENGINE_CONFIG, make_console, make_finding
 from rich.console import Console
 
+from wess.config.user_models import ScanConfig
+from wess.core import orchestrator
 from wess.core.orchestrator import _report_filename, _severity_summary, _write_report
+
+
+class TestStageRegistry:
+    """The pipeline order is a correctness contract: the escape
+    instrumentation before navigation, capture before collection,
+    mark-third-party before postprocess (a fold inherits the flag),
+    posture after the storage surfaces, filters last.
+    ``test_integration.py`` covers the assembled scan end to end; these
+    pins cover the registry itself.
+    """
+
+    def test_stage_order(self) -> None:
+        assert [stage.name for stage in orchestrator.STAGES] == [
+            "escape_instrumentation",
+            "navigate",
+            "walk",
+            "vuln_match",
+            "libraries",
+            "storage",
+            "mark_third_party",
+            "posture",
+            "postprocess",
+            "sort",
+            "filter",
+        ]
+
+    def test_every_stage_is_an_async_pass_over_the_context(self) -> None:
+        for stage in orchestrator.STAGES:
+            assert inspect.iscoroutinefunction(stage.run)
+
+
+def build_ctx(make_cfg: Callable[..., ScanConfig], **overrides: Any) -> orchestrator.ScanContext:
+    """A ScanContext with mocked scan handles — the stage-level unit-test
+    fixture: stages read the context, never the browser."""
+    config = make_cfg("https://example.com", **overrides)
+    controller = MagicMock()
+    controller.add_init_script = AsyncMock()
+    return orchestrator.ScanContext(
+        config=config,
+        engine=ENGINE_CONFIG,
+        url=config.target_url,
+        min_confidence=0.0,
+        console=make_console(),
+        controller=controller,
+        interceptor=MagicMock(),
+        vuln_matcher=MagicMock(),
+    )
+
+
+class TestEscapeInstrumentationStage:
+    """The stage-level unit tests the registry exists to enable: the
+    init-script gate with a mocked controller."""
+
+    async def test_installs_the_init_script_when_an_escape_surface_is_enabled(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        ctx = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage", "beacon"]})
+        await orchestrator._stage_escape_instrumentation(ctx)
+        ctx.controller.add_init_script.assert_awaited_once()
+
+    async def test_a_scan_that_audits_no_escape_never_patches_the_page(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        ctx = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage"]})
+        await orchestrator._stage_escape_instrumentation(ctx)
+        ctx.controller.add_init_script.assert_not_awaited()
+
+    async def test_storage_disabled_never_patches_the_page(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        ctx = build_ctx(make_cfg, **{"storage.enabled": False, "storage.surfaces": ["beacon"]})
+        await orchestrator._stage_escape_instrumentation(ctx)
+        ctx.controller.add_init_script.assert_not_awaited()
 
 
 class TestSeveritySummary:

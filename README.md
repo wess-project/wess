@@ -45,7 +45,7 @@ wess/
 │   │   ├── findings.py     # The Finding dataclass + report ordering/filter helpers (severity rank, min-confidence/min-severity drops)
 │   │   ├── locations.py    # The location grammar: URL/beacon/@origin shapes, durable-bucket prefixes, origin_of/with_origin
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
-│   │   ├── orchestrator.py # run_scan: browser → network capture → walk → match → JS library inventory → storage audit → report
+│   │   ├── orchestrator.py # run_scan: ordered stage pipeline (ScanContext + STAGES) — capture → walk → match → libraries → storage → posture → filters → report
 │   │   ├── report.py       # Output format renderers (console, csv, json, html)
 │   │   ├── report_assets.py # HTML report static assets: STYLE/SCRIPT/TEMPLATE read from the sibling files
 │   │   ├── report_script.js # HTML report table controls: sorting + filtering (self-contained, no deps)

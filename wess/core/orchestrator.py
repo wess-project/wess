@@ -21,6 +21,14 @@ script wraps the page's sendBeacon / BroadcastChannel / postMessage /
 storage-listener APIs — and probed after the walk, reporting what the
 page itself sent across the boundary.
 
+The pipeline is an ordered registry of named stages (:data:`STAGES`) over
+a mutable :class:`ScanContext`: ``run_scan`` builds the context, opens
+the browser and the CVE cache, runs the stages in order, and renders.
+The order is a correctness contract — the escape instrumentation before
+navigation, capture before collection, third-party marking before
+post-process (a fold inherits the flag), filters last — and
+``tests/test_orchestrator.py`` asserts it.
+
 Exit codes:
     0 = scan completed
     2 = error (bad config, unreachable host, timeout)
@@ -29,6 +37,7 @@ Exit codes:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -47,7 +56,7 @@ from wess.core.findings import (
 )
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
-from wess.core.scanner.libraries import identify_libraries
+from wess.core.scanner.libraries import Library, identify_libraries
 from wess.core.scanner.library_signatures import evaluate_library_probe
 from wess.core.scanner.postprocess import (
     analyze_network_tokens,
@@ -153,7 +162,8 @@ async def _collect_findings(
     second-probe pass follows the surfaces it re-probes, and the
     quota/persistence inventory follows them too — its persisted map feeds
     the elevation in :func:`_postprocess`.  The posture probe and the
-    report filters stay in :func:`run_scan`: their own lifetimes.
+    report filters are later stages of :data:`STAGES`: their own
+    lifetimes.
     """
     storage_cfg = config.storage
     inventory = InventoryResult([], {}, "")
@@ -266,8 +276,8 @@ def _postprocess(
     The order is the contract: persistence elevation runs before dedup
     (an elevated rank can change which folded member a same-value group
     keeps), and dedup runs before correlate (correlate annotates the
-    folded set).  Mark-third-party already ran — in :func:`run_scan`,
-    before this block — so a fold inherits the flag from any of its
+    folded set).  Mark-third-party already ran — an earlier stage of
+    :data:`STAGES` — so a fold inherits the flag from any of its
     members.  The passes run under the storage master switch alone (not
     the surfaces list): a stored token that also rides a captured request
     header is a stronger signal than either surface alone, and the passes
@@ -289,6 +299,170 @@ def _postprocess(
     findings.extend(scanner.scan(url_raw))
     findings = dedup_findings(findings)
     return correlate_findings(findings, interceptor.records)
+
+
+@dataclass
+class ScanContext:
+    """One scan's mutable state, threaded through the stage pipeline.
+
+    The inputs — the user config, the engine config, the target, the
+    resolved confidence floor, the console — and the live scan handles
+    (controller, interceptor, vulnerability matcher) are fixed when
+    :func:`run_scan` builds the context, before the first stage runs.
+    The outputs (findings, posture findings, quota inventory, library
+    inventory) start empty and are filled in :data:`STAGES` order; the
+    order is the contract and a test asserts it.
+    """
+
+    config: ScanConfig
+    engine: EngineConfig
+    url: str
+    min_confidence: float
+    console: Console
+    controller: BrowserController
+    interceptor: NetworkInterceptor
+    vuln_matcher: VulnMatcher
+    findings: list[Finding] = field(default_factory=list)
+    posture_findings: list[PostureFinding] = field(default_factory=list)
+    inventory: InventoryResult = field(default_factory=lambda: InventoryResult([], {}, ""))
+    libraries: list[Library] = field(default_factory=list)
+
+
+StageFn = Callable[[ScanContext], Awaitable[None]]
+
+
+class _Stage(NamedTuple):
+    """One pipeline stage: *name* identifies it in the registry and the
+    order test, *run* is the async pass over the context."""
+
+    name: str
+    run: StageFn
+
+
+async def _stage_escape_instrumentation(ctx: ScanContext) -> None:
+    """Install the escape-surface instrumentation before any page script runs.
+
+    The init script wraps the page's sendBeacon / BroadcastChannel /
+    postMessage / storage-listener APIs, so the escape probe can report
+    what the page itself sent across the boundary.  Installed only when
+    an escape surface is enabled: a scan that audits no escape never
+    patches the page.
+    """
+    storage_cfg = ctx.config.storage
+    if storage_cfg.enabled and escape_probe_enabled(storage_cfg):
+        await ctx.controller.add_init_script(build_escapes_init_script(ctx.engine.probe_limits))
+
+
+async def _stage_navigate(ctx: ScanContext) -> None:
+    """Navigate to the target — network capture is already attached."""
+    await ctx.controller.navigate(ctx.url)
+    title = await ctx.controller.title()
+    ctx.console.print(f"  [green]✓[/green] Page loaded: [italic]{title}[/italic]")
+    log.warning("captured %d network record(s)", len(ctx.interceptor.records))
+
+
+async def _stage_walk(ctx: ScanContext) -> None:
+    """JS object graph traversal + secret matching (in-browser)."""
+    raw = await walk_and_match(ctx.controller.page, ctx.config.walker, ctx.engine.secrets)
+    ctx.findings.extend(SecretScanner(ctx.engine.risk_mapping).scan(raw))
+
+
+async def _stage_vuln_match(ctx: ScanContext) -> None:
+    """Header fingerprinting, suspicious paths, offline CVE lookup."""
+    ctx.findings.extend(ctx.vuln_matcher.match(ctx.interceptor.records))
+
+
+async def _stage_libraries(ctx: ScanContext) -> None:
+    """JS library inventory: name + version from the captured script URLs,
+    license banners, and runtime globals.
+
+    The inventory is reported alongside findings as its own set; its CVE
+    pass resolves every entry against the local cache (the npm/<name>
+    rows the OSV and GitHub feeds key their advisories by) and turns
+    in-range hits into cve_match findings.  Without a cache DB the
+    inventory is still reported, unsearched.
+    """
+    probed = await evaluate_library_probe(ctx.controller.page, ctx.engine.libraries)
+    ctx.libraries = identify_libraries(ctx.interceptor.records, ctx.engine.libraries, probed=probed, page_url=ctx.url)
+    ctx.findings.extend(ctx.vuln_matcher.match_libraries(ctx.libraries))
+
+
+async def _stage_storage(ctx: ScanContext) -> None:
+    """The storage surfaces, the lazy second-probe pass and the quota
+    inventory — one gated pass, in stage order.
+    """
+    findings, inventory = await _collect_findings(ctx.controller, ctx.config, ctx.engine, ctx.interceptor, ctx.url, ctx.findings)
+    ctx.findings = findings
+    ctx.inventory = inventory
+
+
+async def _stage_mark_third_party(ctx: ScanContext) -> None:
+    """Mark findings whose location points at a domain other than the scan
+    target's.
+
+    Network findings are located at the record URL (a third-party CDN,
+    font host, or analytics endpoint), and storage findings from
+    cross-origin frames carry an @<origin> suffix.  Runs before dedup so
+    a folded finding can inherit the flag from any of its members.
+    """
+    ctx.findings = mark_third_party_findings(ctx.findings, ctx.url)
+
+
+async def _stage_posture(ctx: ScanContext) -> None:
+    """Posture probe (in-browser, per frame): permission grants via
+    navigator.permissions.query(), feature-policy blocks, and the
+    security-context state.
+
+    Deterministic API state, reported as slim observations (no severity
+    or confidence); no permission is ever requested or changed (see
+    probe_posture).
+    """
+    storage_cfg = ctx.config.storage
+    if storage_cfg.enabled and storage_cfg.posture_enabled and "posture" in storage_cfg.surfaces:
+        posture_raw = await probe_posture(ctx.controller.page, ctx.engine.posture)
+        ctx.posture_findings.extend(build_posture_findings(posture_raw))
+
+
+async def _stage_postprocess(ctx: ScanContext) -> None:
+    """The storage-gated cross-surface passes, in their load-bearing
+    order (:func:`_postprocess`).
+    """
+    ctx.findings = _postprocess(ctx.findings, ctx.interceptor, ctx.config, ctx.engine, ctx.inventory)
+
+
+async def _stage_sort(ctx: ScanContext) -> None:
+    """Order the findings for the report (severity rank, then confidence)."""
+    sort_findings(ctx.findings)
+
+
+async def _stage_filter(ctx: ScanContext) -> None:
+    """The report filters: the resolved confidence floor (the band named by
+    cli.scan.min_confidence) and the severity level named by
+    cli.scan.min_severity each drop findings the report would otherwise
+    show.
+
+    Posture findings carry no severity or confidence and pass through
+    untouched.
+    """
+    ctx.findings = drop_low_confidence(ctx.findings, ctx.min_confidence)
+    ctx.findings = drop_below_severity(ctx.findings, ctx.config.cli.scan.min_severity)
+
+
+#: The pipeline in order — the correctness contract the stage docstrings
+#: and ``tests/test_orchestrator.py`` pin.
+STAGES: tuple[_Stage, ...] = (
+    _Stage("escape_instrumentation", _stage_escape_instrumentation),
+    _Stage("navigate", _stage_navigate),
+    _Stage("walk", _stage_walk),
+    _Stage("vuln_match", _stage_vuln_match),
+    _Stage("libraries", _stage_libraries),
+    _Stage("storage", _stage_storage),
+    _Stage("mark_third_party", _stage_mark_third_party),
+    _Stage("posture", _stage_posture),
+    _Stage("postprocess", _stage_postprocess),
+    _Stage("sort", _stage_sort),
+    _Stage("filter", _stage_filter),
+)
 
 
 async def run_scan(app_config: AppConfig, console: Console) -> int:
@@ -314,6 +488,11 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     ``engine.risk_mapping`` supplies every finding's ``risk`` text; it is
     validated with the engine config before the scan starts, so no
     scanner reads a file while the scan runs.
+
+    The scan passes are an ordered registry (:data:`STAGES`) of named
+    stages over a :class:`ScanContext`: this function builds the context,
+    opens the browser and the CVE cache, runs the stages in order, and
+    renders the result.
     """
     config = app_config.scan
     engine = app_config.engine
@@ -350,98 +529,49 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             interceptor = NetworkInterceptor(engine.network)
             interceptor.attach(ctrl.page)
 
-            # Escape-surface instrumentation: wrap the page's sendBeacon /
-            # BroadcastChannel / postMessage / storage-listener APIs before
-            # any page script runs, so the escape probe can report what the
-            # page itself sent across the boundary.  Installed only when an
-            # escape surface is enabled: a scan that audits no escape never
-            # patches the page.
-            if config.storage.enabled and escape_probe_enabled(config.storage):
-                await ctrl.add_init_script(build_escapes_init_script(engine.probe_limits))
-
-            await ctrl.navigate(url)
-            title = await ctrl.title()
-            console.print(f"  [green]✓[/green] Page loaded: [italic]{title}[/italic]")
-            log.warning("captured %d network record(s)", len(interceptor.records))
-
-            # JS object graph traversal + secret matching (in-browser).
-            raw_findings = await walk_and_match(ctrl.page, config.walker, engine.secrets)
-            findings = SecretScanner(engine.risk_mapping).scan(raw_findings)
-            posture_findings: list[PostureFinding] = []
-
-            # Header fingerprinting, suspicious paths, offline CVE lookup.
+            # The vulnerability matcher is built once: it reads the
+            # pre-validated risk mapping and the CVE cache, and both match
+            # passes (records, libraries) share it.
             vuln_matcher = VulnMatcher(
                 engine.network, db=cve_db, risk_mapping=engine.risk_mapping, scoring=engine.finding_scoring
             )
-            findings.extend(vuln_matcher.match(interceptor.records))
 
-            # JS library inventory: name + version from the captured script
-            # URLs, license banners, and runtime globals.  The inventory is
-            # reported alongside findings as its own set; its CVE pass
-            # resolves every entry against the local cache (the npm/<name>
-            # rows the OSV and GitHub feeds key their advisories by) and
-            # turns in-range hits into cve_match findings.  Without a cache
-            # DB the inventory is still reported, unsearched.
-            probed = await evaluate_library_probe(ctrl.page, engine.libraries)
-            libraries = identify_libraries(interceptor.records, engine.libraries, probed=probed, page_url=url)
-            findings.extend(vuln_matcher.match_libraries(libraries))
-
-            # The storage surfaces, the lazy second-probe pass and the
-            # quota inventory — one gated pass, in stage order.
-            findings, inventory = await _collect_findings(ctrl, config, engine, interceptor, url, findings)
-
-            # Mark findings whose location points at a domain other than the
-            # scan target's: network findings are located at the record URL
-            # (a third-party CDN, font host, or analytics endpoint), and
-            # storage findings from cross-origin frames carry an @<origin>
-            # suffix.  Runs before dedup so a folded finding can inherit the
-            # flag from any of its members.
-            findings = mark_third_party_findings(findings, url)
-
-            # Posture probe (in-browser, per frame): permission grants via
-            # navigator.permissions.query(), feature-policy blocks, and the
-            # security-context state — deterministic API state, reported as
-            # slim observations (no severity or confidence); no permission is
-            # ever requested or changed (see probe_posture).
-            if config.storage.enabled and config.storage.posture_enabled and "posture" in config.storage.surfaces:
-                posture_raw = await probe_posture(ctrl.page, engine.posture)
-                posture_findings.extend(build_posture_findings(posture_raw))
-
-            findings = _postprocess(findings, interceptor, config, engine, inventory)
-
-            sort_findings(findings)
-
-            # The report filters: the resolved confidence floor (the band named
-            # by cli.scan.min_confidence) and the severity level named by
-            # cli.scan.min_severity each drop findings the report would
-            # otherwise show.  Posture findings carry no severity or confidence
-            # and pass through untouched.
-            findings = drop_low_confidence(findings, min_confidence)
-            findings = drop_below_severity(findings, config.cli.scan.min_severity)
+            ctx = ScanContext(
+                config=config,
+                engine=engine,
+                url=url,
+                min_confidence=min_confidence,
+                console=console,
+                controller=ctrl,
+                interceptor=interceptor,
+                vuln_matcher=vuln_matcher,
+            )
+            for stage in STAGES:
+                await stage.run(ctx)
 
             if output_format == "console":
                 render_report(
-                    [*findings, *posture_findings],
+                    [*ctx.findings, *ctx.posture_findings],
                     output_format="console",
                     console=console,
                     url=url,
-                    libraries=libraries,
+                    libraries=ctx.libraries,
                     bands=engine.confidence_bands,
                 )
             else:
                 rendered = render_report(
-                    [*findings, *posture_findings],
+                    [*ctx.findings, *ctx.posture_findings],
                     output_format=output_format,
                     console=console,
                     url=url,
-                    libraries=libraries,
+                    libraries=ctx.libraries,
                     bands=engine.confidence_bands,
                 )
                 if rendered is not None:
                     filename = _report_filename(output_format, datetime.now(UTC))
                     _write_report(config.output_dir, filename, rendered, console)
 
-            console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(findings)}")
+            console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(ctx.findings)}")
             return 0
     except Exception as e:
         console.print(f"\n[bold red]✗ Scan error:[/bold red] {e}")
