@@ -24,7 +24,7 @@ import csv
 import html as _html
 import io
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -402,75 +402,159 @@ def _references_html(references: tuple[str, ...]) -> str:
     return "<br>".join(f'<a href="{esc(u)}">{esc(_reference_label(u))}</a>' for u in references)
 
 
-def _cve_cells_html(cve: CveDetail | None) -> str:
-    """CVE detail cells: identifier, product, affected range, CVSS, EPSS, CWE, fix, published date.
+def _cve_cell(cve: CveDetail | None, build: Callable[[CveDetail], str]) -> str:
+    """One CVE-detail cell, or the em-dash placeholder when the finding carries no CVE provenance."""
+    return build(cve) if cve is not None else "<td>—</td>"
 
-    Eight columns; all ``—`` for findings without CVE provenance. CVSS is
-    coloured by score band and EPSS/CVSS carry numeric ``data-sort`` keys
-    so the table script orders them by value.
-    """
-    if cve is None:
-        return "<td>—</td>" * 8
+
+def _cve_ident_cell(cve: CveDetail) -> str:
     esc = _html.escape
     ident = esc(cve.cve_id)
     if cve.ghsa_id:
         ident += f"<br>{esc(cve.ghsa_id)}"
+    return f"<td>{ident}</td>"
+
+
+def _cve_product_cell(cve: CveDetail) -> str:
+    return f"<td>{_html.escape(cve.product) if cve.product else '—'}</td>"
+
+
+def _cve_affected_cell(cve: CveDetail) -> str:
     rng = cve.affected_range()
+    return f"<td>{_html.escape(rng) if rng else '—'}</td>"
+
+
+def _cve_cvss_cell(cve: CveDetail) -> str:
+    """CVSS cell: coloured by score band, numeric ``data-sort`` key so the table script orders it by value."""
     if cve.cvss_score is None:
-        cvss = "<td>—</td>"
-    else:
-        cvss = (
-            f'<td data-sort="{cve.cvss_score}" '
-            f'style="color:{_severity_css(_cvss_severity(cve.cvss_score))};font-weight:600">'
-            f"{cve.cvss_score:.1f}</td>"
-        )
+        return "<td>—</td>"
+    return (
+        f'<td data-sort="{cve.cvss_score}" '
+        f'style="color:{_severity_css(_cvss_severity(cve.cvss_score))};font-weight:600">'
+        f"{cve.cvss_score:.1f}</td>"
+    )
+
+
+def _cve_epss_cell(cve: CveDetail) -> str:
+    """EPSS cell: numeric ``data-sort`` key, percentile appended when present."""
     if cve.epss_score is None:
-        epss = "<td>—</td>"
-    else:
-        epss_text = f"{cve.epss_score:.2%}"
-        if cve.epss_percentile is not None:
-            epss_text += f" ({cve.epss_percentile:.1%})"
-        epss = f'<td data-sort="{cve.epss_score}">{epss_text}</td>'
+        return "<td>—</td>"
+    epss_text = f"{cve.epss_score:.2%}"
+    if cve.epss_percentile is not None:
+        epss_text += f" ({cve.epss_percentile:.1%})"
+    return f'<td data-sort="{cve.epss_score}">{epss_text}</td>'
+
+
+def _cve_cwe_cell(cve: CveDetail) -> str:
     cwe = " ".join(part for part in (cve.cwe_id, cve.cwe_name) if part)
-    return "".join(
-        [
-            f"<td>{ident}</td>",
-            f"<td>{esc(cve.product) if cve.product else '—'}</td>",
-            f"<td>{esc(rng) if rng else '—'}</td>",
-            cvss,
-            epss,
-            f"<td>{esc(cwe) if cwe else '—'}</td>",
-            f"<td>{esc(cve.fixed_version) if cve.fixed_version else '—'}</td>",
-            f"<td>{esc(cve.published_date) if cve.published_date else '—'}</td>",
-        ]
+    return f"<td>{_html.escape(cwe) if cwe else '—'}</td>"
+
+
+def _cve_fixed_cell(cve: CveDetail) -> str:
+    return f"<td>{_html.escape(cve.fixed_version) if cve.fixed_version else '—'}</td>"
+
+
+def _cve_published_cell(cve: CveDetail) -> str:
+    return f"<td>{_html.escape(cve.published_date) if cve.published_date else '—'}</td>"
+
+
+def _cve_column(builder: Callable[[CveDetail], str]) -> Callable[[Finding], str]:
+    """Adapt a CVE-detail cell builder to the column-cell signature: the
+    em-dash placeholder comes from :func:`_cve_cell` when the finding
+    carries no CVE provenance.
+    """
+
+    def cell(f: Finding) -> str:
+        return _cve_cell(f.cve, builder)
+
+    return cell
+
+
+class _Column(NamedTuple):
+    """One findings-table column: *header* the ``<th>`` label, *cell* the
+    ``<td>`` renderer for one finding.
+    """
+
+    header: str
+    cell: Callable[[Finding], str]
+
+
+def _cell_severity(f: Finding) -> str:
+    return (
+        f'<td data-sort="{severity_rank(f.severity)}" '
+        f'style="color:{_severity_css(f.severity)};font-weight:600">{_html.escape(f.severity.upper())}</td>'
+    )
+
+
+def _cell_type(f: Finding) -> str:
+    return f"<td>{_html.escape(f.finding_type)}</td>"
+
+
+def _cell_third_party(f: Finding) -> str:
+    return f'<td data-sort="{1 if f.third_party else 0}">{"yes" if f.third_party else "no"}</td>'
+
+
+def _cell_location(f: Finding) -> str:
+    return f'<td style="word-wrap: anywhere;">{_html.escape(f.location)}</td>'
+
+
+def _cell_detail(f: Finding) -> str:
+    return f"<td>{_html.escape(f.detail)}</td>"
+
+
+def _cell_value(f: Finding) -> str:
+    return f"<td>{_html.escape(f.value_preview) if f.value_preview else '—'}</td>"
+
+
+def _cell_risk(f: Finding) -> str:
+    return f"<td>{_html.escape(f.risk)}</td>"
+
+
+def _cell_references(f: Finding) -> str:
+    return f"<td>{_references_html(f.references)}</td>"
+
+
+def _columns(bands: Mapping[str, float]) -> tuple[_Column, ...]:
+    """The findings table's column spec for one render — *bands* feeds the
+    confidence label.  One source for the header and every row, in column
+    order, so adding a column touches one entry and the two cannot drift;
+    ``report_script.js`` sorts by cell position over the rendered DOM, so
+    this order is also the script's sort contract.
+    """
+
+    def confidence_cell(f: Finding) -> str:
+        return f'<td data-sort="{f.confidence}">{_html.escape(confidence_label(f.confidence, bands))}</td>'
+
+    return (
+        _Column("Severity", _cell_severity),
+        _Column("Type", _cell_type),
+        _Column("Third-party", _cell_third_party),
+        _Column("Confidence", confidence_cell),
+        _Column("Location", _cell_location),
+        _Column("Detail", _cell_detail),
+        _Column("Value", _cell_value),
+        _Column("Risk", _cell_risk),
+        _Column("References", _cell_references),
+        _Column("CVE", _cve_column(_cve_ident_cell)),
+        _Column("Product", _cve_column(_cve_product_cell)),
+        _Column("Affected", _cve_column(_cve_affected_cell)),
+        _Column("CVSS", _cve_column(_cve_cvss_cell)),
+        _Column("EPSS", _cve_column(_cve_epss_cell)),
+        _Column("CWE", _cve_column(_cve_cwe_cell)),
+        _Column("Fixed In", _cve_column(_cve_fixed_cell)),
+        _Column("Published", _cve_column(_cve_published_cell)),
     )
 
 
 def _table_html(findings: list[Finding], bands: Mapping[str, float]) -> str:
-    """Render the regular findings table (header + rows, including the sortable Third-party column)."""
-    esc = _html.escape
-    rows = [
-        "<tr>"
-        f'<td data-sort="{severity_rank(f.severity)}" '
-        f'style="color:{_severity_css(f.severity)};font-weight:600">{esc(f.severity.upper())}</td>'
-        f"<td>{esc(f.finding_type)}</td>"
-        f'<td data-sort="{1 if f.third_party else 0}">{"yes" if f.third_party else "no"}</td>'
-        f'<td data-sort="{f.confidence}">{esc(confidence_label(f.confidence, bands))}</td>'
-        f'<td style="word-wrap: anywhere;">{esc(f.location)}</td>'
-        f"<td>{esc(f.detail)}</td>"
-        f"<td>{esc(f.value_preview) if f.value_preview else '—'}</td>"
-        f"<td>{esc(f.risk)}</td>"
-        f"<td>{_references_html(f.references)}</td>" + _cve_cells_html(f.cve) + "</tr>"
-        for f in findings
-    ]
-    return (
-        "<table>\n<thead><tr>"
-        "<th>Severity</th><th>Type</th><th>Third-party</th><th>Confidence</th><th>Location</th>"
-        "<th>Detail</th><th>Value</th><th>Risk</th><th>References</th>"
-        "<th>CVE</th><th>Product</th><th>Affected</th><th>CVSS</th>"
-        "<th>EPSS</th><th>CWE</th><th>Fixed In</th><th>Published</th>"
-        "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
-    )
+    """Render the regular findings table (header + rows) from the column
+    spec (:func:`_columns`): header and rows derive from one source,
+    including the sortable Third-party column, so they cannot drift apart.
+    """
+    columns = _columns(bands)
+    header = "".join(f"<th>{_html.escape(col.header)}</th>" for col in columns)
+    rows = ["<tr>" + "".join(col.cell(f) for col in columns) + "</tr>" for f in findings]
+    return "<table>\n<thead><tr>" + header + "</tr></thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
 
 
 def _posture_table_html(findings: list[PostureFinding]) -> str:
