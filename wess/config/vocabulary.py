@@ -21,7 +21,7 @@ from __future__ import annotations
 OUTPUT_FORMATS = ("console", "csv", "json", "html")
 
 #: Canonical severity scale, most severe first.  Declared here (not in
-#: :mod:`wess.core.scanner.secret`, which ranks with it) so the CLI's
+#: :mod:`wess.core.scanner.adapter`, which ranks with it) so the CLI's
 #: ``cli.scan`` model can enforce ``--min-severity`` like every other knob.
 SEVERITY_LEVELS = ("critical", "high", "medium", "low", "info")
 

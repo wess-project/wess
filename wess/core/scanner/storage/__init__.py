@@ -11,7 +11,7 @@ path.
 - :mod:`~wess.core.scanner.storage.cookies` — the Python-side cookie audit
   (secret matching, JWT analysis, flag checks) and the script-cookie
   cross-check.  The raw-finding → Finding conversion is the shared
-  :class:`~wess.core.scanner.secret.SecretScanner` adapter.
+  :class:`~wess.core.scanner.adapter.SecretScanner` adapter.
 - :mod:`~wess.core.scanner.storage.assets` — the shipped probe assets'
   paths and script builders; the matcher-splice contract lives in
   :mod:`wess.core.scanner.probe_assets`.

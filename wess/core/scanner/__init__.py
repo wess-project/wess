@@ -1,9 +1,14 @@
 """Scanner modules: the detection, matching and audit surfaces.
 
-- ``secret.py`` / ``secret_match.py`` — the secret-detection adapter and the
-  Python-side mirror of the in-browser matcher (the cookie audit). The
-  :class:`~wess.core.findings.Finding` shape the adapters emit lives in
-  ``wess/core/findings.py``.
+- ``adapter.py`` — the :class:`~wess.core.scanner.adapter.SecretScanner`
+  adapter: converts the raw in-browser finding dicts into
+  :class:`~wess.core.findings.Finding` dataclasses (no detection logic;
+  the Finding shape lives in ``wess/core/findings.py``).
+- ``secret_match.py`` — the Python-side matching engine: mirror of the
+  in-browser matcher for data that never enters the page (the cookie
+  audit).
+- ``secret_matcher.js`` — the in-browser matching engine (regex + entropy),
+  spliced into the walker script and the probes by ``probe_assets.py``.
 - ``probe_assets.py`` — the shared matcher-splice contract: ``secret_matcher.js``
   inlined into the walker script and the in-browser probe assets.
 - ``storage/`` — the client-side storage audit package: the Python-side

@@ -56,6 +56,7 @@ from wess.core.findings import (
 )
 from wess.core.network import NetworkInterceptor
 from wess.core.report import render_report
+from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.libraries import Library, identify_libraries
 from wess.core.scanner.library_signatures import evaluate_library_probe
 from wess.core.scanner.postprocess import (
@@ -67,7 +68,6 @@ from wess.core.scanner.postprocess import (
     scan_url_query_params,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
-from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.core.scanner.storage import (
     VALUE_BEARING_SURFACES,

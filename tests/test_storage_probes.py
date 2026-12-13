@@ -20,7 +20,7 @@ from playwright.async_api import Error
 
 from wess.config.engine_models import RiskMapping
 from wess.core.locations import origin_of
-from wess.core.scanner.secret import SecretScanner
+from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import (
     ESCAPE_SURFACES,

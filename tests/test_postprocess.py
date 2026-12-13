@@ -26,6 +26,7 @@ from helpers import (
 from wess.config.engine_models import RiskMapping
 from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
+from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.postprocess import (
     analyze_network_tokens,
     correlate_findings,
@@ -34,7 +35,6 @@ from wess.core.scanner.postprocess import (
     mark_third_party_findings,
     scan_url_query_params,
 )
-from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 
 

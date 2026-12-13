@@ -20,7 +20,7 @@ from helpers import (
 
 from wess.config.engine_models import RiskMapping
 from wess.core.findings import Finding
-from wess.core.scanner.secret import SecretScanner
+from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.secret_match import PREVIEW_LIMIT, RawFinding, SecretMatcher
 
 

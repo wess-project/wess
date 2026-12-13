@@ -611,7 +611,7 @@ finding_scoring:
   storage_quota: {severity: info, confidence: 0.9}
   storage_secret: {severity: medium, confidence: 0.5}
 
-# Finding type -> risk description (wess/core/scanner/secret.py,
+# Finding type -> risk description (wess/core/scanner/adapter.py,
 # wess/core/scanner/vuln.py, wess/core/scanner/storage/): the text every
 # report format attaches to each finding, looked up by finding type.
 # ``default`` is the wording for a finding type the section does not name,

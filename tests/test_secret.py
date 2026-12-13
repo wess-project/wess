@@ -1,4 +1,4 @@
-"""Unit tests for the SecretScanner adapter (core/scanner/secret.py)."""
+"""Unit tests for the SecretScanner adapter (core/scanner/adapter.py)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from wess.core.findings import (
     severity_rank,
     sort_findings,
 )
-from wess.core.scanner.secret import SecretScanner
+from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.secret_match import RawFinding
 
 
