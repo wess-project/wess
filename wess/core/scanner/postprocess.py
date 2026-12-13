@@ -177,7 +177,7 @@ def analyze_network_tokens(
     request header is a ``token_analysis`` finding at ``network:<header>``
     (Playwright lowercases header names, so a Bearer token reads
     ``network:authorization``), source ``network``, no ``risk`` key (the
-    StorageScanner injects it).  The seen-set keys on ``(header name,
+    SecretScanner adapter injects it).  The seen-set keys on ``(header name,
     preview)``: the same token in the same header across records is reported
     once; different headers keep their own findings.  *now* overrides the
     expiry clock (tests); ``None`` means ``time.time()``.

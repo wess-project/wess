@@ -48,11 +48,9 @@ from urllib.parse import urlparse
 
 from playwright.async_api import Error, Page
 
-from wess.config.engine_models import RiskMapping, SecretPatterns
+from wess.config.engine_models import SecretPatterns
 from wess.config.user_models import StorageConfig
-from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.utils.logging import get_logger
 
@@ -85,24 +83,6 @@ async () => {
     return Array.from(names);
 }
 """
-
-
-class StorageScanner:
-    """Adapter: converts raw storage finding dicts into Finding dataclasses.
-
-    Storage findings (the Python cookie audit here and the in-browser
-    probes for Web Storage / IndexedDB / Cache API / OPFS) use exactly the
-    secret findings' wire shape, so conversion — malformed-entry skipping,
-    ``risk`` lookup by finding type through the injected
-    :class:`~wess.config.engine_models.RiskMapping`, and the severity/confidence
-    sort — is delegated to the one adapter that already implements it.
-    """
-
-    def __init__(self, risk_mapping: RiskMapping) -> None:
-        self._delegate = SecretScanner(risk_mapping)
-
-    def scan(self, raw_findings: list[RawFinding]) -> list[Finding]:
-        return self._delegate.scan(raw_findings)
 
 
 async def script_cookie_names(page: Page) -> list[str]:

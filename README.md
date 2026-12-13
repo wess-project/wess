@@ -63,7 +63,7 @@ wess/
 │   │       ├── secret_matcher.js  # JS: regex + Shannon entropy matching
 │   │       ├── secret_match.py  # Python matcher mirror + browser-IPC payload (same tiers & preview policy)
 │   │       ├── storage/    # Client-side storage audit: cookie secrets + flag hygiene + Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota inventory / Escape-surface probes + JWT token analysis
-│   │       │   ├── __init__.py      # Re-export layer: the one import path for the package's 28 public names
+│   │       │   ├── __init__.py      # Re-export layer: the one import path for the package's 27 public names
 │   │       │   ├── assets.py        # Shipped probe-asset paths + script builders (matcher-splice contract)
 │   │       │   ├── cookies.py       # Python-side cookie audit: secret matching, JWT analysis, flag checks, Set-Cookie header inspection
 │   │       │   ├── inventory.py     # Quota/persistence inventory probe

@@ -19,8 +19,8 @@ granted permission, a feature the policy blocks, or an insecure context —
 slim ``{location, detail}`` dicts), and the escape types ``beacon_exposure``,
 ``cross_tab_leak`` and ``wildcard_postmessage``.  The matcher-shaped types
 (``storage_secret``, ``token_analysis``) leave as the JS matcher's wire
-shape; :class:`~wess.core.scanner.storage.cookies.StorageScanner` turns them
-into Finding dataclasses.
+shape; the shared :class:`~wess.core.scanner.secret.SecretScanner` adapter
+turns them into Finding dataclasses.
 
 The escape surfaces (``ESCAPE_SURFACES``) share one instrumentation init
 script and one probe asset; :func:`escape_probe_enabled` gates both halves

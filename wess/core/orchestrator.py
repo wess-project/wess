@@ -62,7 +62,6 @@ from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.core.scanner.storage import (
     InventoryResult,
-    StorageScanner,
     audit_cookies,
     build_escapes_init_script,
     diff_lazy_findings,
@@ -158,7 +157,7 @@ async def _collect_findings(
     if not storage_cfg.enabled:
         return findings, inventory
 
-    scanner = StorageScanner(engine.risk_mapping)
+    scanner = SecretScanner(engine.risk_mapping)
     first_pass_raw: list[RawFinding] = []
 
     async def _cookie_raw() -> list[RawFinding]:
@@ -279,7 +278,7 @@ def _postprocess(
     matcher = SecretMatcher(engine.secrets)
     net_raw = analyze_network_tokens(interceptor.records, matcher)
     url_raw = scan_url_query_params(interceptor.records, matcher)
-    scanner = StorageScanner(engine.risk_mapping)
+    scanner = SecretScanner(engine.risk_mapping)
     findings.extend(scanner.scan(net_raw))
     findings.extend(scanner.scan(url_raw))
     findings = dedup_findings(findings)

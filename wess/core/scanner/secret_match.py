@@ -98,10 +98,9 @@ class RawFinding(TypedDict, total=False):
     """The browser→Python wire shape of one finding.
 
     The walker and the storage probes emit these dicts (eight string
-    keys); the Python-side adapters
-    (:class:`~wess.core.scanner.secret.SecretScanner` and
-    :class:`~wess.core.scanner.storage.cookies.StorageScanner`) consume
-    them and turn each entry into a :class:`~wess.core.findings.Finding`.
+    keys); the Python-side adapter
+    (:class:`~wess.core.scanner.secret.SecretScanner`) consumes them and
+    turns each entry into a :class:`~wess.core.findings.Finding`.
 
     ``total=False`` mirrors the runtime contract: malformed entries
     (missing keys, wrong types) are skipped by the adapters rather than

@@ -3,7 +3,8 @@ the secrets engine over cookie names/values, flag hygiene (HttpOnly / Secure /
 SameSite), scope-and-state checks, provenance, the ``document.cookie`` /
 ``cookieStore`` collector, and JWT-cookie decoding.
 
-The ``StorageScanner`` adapter lives in ``test_storage.py`` and the in-browser
+The raw-finding → Finding conversion (the shared ``SecretScanner`` adapter,
+over storage-shaped findings) lives in ``test_storage.py`` and the in-browser
 probe assets in ``test_storage_probes.py``; the shared matching engine has its
 own suite: ``test_secret_match.py``.
 """

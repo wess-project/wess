@@ -1,5 +1,6 @@
-"""Unit tests for the ``StorageScanner`` adapter and the JWT token analysis
-(the ``analyze_jwt`` Python mirror).
+"""Unit tests for the raw-finding → Finding conversion of storage-shaped
+findings (through the shared ``SecretScanner`` adapter) and the JWT token
+analysis (the ``analyze_jwt`` Python mirror).
 
 The cookie audit and collectors live in ``test_storage_cookies.py`` and the
 in-browser probe assets in ``test_storage_probes.py``.  The shared matching
@@ -19,11 +20,15 @@ from helpers import (
 
 from wess.config.engine_models import RiskMapping
 from wess.core.findings import Finding
+from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import PREVIEW_LIMIT, RawFinding, SecretMatcher
-from wess.core.scanner.storage import StorageScanner
 
 
-class TestStorageScanner:
+class TestStorageFindingConversion:
+    """The one adapter (``SecretScanner``) over storage-shaped raw findings:
+    the storage pipeline no longer has a wrapper of its own, so these pin the
+    conversion the storage findings actually travel through."""
+
     def _raw(self, finding_type: str, severity: str, confidence: float) -> RawFinding:
         return {
             "finding_type": finding_type,
@@ -37,7 +42,7 @@ class TestStorageScanner:
         }
 
     def test_storage_findings_get_their_risk_texts(self, risk_mapping: RiskMapping) -> None:
-        findings = StorageScanner(risk_mapping).scan(
+        findings = SecretScanner(risk_mapping).scan(
             [self._raw("storage_secret", "high", 0.9), self._raw("cookie_flags", "medium", 0.8)]
         )
         assert [f.finding_type for f in findings] == ["storage_secret", "cookie_flags"]  # severity-sorted
@@ -48,12 +53,12 @@ class TestStorageScanner:
         assert findings[0].risk != risk_mapping.describe("secret_value")  # own texts, not the JS-walk ones
 
     def test_source_survives_conversion(self, risk_mapping: RiskMapping) -> None:
-        findings = StorageScanner(risk_mapping).scan([self._raw("cookie_flags", "medium", 0.8)])
+        findings = SecretScanner(risk_mapping).scan([self._raw("cookie_flags", "medium", 0.8)])
         assert findings[0].source == "storage"
 
     def test_malformed_entry_is_skipped(self, risk_mapping: RiskMapping) -> None:
         good = self._raw("cookie_flags", "medium", 0.8)
-        findings: list[Finding] = StorageScanner(risk_mapping).scan([good, {"finding_type": "cookie_flags"}])
+        findings: list[Finding] = SecretScanner(risk_mapping).scan([good, {"finding_type": "cookie_flags"}])
         assert len(findings) == 1
 
     def test_shipped_risk_texts_cover_storage_types(self, risk_mapping: RiskMapping) -> None:

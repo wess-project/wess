@@ -5,7 +5,7 @@ diff, and the escape-surface gating and wiring.
 
 Each probe's in-browser behavior is verified in the node-side suites under
 ``tests/node/``; the cookie audit lives in ``test_storage_cookies.py`` and the
-``StorageScanner`` conversion in ``test_storage.py``.
+raw-finding → Finding conversion in ``test_storage.py``.
 """
 
 from __future__ import annotations
@@ -20,10 +20,10 @@ from playwright.async_api import Error
 
 from wess.config.engine_models import RiskMapping
 from wess.core.locations import origin_of
+from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import (
     ESCAPE_SURFACES,
-    StorageScanner,
     build_cache_probe_script,
     build_escapes_init_script,
     build_escapes_probe_script,
@@ -72,7 +72,7 @@ class TestWebStorageProbe:
 
     def test_probe_findings_convert_with_storage_risk(self, risk_mapping: RiskMapping) -> None:
         # The probe runner remaps the matcher's walker-shaped types to
-        # storage_secret before StorageScanner sees them (the risk mapping
+        # storage_secret before the adapter sees them (the risk mapping
         # keys off the type), exactly like the cookie path.
         raw: RawFinding = {
             "finding_type": "storage_secret",
@@ -84,7 +84,7 @@ class TestWebStorageProbe:
             "matched_pattern": "AKIA[A-Z0-9]{16}",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "storage_secret"
         assert findings[0].location == "localStorage:apiKey"
@@ -106,7 +106,7 @@ class TestIndexedDbProbe:
 
     def test_probe_findings_convert_with_storage_risk(self, risk_mapping: RiskMapping) -> None:
         # The probe runner remaps the matcher's walker-shaped types to
-        # storage_secret before StorageScanner sees them (the risk mapping
+        # storage_secret before the adapter sees them (the risk mapping
         # keys off the type), exactly like the Web Storage path.
         raw: RawFinding = {
             "finding_type": "storage_secret",
@@ -118,7 +118,7 @@ class TestIndexedDbProbe:
             "matched_pattern": "AKIA[A-Z0-9]{16}",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "storage_secret"
         assert findings[0].location == "indexeddb:appdb/sessions/u1/token"
@@ -153,7 +153,7 @@ class TestCacheProbe:
             "matched_pattern": "/wp-admin",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "vuln_path"
         assert findings[0].source == "storage"
@@ -293,7 +293,7 @@ class TestSwProbe:
             "matched_pattern": "registration",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "service_worker"
         assert findings[0].source == "storage"
@@ -310,7 +310,7 @@ class TestSwProbe:
             "matched_pattern": "endpoint",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "push_subscription"
         assert findings[0].source == "storage"
@@ -478,7 +478,7 @@ class TestQuotaInventoryProbe:
             "matched_pattern": "usage_threshold",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "storage_quota"
         assert findings[0].severity == "info"
@@ -573,7 +573,7 @@ class TestLazyProbe:
             "source": "storage",
         }
         out = diff_lazy_findings([], [raw])
-        findings = StorageScanner(risk_mapping).scan(out)
+        findings = SecretScanner(risk_mapping).scan(out)
         assert len(findings) == 1
         assert findings[0].finding_type == "storage_secret"
         assert findings[0].risk == risk_mapping.describe("storage_secret")
@@ -716,7 +716,7 @@ class TestEscapeSurfaces:
             "matched_pattern": "AKIA[A-Z0-9]{16}",
             "source": "storage",
         }
-        findings = StorageScanner(risk_mapping).scan([raw])
+        findings = SecretScanner(risk_mapping).scan([raw])
         assert len(findings) == 1
         assert findings[0].finding_type == "beacon_exposure"
         assert findings[0].risk == risk_mapping.describe("beacon_exposure")
