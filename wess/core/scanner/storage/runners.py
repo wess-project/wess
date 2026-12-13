@@ -26,7 +26,7 @@ The escape surfaces (``ESCAPE_SURFACES``) share one instrumentation init
 script and one probe asset; :func:`escape_probe_enabled` gates both halves
 of the escape pass on ``storage.surfaces``.
 
-Privacy policy: values cross the IPC boundary only as ≤ 80-char previews,
+Privacy policy: values cross the IPC boundary only as ≤ preview_limit-char previews,
 and every probe is read-only — none writes, deletes, or changes anything it
 inspects.
 """
@@ -305,7 +305,7 @@ async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits
     service worker registration it reads
     ``registration.pushManager.getSubscription()`` and reports an existing
     subscription as a probe-native ``push_subscription`` finding — the
-    endpoint (a bearer-like URL) as a ≤ 80-char preview — noting whether a
+    endpoint (a bearer-like URL) as a ≤ preview_limit-char preview — noting whether a
     VAPID ``applicationServerKey`` was supplied. No subscription is ever
     created or modified.
     """

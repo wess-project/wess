@@ -40,6 +40,7 @@ const patterns = {
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    previewLimit: 80,
 };
 
 const ORIGIN = 'https://app.example';

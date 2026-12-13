@@ -48,6 +48,7 @@ class TestEngineConfig:
         secrets = load_engine_config().secrets
         assert secrets.entropy_threshold == 4.0
         assert secrets.entropy_min_length == 16
+        assert secrets.preview_limit == 80
         assert secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
         assert secrets.value_patterns == [
             "-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",

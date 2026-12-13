@@ -31,6 +31,7 @@ const patterns = {
     exclusions: ['placeholder'],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    previewLimit: 80,
 };
 
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';

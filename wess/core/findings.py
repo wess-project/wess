@@ -41,7 +41,7 @@ class Finding:
     confidence: float  # 0.0 - 1.0
     location: str  # JS path, URL, or "cookie:<name>"
     detail: str  # human-readable description
-    value_preview: str  # truncated (<=80 chars), never full secret
+    value_preview: str  # truncated to preview_limit, never full secret
     matched_pattern: str  # which pattern fired
     source: str  # "js_walk" | "network" | "storage" | "interaction" | "library"
     risk: str  # what the risk related to this finding is (from the injected RiskMapping)

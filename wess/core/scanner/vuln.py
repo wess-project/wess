@@ -217,12 +217,19 @@ class VulnMatcher:
     """Runs the vulnerability checks over captured network records."""
 
     def __init__(
-        self, config: NetworkEngine, db: CveDatabase | None = None, *, risk_mapping: RiskMapping, scoring: FindingScoring
+        self,
+        config: NetworkEngine,
+        db: CveDatabase | None = None,
+        *,
+        risk_mapping: RiskMapping,
+        scoring: FindingScoring,
+        preview_limit: int,
     ) -> None:
         self._config = config
         self._db = db
         self._risk_mapping = risk_mapping
         self._scoring = scoring
+        self._preview_limit = preview_limit
         self._path_patterns: list[tuple[str, re.Pattern[str]]] = []
         for pattern in config.suspicious_paths:
             try:
@@ -290,7 +297,7 @@ class VulnMatcher:
             confidence=self._scoring.vuln_header.confidence,
             location=record.url,
             detail=f"Fingerprint detected: {fp.product}/{fp.version} (header {fp.header_name})",
-            value_preview=fp.header_value[:80],
+            value_preview=fp.header_value[: self._preview_limit],
             matched_pattern=_FINGERPRINT_RE.pattern,
             source="network",
             risk=self._risk_mapping.describe("vuln_header"),
@@ -318,7 +325,7 @@ class VulnMatcher:
                 confidence=self._scoring.cve_match.confidence,
                 location=record.url,
                 detail=f"{fp.product}/{fp.version} is affected by {_cve_brief(row)}",
-                value_preview=fp.header_value[:80],
+                value_preview=fp.header_value[: self._preview_limit],
                 matched_pattern=product,
                 source="network",
                 risk=self._risk_mapping.describe("cve_match"),
@@ -346,7 +353,7 @@ class VulnMatcher:
                     f"{fp.product}/{fp.version} is adjacent to the vulnerable range of "
                     f"{_cve_brief(row)} (±1 patch); verify manually"
                 ),
-                value_preview=fp.header_value[:80],
+                value_preview=fp.header_value[: self._preview_limit],
                 matched_pattern=product,
                 source="network",
                 risk=self._risk_mapping.describe("cve_match"),
@@ -396,7 +403,7 @@ class VulnMatcher:
                     confidence=self._scoring.cve_match.confidence,
                     location=lib.source_url,
                     detail=f"{lib.name}@{lib.version} is affected by {_cve_brief(row)}",
-                    value_preview=f"{lib.name}@{lib.version}"[:80],
+                    value_preview=f"{lib.name}@{lib.version}"[: self._preview_limit],
                     matched_pattern=product,
                     source="library",
                     risk=self._risk_mapping.describe("cve_match"),
@@ -427,7 +434,7 @@ class VulnMatcher:
                             confidence=self._scoring.vuln_path.confidence,
                             location=record.url,
                             detail=(f"Request to suspicious path matched pattern {pattern!r} (status {record.response_status})"),
-                            value_preview=path[:80],
+                            value_preview=path[: self._preview_limit],
                             matched_pattern=pattern,
                             source="network",
                             risk=self._risk_mapping.describe("vuln_path"),

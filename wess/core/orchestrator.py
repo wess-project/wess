@@ -531,9 +531,14 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
 
             # The vulnerability matcher is built once: it reads the
             # pre-validated risk mapping and the CVE cache, and both match
-            # passes (records, libraries) share it.
+            # passes (records, libraries) share it.  The preview cap is
+            # owned by the secrets section but shared by every surface.
             vuln_matcher = VulnMatcher(
-                engine.network, db=cve_db, risk_mapping=engine.risk_mapping, scoring=engine.finding_scoring
+                engine.network,
+                db=cve_db,
+                risk_mapping=engine.risk_mapping,
+                scoring=engine.finding_scoring,
+                preview_limit=engine.secrets.preview_limit,
             )
 
             ctx = ScanContext(

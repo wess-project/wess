@@ -15,7 +15,6 @@ from helpers import AKIA, ENCODED_SECRET, HIGH_ENTROPY, make_secrets
 
 from wess.core.scanner.secret_match import (
     MAX_VIEWS,
-    PREVIEW_LIMIT,
     SecretMatcher,
     _collect_json_leaves,
     _entropy_confidence,
@@ -158,8 +157,9 @@ class TestSecretMatcher:
         assert matcher.match("apiKey-placeholder", "x") == []
 
     def test_preview_is_capped(self) -> None:
-        matches = SecretMatcher(make_secrets()).match("token", "t" * (PREVIEW_LIMIT + 220))
-        assert all(len(m.value_preview) == PREVIEW_LIMIT for m in matches)
+        secrets = make_secrets()
+        matches = SecretMatcher(secrets).match("token", "t" * (secrets.preview_limit + 220))
+        assert all(len(m.value_preview) == secrets.preview_limit for m in matches)
 
     def test_key_matches_gates_httponly_check(self) -> None:
         matcher = SecretMatcher(make_secrets())

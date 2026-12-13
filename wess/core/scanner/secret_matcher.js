@@ -12,7 +12,7 @@
 //     confidence: number,
 //     location: "",            // filled in by the walker
 //     detail: string,
-//     value_preview: string,   // truncated to <= 80 chars
+//     value_preview: string,   // truncated to <= previewLimit chars
 //     matched_pattern: string, // pattern source, "entropy", "entropy_opaque", or a placeholder pattern
 //     source: "js_walk",
 //   }
@@ -38,12 +38,19 @@ const JSON_LEAF_DEPTH = 3;
 const TOKEN_SHAPE = /^[A-Za-z0-9_+/=-]+$/;
 
 function buildMatcher(config) {
-    // Every pattern value comes from wess/config/default.yaml (secrets:) and
-    // the Python bridge (core/walker.py) always supplies all six, so nothing
-    // is defaulted here: a second copy of those numbers would be free to
-    // drift from the shipped config.
-    const { keyPatterns, valuePatterns, placeholderPatterns, exclusions, entropyThreshold, entropyMinLength } =
-        config ?? {};
+    // Every pattern value comes from wess/config/engine/secrets.yaml (secrets:)
+    // and the Python bridge (core/walker.py) always supplies all seven, so
+    // nothing is defaulted here: a second copy of those numbers would be free
+    // to drift from the shipped config.
+    const {
+        keyPatterns,
+        valuePatterns,
+        placeholderPatterns,
+        exclusions,
+        entropyThreshold,
+        entropyMinLength,
+        previewLimit,
+    } = config ?? {};
     const missing = Object.entries({
         keyPatterns,
         valuePatterns,
@@ -51,6 +58,7 @@ function buildMatcher(config) {
         exclusions,
         entropyThreshold,
         entropyMinLength,
+        previewLimit,
     })
         .filter(([, value]) => value === undefined)
         .map(([name]) => name);
@@ -257,7 +265,7 @@ function buildMatcher(config) {
                     confidence: 0.5,
                     location: '',
                     detail: `Key '${key}' matches secret pattern`,
-                    value_preview: value.slice(0, 80),
+                    value_preview: value.slice(0, previewLimit),
                     matched_pattern: pat.source,
                     source: 'js_walk',
                 });
@@ -279,7 +287,7 @@ function buildMatcher(config) {
                     confidence: 0.3,
                     location: '',
                     detail: 'Value matches a known placeholder pattern — verify it is not a real credential',
-                    value_preview: view.slice(0, 80),
+                    value_preview: view.slice(0, previewLimit),
                     matched_pattern: placeholder.source,
                     source: 'js_walk',
                 });
@@ -300,7 +308,7 @@ function buildMatcher(config) {
                         confidence: 0.9,
                         location: '',
                         detail: 'Value matches known secret format',
-                        value_preview: view.slice(0, 80),
+                        value_preview: view.slice(0, previewLimit),
                         matched_pattern: pat.source,
                         source: 'js_walk',
                     });
@@ -333,7 +341,7 @@ function buildMatcher(config) {
                         confidence: entropyConfidence(e, true),
                         location: '',
                         detail: `High-entropy value (H=${e.toFixed(2)}) under key '${key}'`,
-                        value_preview: view.slice(0, 80),
+                        value_preview: view.slice(0, previewLimit),
                         matched_pattern: 'entropy',
                         source: 'js_walk',
                     });
@@ -346,7 +354,7 @@ function buildMatcher(config) {
                         confidence: entropyConfidence(e, false),
                         location: '',
                         detail: `Opaque high-entropy value (H=${e.toFixed(2)}) under key '${key}'`,
-                        value_preview: view.slice(0, 80),
+                        value_preview: view.slice(0, previewLimit),
                         matched_pattern: 'entropy_opaque',
                         source: 'js_walk',
                     });
@@ -429,7 +437,7 @@ function buildMatcher(config) {
                 confidence: algNone ? 0.9 : 0.7,
                 location: '',
                 detail: 'Decoded JWT: ' + signals.join('; '),
-                value_preview: token.slice(0, 80),
+                value_preview: token.slice(0, previewLimit),
                 matched_pattern: algNone ? 'jwt_alg_none' : expired ? 'jwt_expired' : 'jwt_sensitive_claims',
                 source: 'js_walk',
             });

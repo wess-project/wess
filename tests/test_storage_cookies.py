@@ -32,7 +32,7 @@ from helpers import (
 from playwright.async_api import Error
 
 from wess.core.network import NetworkRecord
-from wess.core.scanner.secret_match import PREVIEW_LIMIT, RawFinding
+from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import inspect_set_cookie_headers, script_cookie_names
 
 
@@ -356,7 +356,7 @@ class TestCookieTokenAnalysis:
         assert f["severity"] == "high"
         assert f["matched_pattern"] == "jwt_alg_none"
         assert f["detail"] == "Decoded JWT: alg=none (script-set)"
-        assert f["value_preview"] == NONE_TOKEN[:PREVIEW_LIMIT]
+        assert f["value_preview"] == NONE_TOKEN[: make_secrets().preview_limit]
 
     def test_server_set_provenance(self) -> None:
         findings = audit([cookie("jwt_cookie", NONE_TOKEN)], server_set=["jwt_cookie"])

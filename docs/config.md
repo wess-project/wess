@@ -129,7 +129,7 @@ before any scan work starts.  Values are normalized before matching: each
 value is tested as-is plus decoded views (percent-decoded, JSON strings
 and object leaves, base64 standard/urlsafe), so an encoded secret is
 caught by the value patterns too.  Decoding is capped (bounded views and
-rounds); key patterns and exclusions test the raw key/value only.
+rounds); key patterns and exclusions test the raw key/value only.  A matched value reaches a finding only as a `preview_limit`-character preview — the one cap the JS matcher, the network checks, and the storage probes all share.
 
 ## `walker` (`WalkerConfig`)
 

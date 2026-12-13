@@ -1,7 +1,7 @@
 // In-browser Web Storage probe: snapshots localStorage and sessionStorage in
 // the calling frame's own execution context and runs the secret matcher over
 // every key name and value. Only matched findings cross the IPC boundary
-// (values appear as <= 80-char previews), mirroring the walker's privacy
+// (values appear as <= previewLimit-char previews), mirroring the walker's privacy
 // invariant. The probe is read-only: it never writes, clears or deletes
 // anything.
 //

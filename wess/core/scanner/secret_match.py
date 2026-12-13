@@ -28,9 +28,6 @@ from wess.utils.logging import get_logger
 
 log = get_logger("secret_match")
 
-#: Preview policy shared with ``secret_matcher.js``: never a full secret.
-PREVIEW_LIMIT = 80
-
 # Hard caps on the decode-before-match normalization — engine constants,
 # not config knobs; mirrors ``secret_matcher.js``.
 MAX_VIEWS = 12
@@ -91,6 +88,7 @@ def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
         "exclusions": list(secrets.exclusions),
         "entropyThreshold": secrets.entropy_threshold,
         "entropyMinLength": secrets.entropy_min_length,
+        "previewLimit": secrets.preview_limit,
     }
 
 
@@ -293,7 +291,7 @@ class SecretMatch:
     severity: str
     confidence: float
     detail: str
-    value_preview: str  # <= PREVIEW_LIMIT chars, never the full secret
+    value_preview: str  # <= preview_limit chars, never the full secret
     matched_pattern: str  # pattern source, "entropy", "entropy_opaque", or a placeholder pattern
 
 
@@ -307,6 +305,7 @@ class SecretMatcher:
         self._exclusion_re = _compile(secrets.exclusions)
         self._entropy_threshold = secrets.entropy_threshold
         self._entropy_min_length = secrets.entropy_min_length
+        self._preview_limit = secrets.preview_limit
 
     @staticmethod
     def entropy(value: str, min_length: int) -> float:
@@ -350,7 +349,7 @@ class SecretMatcher:
                 severity="medium",
                 confidence=0.5,
                 detail=f"Key '{key}' matches secret pattern",
-                value_preview=value[:PREVIEW_LIMIT],
+                value_preview=value[: self._preview_limit],
                 matched_pattern=compiled.source,
             )
             for compiled in self._key_re
@@ -371,7 +370,7 @@ class SecretMatcher:
                         severity="info",
                         confidence=0.3,
                         detail="Value matches a known placeholder pattern — verify it is not a real credential",
-                        value_preview=view[:PREVIEW_LIMIT],
+                        value_preview=view[: self._preview_limit],
                         matched_pattern=placeholder.source,
                     )
                 )
@@ -386,7 +385,7 @@ class SecretMatcher:
                             severity="high",
                             confidence=0.9,
                             detail="Value matches known secret format",
-                            value_preview=view[:PREVIEW_LIMIT],
+                            value_preview=view[: self._preview_limit],
                             matched_pattern=compiled.source,
                         )
                     )
@@ -407,7 +406,7 @@ class SecretMatcher:
                         severity="high",
                         confidence=_entropy_confidence(entropy, self._entropy_threshold, gated=True),
                         detail=f"High-entropy value (H={entropy:.2f}) under key '{key}'",
-                        value_preview=view[:PREVIEW_LIMIT],
+                        value_preview=view[: self._preview_limit],
                         matched_pattern="entropy",
                     )
                 )
@@ -419,7 +418,7 @@ class SecretMatcher:
                         severity="medium",
                         confidence=_entropy_confidence(entropy, self._entropy_threshold, gated=False),
                         detail=f"Opaque high-entropy value (H={entropy:.2f}) under key '{key}'",
-                        value_preview=view[:PREVIEW_LIMIT],
+                        value_preview=view[: self._preview_limit],
                         matched_pattern="entropy_opaque",
                     )
                 )
@@ -496,11 +495,11 @@ class SecretMatcher:
                     severity="high" if alg_none else "medium",
                     confidence=0.9 if alg_none else 0.7,
                     detail="Decoded JWT: " + "; ".join(signals),
-                    value_preview=token[:PREVIEW_LIMIT],
+                    value_preview=token[: self._preview_limit],
                     matched_pattern=matched,
                 )
             )
         return matches
 
 
-__all__ = ["PREVIEW_LIMIT", "SecretMatch", "SecretMatcher", "patterns_payload"]
+__all__ = ["SecretMatch", "SecretMatcher", "patterns_payload"]

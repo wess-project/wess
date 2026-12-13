@@ -24,7 +24,7 @@ path.
   and its snapshot diff.
 
 Privacy policy carries over from the walker: values cross (from the browser
-to Python, and into findings) only as ≤ 80-char previews.  The audit is
+to Python, and into findings) only as ≤ preview_limit-char previews.  The audit is
 read-only: no probe writes, expires or deletes anything it inspects.  A
 surface over its cap is reported truncated, never silently dropped — the
 walk bounds and instrumentation caps live in ``EngineConfig.probe_limits``

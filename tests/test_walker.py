@@ -153,8 +153,9 @@ class TestWalkAndMatch:
 
     async def test_entropy_threshold_passed_through(self) -> None:
         page = make_page()
-        secrets = make_secrets(entropy_threshold=5.0, entropy_min_length=20)
+        secrets = make_secrets(entropy_threshold=5.0, entropy_min_length=20, preview_limit=64)
         await walk_and_match(page, walker_cfg(), secrets)
         call_arg = page.evaluate.call_args.args[0]
         assert '"entropyThreshold": 5.0' in call_arg
         assert '"entropyMinLength": 20' in call_arg
+        assert '"previewLimit": 64' in call_arg

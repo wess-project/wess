@@ -15,6 +15,7 @@ const patterns = {
     exclusions: ['placeholder'],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    previewLimit: 80,
 };
 const matcher = buildMatcher(patterns);
 const exclusionMatcher = buildMatcher({ ...patterns, exclusions: ['fixture-exclude'] });

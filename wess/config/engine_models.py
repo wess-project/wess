@@ -96,6 +96,9 @@ class SecretPatterns(BaseModel):
     exactly matches one is a vendor-documented dummy — reported as
     ``secret_placeholder`` (info, 0.3) instead of firing the value or
     entropy tiers.
+
+    ``preview_limit`` is the value-preview cap: only that many leading
+    characters of a matched value reach a finding — in both languages.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -105,6 +108,7 @@ class SecretPatterns(BaseModel):
     placeholder_patterns: list[str]
     entropy_threshold: float = Field(gt=0.0, le=8.0)
     entropy_min_length: int = Field(gt=0)
+    preview_limit: int = Field(gt=0)
     exclusions: list[str]
 
     @field_validator("key_patterns", "value_patterns", "placeholder_patterns", "exclusions")

@@ -49,9 +49,15 @@ def make_config(**overrides: Any) -> NetworkEngine:
 
 
 def make_matcher(config: NetworkEngine, db: CveDatabase | None = None) -> VulnMatcher:
-    """The matcher under test, with the shipped risk mapping and scoring table injected at the boundary."""
+    """The matcher under test, with the shipped risk mapping, scoring table, and preview cap injected at the boundary."""
     engine_cfg = load_engine_config()
-    return VulnMatcher(config, db, risk_mapping=engine_cfg.risk_mapping, scoring=engine_cfg.finding_scoring)
+    return VulnMatcher(
+        config,
+        db,
+        risk_mapping=engine_cfg.risk_mapping,
+        scoring=engine_cfg.finding_scoring,
+        preview_limit=engine_cfg.secrets.preview_limit,
+    )
 
 
 def make_record(
@@ -945,7 +951,13 @@ class TestLibraryCveMatch:
         db.upsert_cves([self._npm_row(product="npm/good", package_name="good", cve_id="CVE-2021-0001")])
         broken = cast(CveDatabase, _HalfBrokenDB(db))
         engine_cfg = load_engine_config()
-        matcher = VulnMatcher(make_config(), broken, risk_mapping=engine_cfg.risk_mapping, scoring=engine_cfg.finding_scoring)
+        matcher = VulnMatcher(
+            make_config(),
+            broken,
+            risk_mapping=engine_cfg.risk_mapping,
+            scoring=engine_cfg.finding_scoring,
+            preview_limit=engine_cfg.secrets.preview_limit,
+        )
         libs = [
             Library(name="broken", version="1.0.0", source_url="https://cdn.example/broken.js"),
             Library(name="good", version="1.0.0", source_url="https://cdn.example/good.js"),
@@ -1115,6 +1127,7 @@ class TestGapPaths:
             cast(CveDatabase, _RejectingDB()),
             risk_mapping=engine_cfg.risk_mapping,
             scoring=engine_cfg.finding_scoring,
+            preview_limit=engine_cfg.secrets.preview_limit,
         )
         records = [make_record(response_headers={"Server": "Apache/2.4.49"})]
         findings = matcher.match(records)
@@ -1138,6 +1151,7 @@ class TestGapPaths:
             cast(CveDatabase, _AdjacencyBrokenDB()),
             risk_mapping=engine_cfg.risk_mapping,
             scoring=engine_cfg.finding_scoring,
+            preview_limit=engine_cfg.secrets.preview_limit,
         )
         records = [make_record(response_headers={"Server": "Apache/2.4.100"})]
         findings = matcher.match(records)

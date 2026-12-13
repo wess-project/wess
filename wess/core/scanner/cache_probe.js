@@ -4,7 +4,7 @@
 // every query parameter as a key/value record), cached response headers
 // (Set-Cookie split into its name=value pair), and a Content-Type-gated
 // body excerpt under a byte cap. Only matched findings cross the IPC
-// boundary (values appear as <= 80-char previews), mirroring the walker's
+// boundary (values appear as <= previewLimit-char previews), mirroring the walker's
 // privacy invariant. The probe is read-only: it never writes, puts, deletes
 // or clears anything.
 //
@@ -111,7 +111,7 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring })
                     confidence: scoring.vuln_path.confidence,
                     location: base,
                     detail: `Cached request URL matched suspicious path pattern ${pat.source}`,
-                    value_preview: url.pathname.slice(0, 80),
+                    value_preview: url.pathname.slice(0, patterns.previewLimit),
                     matched_pattern: pat.source,
                     source: 'storage',
                 });

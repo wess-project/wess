@@ -21,7 +21,7 @@ from helpers import (
 from wess.config.engine_models import RiskMapping
 from wess.core.findings import Finding
 from wess.core.scanner.adapter import SecretScanner
-from wess.core.scanner.secret_match import PREVIEW_LIMIT, RawFinding, SecretMatcher
+from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 
 
 class TestStorageFindingConversion:
@@ -71,11 +71,12 @@ class TestJwtAnalysis:
     """The Python engine must mirror ``analyzeJwt`` in ``secret_matcher.js``."""
 
     def test_alg_none(self) -> None:
-        matches = SecretMatcher(make_secrets()).analyze_jwt(NONE_TOKEN)
+        secrets = make_secrets()
+        matches = SecretMatcher(secrets).analyze_jwt(NONE_TOKEN)
         assert [(m.finding_type, m.severity, m.confidence) for m in matches] == [("token_analysis", "high", 0.9)]
         assert matches[0].matched_pattern == "jwt_alg_none"
         assert matches[0].detail == "Decoded JWT: alg=none"
-        assert matches[0].value_preview == NONE_TOKEN[:PREVIEW_LIMIT]
+        assert matches[0].value_preview == NONE_TOKEN[: secrets.preview_limit]
 
     def test_expired(self) -> None:
         matches = SecretMatcher(make_secrets()).analyze_jwt(EXPIRED_TOKEN, now=1700000000.0)

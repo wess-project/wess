@@ -19,6 +19,7 @@ const defaultPatterns = {
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    previewLimit: 80,
 };
 
 let passed = 0;
@@ -217,6 +218,7 @@ test('(?i) prefix is translated to case-insensitive flag', () => {
         exclusions: [],
         entropyThreshold: 4.0,
         entropyMinLength: 16,
+        previewLimit: 80,
     });
     const findings = m.matchRecord('password', 'x', 'string', 0);
     assert.ok(findings.some((f) => f.finding_type === 'secret_key'));
@@ -230,6 +232,7 @@ test('invalid pattern is skipped without crashing', () => {
         exclusions: [],
         entropyThreshold: 4.0,
         entropyMinLength: 16,
+        previewLimit: 80,
     });
     // Should not throw; no key findings
     const findings = m.matchRecord('password', 'x', 'string', 0);
@@ -280,6 +283,10 @@ test('buildMatcher requires every config field', () => {
         Object.entries(defaultPatterns).filter(([key]) => key !== 'placeholderPatterns')
     );
     assert.throws(() => buildMatcher(missingPlaceholders), /placeholderPatterns/);
+    const missingPreview = Object.fromEntries(
+        Object.entries(defaultPatterns).filter(([key]) => key !== 'previewLimit')
+    );
+    assert.throws(() => buildMatcher(missingPreview), /previewLimit/);
 });
 
 console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);

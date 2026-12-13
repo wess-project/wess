@@ -30,6 +30,7 @@ const patterns = {
     exclusions: ['placeholder'],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    previewLimit: 80,
 };
 
 const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow

@@ -19,6 +19,7 @@ const patterns = {
     exclusions: [],
     entropyThreshold: 4.0,
     entropyMinLength: 16,
+    previewLimit: 80,
 };
 
 // Both values match a value pattern and sit below the entropy threshold

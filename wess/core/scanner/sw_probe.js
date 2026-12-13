@@ -97,7 +97,7 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
                 confidence: scoring.service_worker.confidence,
                 location: 'sw:' + scope,
                 detail: `Service worker registration enumerated (scope ${scope})`,
-                value_preview: (scriptURLs[0] || '').slice(0, 80),
+                value_preview: (scriptURLs[0] || '').slice(0, patterns.previewLimit),
                 matched_pattern: 'registration',
                 source: 'storage',
             });
@@ -139,7 +139,7 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
                         confidence: scoring.push_subscription.confidence,
                         location: 'push:endpoint',
                         detail: `Push subscription endpoint exposed (scope ${scope}); ${vapidNote}`,
-                        value_preview: String(sub.endpoint || '').slice(0, 80),
+                        value_preview: String(sub.endpoint || '').slice(0, patterns.previewLimit),
                         matched_pattern: 'endpoint',
                         source: 'storage',
                     });
@@ -161,7 +161,7 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
                 confidence: scoring.service_worker.confidence,
                 location: 'sw:controller',
                 detail: 'Page controlled by a service worker',
-                value_preview: String(controller.scriptURL || '').slice(0, 80),
+                value_preview: String(controller.scriptURL || '').slice(0, patterns.previewLimit),
                 matched_pattern: 'controller',
                 source: 'storage',
             });
