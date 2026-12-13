@@ -6,7 +6,12 @@ const { loadProbe } = require('./load_asset');
 
 // The probe asset is a single async arrow function: loadProbe evaluates it
 // the way the Python runner hands it to frame.evaluate().
-const probe = loadProbe('quota_probe.js');
+const rawProbe = loadProbe('quota_probe.js');
+// Mirrors the shipped finding_scoring entries this probe stamps from.
+const scoring = {
+    storage_quota: { severity: 'info', confidence: 0.9 },
+};
+const probe = (opts) => rawProbe({ scoring, ...opts });
 
 // Fake navigator: pass `{}` (or any value without a storage member) for an
 // engine without navigator.storage; setStorage() installs the two APIs.

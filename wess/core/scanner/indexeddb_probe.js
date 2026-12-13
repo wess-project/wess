@@ -11,7 +11,7 @@
 // walker always share one matching engine.
 //
 // The asset is a single async arrow function taking
-// { maxRecordsPerStore, maxBlobBytes, maxDepth, patterns } and returning
+// { maxRecordsPerStore, maxBlobBytes, maxDepth, patterns, scoring } and returning
 // { findings, stats, truncated }:
 //
 //   - findings: raw finding dicts (the walker's wire shape) with location
@@ -29,7 +29,7 @@
 // probe never creates a database. Every storage access is wrapped, so a
 // frame with blocked or broken IndexedDB simply contributes no findings.
 
-async ({ maxRecordsPerStore, maxBlobBytes, maxDepth, patterns }) => {
+async ({ maxRecordsPerStore, maxBlobBytes, maxDepth, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
@@ -56,8 +56,8 @@ async ({ maxRecordsPerStore, maxBlobBytes, maxDepth, patterns }) => {
         if (isCryptoKey(val)) {
             findings.push({
                 finding_type: 'storage_secret',
-                severity: 'medium',
-                confidence: 0.5,
+                severity: scoring.storage_secret.severity,
+                confidence: scoring.storage_secret.confidence,
                 location: label,
                 detail: `CryptoKey object stored at ${label} (extractable: ${val.extractable ? 'true' : 'false'})`,
                 value_preview: '<CryptoKey>',

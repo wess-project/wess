@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from wess.config.defaults import ConfigError, load_engine_default_data
-from wess.config.engine_models import AppConfig, EngineConfig, validate_js_pattern
+from wess.config.engine_models import AppConfig, CveMatchScore, EngineConfig, FindingScore, validate_js_pattern
 from wess.config.loading import load_config, load_engine_config
 from wess.config.user_models import ScanConfig
 
@@ -138,6 +138,79 @@ class TestEngineConfig:
         del data["confidence_bands"]
         write_engine_config(data)
         with pytest.raises(ConfigError, match="confidence_bands"):
+            load_engine_config()
+
+
+class TestFindingScoring:
+    """The fixed scoring table: one entry per probe-native finding type,
+    shipped values pinned, and the same required-per-type parity the rest
+    of the engine config enforces."""
+
+    #: Every probe-native finding type the scanners emit — the vuln
+    #: matcher, the cookie audit, and the scoring JS probes.  The table
+    #: must name each one, or a finding ships unranked.
+    PROBE_NATIVE_TYPES = frozenset(
+        {
+            "vuln_header",
+            "cve_match",
+            "cve_match_adjacent",
+            "vuln_path",
+            "cookie_flags",
+            "service_worker",
+            "push_subscription",
+            "beacon_exposure",
+            "cross_tab_leak",
+            "wildcard_postmessage",
+            "storage_quota",
+            "storage_secret",
+        }
+    )
+
+    def test_table_covers_every_probe_native_type(self) -> None:
+        engine = load_engine_config()
+        assert set(engine.finding_scoring.model_dump()) == self.PROBE_NATIVE_TYPES
+
+    def test_shipped_scores(self) -> None:
+        # The shipped (severity, confidence) per type is engine data:
+        # pinned here so a silent change fails loudly.
+        scoring = load_engine_config().finding_scoring
+        assert scoring.vuln_header == FindingScore(severity="info", confidence=0.8)
+        assert scoring.cve_match == CveMatchScore(confidence=0.9)
+        assert scoring.cve_match_adjacent == FindingScore(severity="info", confidence=0.4)
+        assert scoring.vuln_path == FindingScore(severity="medium", confidence=0.7)
+        assert scoring.cookie_flags == FindingScore(severity="medium", confidence=0.8)
+        assert scoring.service_worker == FindingScore(severity="medium", confidence=0.9)
+        assert scoring.push_subscription == FindingScore(severity="medium", confidence=0.9)
+        assert scoring.beacon_exposure == FindingScore(severity="medium", confidence=0.9)
+        assert scoring.cross_tab_leak == FindingScore(severity="medium", confidence=0.9)
+        assert scoring.wildcard_postmessage == FindingScore(severity="medium", confidence=0.9)
+        assert scoring.storage_quota == FindingScore(severity="info", confidence=0.9)
+        assert scoring.storage_secret == FindingScore(severity="medium", confidence=0.5)
+
+    def test_missing_entry_raises(self, write_engine_config) -> None:
+        # Required per type, like risk_mapping: a probe-native type the
+        # section does not name is a hard error, not an unranked finding.
+        data = load_engine_default_data()
+        del data["finding_scoring"]["cookie_flags"]
+        write_engine_config(data)
+        with pytest.raises(ConfigError, match="cookie_flags"):
+            load_engine_config()
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"severity": "catastrophic", "confidence": 0.5},  # off the canonical scale
+            {"severity": "medium", "confidence": 1.5},  # above the score scale
+            {"severity": "medium", "confidence": -0.1},  # below the score scale
+            {"severity": "medium"},  # confidence missing
+        ],
+        ids=["off-scale", "confidence-above-scale", "confidence-below-scale", "confidence-missing"],
+    )
+    def test_invalid_score_raises(self, entry: dict, write_engine_config) -> None:
+        data = load_engine_default_data()
+        data["finding_scoring"]["vuln_path"] = entry
+        write_engine_config(data)
+        with pytest.raises(ConfigError, match="vuln_path"):
             load_engine_config()
 
 

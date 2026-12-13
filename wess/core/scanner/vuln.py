@@ -39,7 +39,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
-from wess.config.engine_models import NetworkEngine, RiskMapping
+from wess.config.engine_models import FindingScoring, NetworkEngine, RiskMapping
 from wess.core.cve import CveDetail
 from wess.core.findings import Finding, normalize_severity, severity_rank
 from wess.core.network import NetworkRecord
@@ -73,11 +73,6 @@ _HEADER_PRODUCTS: dict[str, str] = {
     "liferay-portal": "Liferay-Portal",
     "x-cf-powered-by": "Adobe ColdFusion",
 }
-
-_CONF_HEADER = 0.8
-_CONF_CVE = 0.9
-_CONF_CVE_ADJACENT = 0.4
-_CONF_PATH = 0.7
 
 
 @dataclass(frozen=True)
@@ -221,10 +216,13 @@ def _is_adjacent(row: CveRow, version: str) -> bool:
 class VulnMatcher:
     """Runs the vulnerability checks over captured network records."""
 
-    def __init__(self, config: NetworkEngine, db: CveDatabase | None = None, *, risk_mapping: RiskMapping) -> None:
+    def __init__(
+        self, config: NetworkEngine, db: CveDatabase | None = None, *, risk_mapping: RiskMapping, scoring: FindingScoring
+    ) -> None:
         self._config = config
         self._db = db
         self._risk_mapping = risk_mapping
+        self._scoring = scoring
         self._path_patterns: list[tuple[str, re.Pattern[str]]] = []
         for pattern in config.suspicious_paths:
             try:
@@ -288,8 +286,8 @@ class VulnMatcher:
     def _header_finding(self, record: NetworkRecord, fp: _Fingerprint) -> Finding:
         return Finding(
             finding_type="vuln_header",
-            severity="info",
-            confidence=_CONF_HEADER,
+            severity=self._scoring.vuln_header.severity,
+            confidence=self._scoring.vuln_header.confidence,
             location=record.url,
             detail=f"Fingerprint detected: {fp.product}/{fp.version} (header {fp.header_name})",
             value_preview=fp.header_value[:80],
@@ -317,7 +315,7 @@ class VulnMatcher:
             Finding(
                 finding_type="cve_match",
                 severity=_severity_for(row),
-                confidence=_CONF_CVE,
+                confidence=self._scoring.cve_match.confidence,
                 location=record.url,
                 detail=f"{fp.product}/{fp.version} is affected by {_cve_brief(row)}",
                 value_preview=fp.header_value[:80],
@@ -341,8 +339,8 @@ class VulnMatcher:
         return [
             Finding(
                 finding_type="cve_match",
-                severity="info",
-                confidence=_CONF_CVE_ADJACENT,
+                severity=self._scoring.cve_match_adjacent.severity,
+                confidence=self._scoring.cve_match_adjacent.confidence,
                 location=record.url,
                 detail=(
                     f"{fp.product}/{fp.version} is adjacent to the vulnerable range of "
@@ -395,7 +393,7 @@ class VulnMatcher:
                 Finding(
                     finding_type="cve_match",
                     severity=_severity_for(row),
-                    confidence=_CONF_CVE,
+                    confidence=self._scoring.cve_match.confidence,
                     location=lib.source_url,
                     detail=f"{lib.name}@{lib.version} is affected by {_cve_brief(row)}",
                     value_preview=f"{lib.name}@{lib.version}"[:80],
@@ -425,8 +423,8 @@ class VulnMatcher:
                     findings.append(
                         Finding(
                             finding_type="vuln_path",
-                            severity="medium",
-                            confidence=_CONF_PATH,
+                            severity=self._scoring.vuln_path.severity,
+                            confidence=self._scoring.vuln_path.confidence,
                             location=record.url,
                             detail=(f"Request to suspicious path matched pattern {pattern!r} (status {record.response_status})"),
                             value_preview=path[:80],

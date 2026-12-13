@@ -996,7 +996,9 @@ class TestLazyStorageProbe:
                 " localStorage.setItem('apiKey', 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B');"  # gitleaks:allow
                 " }"
             )
-            second = await probe_lazy_storage(ctrl.page, _ENGINE.secrets, _ENGINE.network, cfg.storage, _ENGINE.probe_limits)
+            second = await probe_lazy_storage(
+                ctrl.page, _ENGINE.secrets, _ENGINE.network, cfg.storage, _ENGINE.probe_limits, _ENGINE.finding_scoring
+            )
             lazy = diff_lazy_findings(first, second)
             writes = [f for f in lazy if f["detail"].endswith(LAZY_WRITE_NOTE)]
             mutations = [f for f in lazy if f["detail"].endswith(LAZY_MUTATION_NOTE)]

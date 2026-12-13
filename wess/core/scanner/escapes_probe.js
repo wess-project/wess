@@ -31,7 +31,7 @@
 // walker always share one matching engine.
 //
 // The asset is a single async arrow function taking
-// { maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns } and
+// { maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns, scoring } and
 // returning { findings, stats, truncated }:
 //
 //   - findings: raw finding dicts (the walker's wire shape).  Escape
@@ -54,7 +54,7 @@
 // surface enabled) the recording is absent and the probe contributes
 // nothing.
 
-async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns }) => {
+async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
@@ -81,8 +81,8 @@ async ({ maxBlobBytes, scanBeacon, scanCrossTab, scanPostMessage, patterns }) =>
     function observe(type, location, detail, matchedPattern) {
         findings.push({
             finding_type: type,
-            severity: 'medium',
-            confidence: 0.9,
+            severity: scoring[type].severity,
+            confidence: scoring[type].confidence,
             location: location,
             detail: detail,
             value_preview: '',

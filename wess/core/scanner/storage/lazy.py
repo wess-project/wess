@@ -23,7 +23,7 @@ from typing import Any, cast
 
 from playwright.async_api import Page
 
-from wess.config.engine_models import NetworkEngine, ProbeLimits, SecretPatterns
+from wess.config.engine_models import FindingScoring, NetworkEngine, ProbeLimits, SecretPatterns
 from wess.config.user_models import StorageConfig
 from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import runners
@@ -100,6 +100,7 @@ def _lazy_probes(
     secret_cfg: SecretPatterns,
     network_engine: NetworkEngine,
     limits: ProbeLimits,
+    scoring: FindingScoring,
 ) -> dict[str, Callable[[], Awaitable[list[RawFinding]]]]:
     """The in-browser re-probe of each lazily re-probed surface, keyed by
     surface name in first-pass probe order.
@@ -113,8 +114,8 @@ def _lazy_probes(
     """
     return {
         "web_storage": lambda: runners.probe_web_storage(page, secret_cfg, limits),
-        "indexeddb": lambda: runners.probe_indexeddb(page, secret_cfg, limits),
-        "cache": lambda: runners.probe_cache_api(page, secret_cfg, network_engine, limits),
+        "indexeddb": lambda: runners.probe_indexeddb(page, secret_cfg, limits, scoring),
+        "cache": lambda: runners.probe_cache_api(page, secret_cfg, network_engine, limits, scoring),
         "opfs": lambda: runners.probe_opfs(page, secret_cfg, limits),
     }
 
@@ -125,6 +126,7 @@ async def probe_lazy_storage(
     network_engine: NetworkEngine,
     storage_cfg: StorageConfig,
     limits: ProbeLimits,
+    scoring: FindingScoring,
 ) -> list[RawFinding]:
     """Second-probe pass for lazy/SPA-mutated storage.
 
@@ -145,7 +147,7 @@ async def probe_lazy_storage(
         await asyncio.sleep(storage_cfg.lazy_probe_settle_ms / 1000.0)
     surfaces = storage_cfg.surfaces
     findings: list[RawFinding] = []
-    for surface, probe in _lazy_probes(page, secret_cfg, network_engine, limits).items():
+    for surface, probe in _lazy_probes(page, secret_cfg, network_engine, limits, scoring).items():
         if surface in runners.VALUE_BEARING_SURFACES and surface in surfaces:
             findings.extend(await probe())
     return findings

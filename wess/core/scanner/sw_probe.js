@@ -16,7 +16,7 @@
 // always share one matching engine.
 //
 // The asset is a single async arrow function taking
-// { maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns }
+// { maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns, scoring }
 // and returning { findings, stats, truncated }:
 //
 //   - findings: raw finding dicts (the walker's wire shape). Probe-native
@@ -41,7 +41,7 @@
 // targets (other than localhost) `serviceWorker` is undefined and the
 // probe contributes nothing.
 
-async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns }) => {
+async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
@@ -148,8 +148,8 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
         if (scanServiceWorker) {
             findings.push({
                 finding_type: 'service_worker',
-                severity: 'medium',
-                confidence: 0.9,
+                severity: scoring.service_worker.severity,
+                confidence: scoring.service_worker.confidence,
                 location: 'sw:' + scope,
                 detail: `Service worker registration enumerated (scope ${scope})`,
                 value_preview: (scriptURLs[0] || '').slice(0, 80),
@@ -190,8 +190,8 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
                     const vapidNote = vapid ? 'applicationServerKey present' : 'applicationServerKey absent';
                     findings.push({
                         finding_type: 'push_subscription',
-                        severity: 'medium',
-                        confidence: 0.9,
+                        severity: scoring.push_subscription.severity,
+                        confidence: scoring.push_subscription.confidence,
                         location: 'push:endpoint',
                         detail: `Push subscription endpoint exposed (scope ${scope}); ${vapidNote}`,
                         value_preview: String(sub.endpoint || '').slice(0, 80),
@@ -212,8 +212,8 @@ async ({ maxRegistrations, maxScriptBytes, scanServiceWorker, scanPush, patterns
         if (controller) {
             findings.push({
                 finding_type: 'service_worker',
-                severity: 'medium',
-                confidence: 0.9,
+                severity: scoring.service_worker.severity,
+                confidence: scoring.service_worker.confidence,
                 location: 'sw:controller',
                 detail: 'Page controlled by a service worker',
                 value_preview: String(controller.scriptURL || '').slice(0, 80),

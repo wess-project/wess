@@ -48,17 +48,13 @@ from urllib.parse import urlparse
 
 from playwright.async_api import Error, Page
 
-from wess.config.engine_models import SecretPatterns
+from wess.config.engine_models import FindingScore, FindingScoring, SecretPatterns
 from wess.config.user_models import StorageConfig
 from wess.core.network import NetworkRecord
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.utils.logging import get_logger
 
 log = get_logger("storage")
-
-#: Severity/confidence of a cookie-flag hygiene finding.
-_FLAG_SEVERITY = "medium"
-_FLAG_CONFIDENCE = 0.8
 
 #: Reads the cookie names page scripts can see: the ``document.cookie``
 #: string plus the Cookie Store API view (``cookieStore.getAll()``,
@@ -193,6 +189,9 @@ class _CookieCheckCtx:
     matcher: SecretMatcher
     max_lifetime_days: int
     clock: float
+    #: The ``cookie_flags`` entry of the ``finding_scoring`` table: the
+    #: fixed (severity, confidence) every flag finding of this audit carries.
+    cookie_flags: FindingScore
 
 
 def _check_httponly(ctx: _CookieCheckCtx) -> list[RawFinding]:
@@ -209,8 +208,8 @@ def _check_httponly(ctx: _CookieCheckCtx) -> list[RawFinding]:
         return [
             _finding(
                 finding_type="cookie_flags",
-                severity=_FLAG_SEVERITY,
-                confidence=_FLAG_CONFIDENCE,
+                severity=ctx.cookie_flags.severity,
+                confidence=ctx.cookie_flags.confidence,
                 location=ctx.location,
                 detail=(
                     f"Credential-like cookie '{ctx.name}' ({ctx.scope}) is readable by page scripts"
@@ -234,8 +233,8 @@ def _check_secure(ctx: _CookieCheckCtx) -> list[RawFinding]:
         return [
             _finding(
                 finding_type="cookie_flags",
-                severity=_FLAG_SEVERITY,
-                confidence=_FLAG_CONFIDENCE,
+                severity=ctx.cookie_flags.severity,
+                confidence=ctx.cookie_flags.confidence,
                 location=ctx.location,
                 detail=f"Cookie '{ctx.name}' ({ctx.scope}) is missing the Secure flag on an HTTPS site ({ctx.provenance})",
                 value_preview="",
@@ -264,8 +263,8 @@ def _check_samesite(ctx: _CookieCheckCtx) -> list[RawFinding]:
             return [
                 _finding(
                     finding_type="cookie_flags",
-                    severity=_FLAG_SEVERITY,
-                    confidence=_FLAG_CONFIDENCE,
+                    severity=ctx.cookie_flags.severity,
+                    confidence=ctx.cookie_flags.confidence,
                     location=ctx.location,
                     detail=f"Cookie '{ctx.name}' ({ctx.scope}) has no SameSite attribute ({ctx.provenance})",
                     value_preview="",
@@ -277,8 +276,8 @@ def _check_samesite(ctx: _CookieCheckCtx) -> list[RawFinding]:
         return [
             _finding(
                 finding_type="cookie_flags",
-                severity=_FLAG_SEVERITY,
-                confidence=_FLAG_CONFIDENCE,
+                severity=ctx.cookie_flags.severity,
+                confidence=ctx.cookie_flags.confidence,
                 location=ctx.location,
                 detail=(f"Cookie '{ctx.name}' ({ctx.scope}) is sent on cross-site requests (SameSite=None) ({ctx.provenance})"),
                 value_preview="",
@@ -292,8 +291,8 @@ def _check_samesite(ctx: _CookieCheckCtx) -> list[RawFinding]:
     return [
         _finding(
             finding_type="cookie_flags",
-            severity=_FLAG_SEVERITY,
-            confidence=_FLAG_CONFIDENCE,
+            severity=ctx.cookie_flags.severity,
+            confidence=ctx.cookie_flags.confidence,
             location=ctx.location,
             detail=(
                 f"Cookie '{ctx.name}' ({ctx.scope}) is SameSite=None without Secure — an invalid"
@@ -323,8 +322,8 @@ def _check_domain(ctx: _CookieCheckCtx) -> list[RawFinding]:
         return [
             _finding(
                 finding_type="cookie_flags",
-                severity=_FLAG_SEVERITY,
-                confidence=_FLAG_CONFIDENCE,
+                severity=ctx.cookie_flags.severity,
+                confidence=ctx.cookie_flags.confidence,
                 location=ctx.location,
                 detail=(
                     f"Cookie '{ctx.name}' ({ctx.scope}) sets a broad Domain:"
@@ -352,8 +351,8 @@ def _check_expiry(ctx: _CookieCheckCtx) -> list[RawFinding]:
             return [
                 _finding(
                     finding_type="cookie_flags",
-                    severity=_FLAG_SEVERITY,
-                    confidence=_FLAG_CONFIDENCE,
+                    severity=ctx.cookie_flags.severity,
+                    confidence=ctx.cookie_flags.confidence,
                     location=ctx.location,
                     detail=(
                         f"Cookie '{ctx.name}' ({ctx.scope}) persists for"
@@ -379,8 +378,8 @@ def _check_chips(ctx: _CookieCheckCtx) -> list[RawFinding]:
         return [
             _finding(
                 finding_type="cookie_flags",
-                severity=_FLAG_SEVERITY,
-                confidence=_FLAG_CONFIDENCE,
+                severity=ctx.cookie_flags.severity,
+                confidence=ctx.cookie_flags.confidence,
                 location=ctx.location,
                 detail=(
                     f"Cookie '{ctx.name}' ({ctx.scope}) is CHIPS-partitioned"
@@ -415,8 +414,8 @@ def _check_prefixes(ctx: _CookieCheckCtx) -> list[RawFinding]:
             return [
                 _finding(
                     finding_type="cookie_flags",
-                    severity=_FLAG_SEVERITY,
-                    confidence=_FLAG_CONFIDENCE,
+                    severity=ctx.cookie_flags.severity,
+                    confidence=ctx.cookie_flags.confidence,
                     location=ctx.location,
                     detail=(
                         f"Cookie '{ctx.name}' ({ctx.scope}) uses the __Host- prefix but"
@@ -430,8 +429,8 @@ def _check_prefixes(ctx: _CookieCheckCtx) -> list[RawFinding]:
         return [
             _finding(
                 finding_type="cookie_flags",
-                severity=_FLAG_SEVERITY,
-                confidence=_FLAG_CONFIDENCE,
+                severity=ctx.cookie_flags.severity,
+                confidence=ctx.cookie_flags.confidence,
                 location=ctx.location,
                 detail=(
                     f"Cookie '{ctx.name}' ({ctx.scope}) uses the __Secure- prefix but is missing"
@@ -466,6 +465,8 @@ def audit_cookies(
     storage_cfg: StorageConfig,
     secret_cfg: SecretPatterns,
     now: float | None = None,
+    *,
+    scoring: FindingScoring,
 ) -> list[RawFinding]:
     """Audit the cookies that affect the scanned URL; return raw finding dicts.
 
@@ -478,7 +479,8 @@ def audit_cookies(
     *target_url* is ``https`` — demanding the flag on a plain-HTTP target
     would flag cookies the browser could never transport with it.
     *now* overrides the clock for expiry math (tests); ``None`` means
-    ``time.time()``.
+    ``time.time()``.  *scoring* is the ``finding_scoring`` table: the
+    cookie-flag findings carry its fixed (severity, confidence).
 
     Pure function of its inputs (no Playwright objects), so it is unit-
     testable on plain dicts.
@@ -549,6 +551,7 @@ def audit_cookies(
             matcher=matcher,
             max_lifetime_days=storage_cfg.cookie_max_lifetime_days,
             clock=clock,
+            cookie_flags=scoring.cookie_flags,
         )
         for check in _FLAG_CHECKS:
             findings.extend(check(ctx))

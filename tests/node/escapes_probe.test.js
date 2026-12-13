@@ -12,7 +12,14 @@
 const assert = require('node:assert');
 const { evalScript, loadProbe, loadSource } = require('./load_asset');
 
-const probe = loadProbe('escapes_probe.js');
+const rawProbe = loadProbe('escapes_probe.js');
+// Mirrors the shipped finding_scoring entries this probe stamps from.
+const scoring = {
+    beacon_exposure: { severity: 'medium', confidence: 0.9 },
+    cross_tab_leak: { severity: 'medium', confidence: 0.9 },
+    wildcard_postmessage: { severity: 'medium', confidence: 0.9 },
+};
+const probe = (opts) => rawProbe({ scoring, ...opts });
 const initSrc = loadSource('escapes_init.js')
     // build_escapes_init_script() substitutes the engine recording caps into
     // the asset's placeholder tokens; the tests pin the shipped values so the

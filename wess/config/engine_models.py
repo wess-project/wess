@@ -26,6 +26,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from wess.config.user_models import ScanConfig
+from wess.config.vocabulary import SEVERITY_LEVELS
 
 # JS pattern validation
 # ---------------------------------------------------------------------------
@@ -254,6 +255,77 @@ class RiskMapping(BaseModel):
         return getattr(self, finding_type, self.default)
 
 
+class FindingScore(BaseModel):
+    """Fixed ``(severity, confidence)`` — the scoring policy of a finding type
+    whose severity never varies (one ``finding_scoring`` entry).
+
+    *severity* must sit on the canonical scale
+    (:data:`wess.config.vocabulary.SEVERITY_LEVELS`); *confidence* is the
+    score every finding of the type carries, and it is the number report
+    ranking, dedup folding and ``--min-confidence`` compare.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    severity: str
+    confidence: float = Field(ge=0.0, le=1.0)
+
+    @field_validator("severity")
+    @classmethod
+    def _severity_on_canonical_scale(cls, value: str) -> str:
+        if value not in SEVERITY_LEVELS:
+            raise ValueError(f"severity {value!r} is not one of {', '.join(SEVERITY_LEVELS)}")
+        return value
+
+
+class CveMatchScore(BaseModel):
+    """The ``cve_match`` policy: the one fixed confidence whose severity is
+    not fixed — every ``cve_match`` finding carries the CVE feed's own
+    label, normalised onto the canonical scale by the producer
+    (:func:`wess.core.findings.normalize_severity`).  *severity* is always
+    ``null``: the table fixes the confidence only.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    severity: None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class FindingScoring(BaseModel):
+    """Finding type -> fixed scoring policy (``finding_scoring``).
+
+    One field per probe-native finding type — the required-per-type shape
+    :class:`RiskMapping` uses for wording, applied to the numbers: a probe
+    that stamps a finding type the section does not name fails config load
+    instead of shipping an unranked finding.  Both languages consume this
+    one table — the Python producers read it through their engines, the JS
+    probes receive it as their ``scoring`` option — so a policy cannot
+    desynchronise into two copies.  Maintainer-managed engine data: no
+    ``--config`` layer can re-score findings.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    vuln_header: FindingScore
+    cve_match: CveMatchScore
+    #: The low-confidence contextual variant of ``cve_match``: an adjacent
+    #: version mention, not a direct match.
+    cve_match_adjacent: FindingScore
+    vuln_path: FindingScore
+    cookie_flags: FindingScore
+    service_worker: FindingScore
+    push_subscription: FindingScore
+    beacon_exposure: FindingScore
+    cross_tab_leak: FindingScore
+    wildcard_postmessage: FindingScore
+    storage_quota: FindingScore
+    #: The CryptoKey-presence ``storage_secret`` the IndexedDB probe
+    #: reports; the secret matcher's own ``storage_secret`` scores come
+    #: from its value tiers, not this table.
+    storage_secret: FindingScore
+
+
 class NvdFeedSettings(BaseModel):
     """NVD feed endpoint and pacing (``cache.sync.nvd``).
 
@@ -380,6 +452,10 @@ class EngineConfig(BaseModel):
     cache: CacheEngine
     libraries: LibrariesEngine
     risk_mapping: RiskMapping
+    #: Fixed ``(severity, confidence)`` policy per probe-native finding
+    #: type: the single scoring table both languages consume
+    #: (:class:`FindingScoring`).
+    finding_scoring: FindingScoring
     #: Label -> floor: the band table the human-facing reports (console,
     #: HTML) render each finding's confidence score as.  The float score
     #: stays the source of truth — ranking, dedup and ``--min-confidence``

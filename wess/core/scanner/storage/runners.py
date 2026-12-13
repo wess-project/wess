@@ -39,7 +39,7 @@ from typing import Any, Final, cast
 
 from playwright.async_api import Error, Page
 
-from wess.config.engine_models import NetworkEngine, PostureEngine, ProbeLimits, SecretPatterns
+from wess.config.engine_models import FindingScoring, NetworkEngine, PostureEngine, ProbeLimits, SecretPatterns
 from wess.config.user_models import StorageConfig
 from wess.core.locations import origin_of, with_origin
 from wess.core.scanner.secret_match import RawFinding, patterns_payload
@@ -181,7 +181,9 @@ async def probe_web_storage(page: Page, secret_cfg: SecretPatterns, limits: Prob
     return await _run_frame_probe(page, script, args, "Web Storage")
 
 
-async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
+async def probe_indexeddb(
+    page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits, scoring: FindingScoring
+) -> list[RawFinding]:
     """Run the IndexedDB probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -199,13 +201,14 @@ async def probe_indexeddb(page: Page, secret_cfg: SecretPatterns, limits: ProbeL
             "maxBlobBytes": limits.max_blob_bytes,
             "maxDepth": limits.max_record_depth,
             "patterns": patterns_payload(secret_cfg),
+            "scoring": scoring.model_dump(),
         }
     )
     return await _run_frame_probe(page, script, args, "IndexedDB")
 
 
 async def probe_cache_api(
-    page: Page, secret_cfg: SecretPatterns, network_engine: NetworkEngine, limits: ProbeLimits
+    page: Page, secret_cfg: SecretPatterns, network_engine: NetworkEngine, limits: ProbeLimits, scoring: FindingScoring
 ) -> list[RawFinding]:
     """Run the Cache API probe in every frame; return raw finding dicts.
 
@@ -228,6 +231,7 @@ async def probe_cache_api(
             "maxBodyBytes": limits.max_body_bytes,
             "suspiciousPaths": list(network_engine.suspicious_paths),
             "patterns": patterns_payload(secret_cfg),
+            "scoring": scoring.model_dump(),
         }
     )
     return await _run_frame_probe(page, script, args, "Cache API")
@@ -260,7 +264,9 @@ async def probe_opfs(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits
     return await _run_frame_probe(page, script, args, "OPFS")
 
 
-async def probe_service_worker(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
+async def probe_service_worker(
+    page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits, scoring: FindingScoring
+) -> list[RawFinding]:
     """Run the Service Worker probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -284,12 +290,13 @@ async def probe_service_worker(page: Page, secret_cfg: SecretPatterns, limits: P
             "scanServiceWorker": True,
             "scanPush": False,
             "patterns": patterns_payload(secret_cfg),
+            "scoring": scoring.model_dump(),
         }
     )
     return await _run_frame_probe(page, script, args, "Service Worker")
 
 
-async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits) -> list[RawFinding]:
+async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits, scoring: FindingScoring) -> list[RawFinding]:
     """Run the Push probe in every frame; return raw finding dicts.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -310,6 +317,7 @@ async def probe_push(page: Page, secret_cfg: SecretPatterns, limits: ProbeLimits
             "scanServiceWorker": False,
             "scanPush": True,
             "patterns": patterns_payload(secret_cfg),
+            "scoring": scoring.model_dump(),
         }
     )
     return await _run_frame_probe(page, script, args, "Push")
@@ -342,7 +350,7 @@ async def probe_posture(page: Page, posture_engine: PostureEngine) -> list[RawFi
 
 
 async def probe_escapes(
-    page: Page, secret_cfg: SecretPatterns, storage_cfg: StorageConfig, limits: ProbeLimits
+    page: Page, secret_cfg: SecretPatterns, storage_cfg: StorageConfig, limits: ProbeLimits, scoring: FindingScoring
 ) -> list[RawFinding]:
     """Run the escape probe in every frame; return raw finding dicts.
 
@@ -373,6 +381,7 @@ async def probe_escapes(
             "scanCrossTab": "cross_tab" in surfaces,
             "scanPostMessage": "postmessage" in surfaces,
             "patterns": patterns_payload(secret_cfg),
+            "scoring": scoring.model_dump(),
         }
     )
     script = build_escapes_probe_script()

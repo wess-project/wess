@@ -6,7 +6,13 @@ const { loadProbe } = require('./load_asset');
 
 // The probe asset is a single async arrow function: loadProbe evaluates it
 // the way the Python runner hands it to frame.evaluate().
-const probe = loadProbe('sw_probe.js');
+const rawProbe = loadProbe('sw_probe.js');
+// Mirrors the shipped finding_scoring entries this probe stamps from.
+const scoring = {
+    service_worker: { severity: 'medium', confidence: 0.9 },
+    push_subscription: { severity: 'medium', confidence: 0.9 },
+};
+const probe = (opts) => rawProbe({ scoring, ...opts });
 
 // Mirrors the shipped default.yaml secrets section, with an exclusion added
 // to exercise the exclusion path and placeholder rules emptied so the

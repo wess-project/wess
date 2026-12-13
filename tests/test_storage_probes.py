@@ -189,7 +189,7 @@ class TestCacheProbe:
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
         network_cfg = ENGINE_CONFIG.network
-        await probe_cache_api(page, make_secrets(), network_cfg, ENGINE_CONFIG.probe_limits)
+        await probe_cache_api(page, make_secrets(), network_cfg, ENGINE_CONFIG.probe_limits, ENGINE_CONFIG.finding_scoring)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_cache_probe_script() + ")("
@@ -324,7 +324,7 @@ class TestSwProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_service_worker(page, make_secrets(), ENGINE_CONFIG.probe_limits)
+        await probe_service_worker(page, make_secrets(), ENGINE_CONFIG.probe_limits, ENGINE_CONFIG.finding_scoring)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_sw_probe_script() + ")("
@@ -346,7 +346,7 @@ class TestSwProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_push(page, make_secrets(), ENGINE_CONFIG.probe_limits)
+        await probe_push(page, make_secrets(), ENGINE_CONFIG.probe_limits, ENGINE_CONFIG.finding_scoring)
         prefix = "(" + build_sw_probe_script() + ")("
         call = frame.evaluate.await_args
         assert call is not None
@@ -424,9 +424,15 @@ class TestQuotaInventoryProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        await probe_inventory(page, 0.5)
+        await probe_inventory(page, 0.5, ENGINE_CONFIG.finding_scoring)
         handed = frame.evaluate.await_args.args[0]
-        assert handed == "(" + build_quota_probe_script() + ")(" + json.dumps({"usage_threshold": 0.5}) + ")"
+        assert handed == (
+            "("
+            + build_quota_probe_script()
+            + ")("
+            + json.dumps({"usage_threshold": 0.5, "scoring": ENGINE_CONFIG.finding_scoring.model_dump()})
+            + ")"
+        )
 
     async def test_persisted_map_tracks_every_origin(self) -> None:
         main = self._frame("http://127.0.0.1:8000/main", {"findings": [], "stats": {}, "persisted": True})
@@ -434,7 +440,7 @@ class TestQuotaInventoryProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [main, child]
-        out = await probe_inventory(page, 0.5)
+        out = await probe_inventory(page, 0.5, ENGINE_CONFIG.finding_scoring)
         assert out.persisted == {"http://127.0.0.1:8000": True, "http://other.example": False}
         assert out.main_origin == "http://127.0.0.1:8000"
 
@@ -444,7 +450,7 @@ class TestQuotaInventoryProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [first, twin]
-        out = await probe_inventory(page, 0.5)
+        out = await probe_inventory(page, 0.5, ENGINE_CONFIG.finding_scoring)
         assert first.evaluate.await_count == 1
         assert twin.evaluate.await_count == 0
         assert out.persisted == {"http://127.0.0.1:8000": True}
@@ -464,7 +470,7 @@ class TestQuotaInventoryProbe:
         page = AsyncMock()
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
-        out = await probe_inventory(page, 0.5)
+        out = await probe_inventory(page, 0.5, ENGINE_CONFIG.finding_scoring)
         assert out.findings[0]["location"] == "quota:usage@http://other.example"
         assert out.findings[0]["finding_type"] == "storage_quota"
 
@@ -596,7 +602,9 @@ class TestLazyProbe:
         monkeypatch.setattr(runners_mod, "probe_cache_api", cache)
         monkeypatch.setattr(runners_mod, "probe_opfs", opfs)
         cfg = make_storage(surfaces=["web_storage", "opfs"], lazy_probe_settle_ms=3000)
-        out = await probe_lazy_storage(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits)
+        out = await probe_lazy_storage(
+            AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits, ENGINE_CONFIG.finding_scoring
+        )
         assert out == []
         # The settle delay is waited, then only the enabled surfaces re-probe.
         assert sleeps == [3.0]
@@ -617,7 +625,9 @@ class TestLazyProbe:
         monkeypatch.setattr(runners_mod, "probe_cache_api", AsyncMock(return_value=[]))
         monkeypatch.setattr(runners_mod, "probe_opfs", AsyncMock(return_value=[]))
         cfg = make_storage(lazy_probe_settle_ms=0)
-        await probe_lazy_storage(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits)
+        await probe_lazy_storage(
+            AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits, ENGINE_CONFIG.finding_scoring
+        )
         assert sleeps == []
 
     def test_lazy_dispatch_covers_every_value_bearing_surface(self) -> None:
@@ -625,7 +635,13 @@ class TestLazyProbe:
         set (the orchestrator's stage baselines derive from it): the lazy
         pass's in-browser dispatch must cover exactly its members minus
         cookies, which the orchestrator re-audits Python-side."""
-        probes = lazy_mod._lazy_probes(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, ENGINE_CONFIG.probe_limits)
+        probes = lazy_mod._lazy_probes(
+            AsyncMock(),
+            make_secrets(),
+            ENGINE_CONFIG.network,
+            ENGINE_CONFIG.probe_limits,
+            ENGINE_CONFIG.finding_scoring,
+        )
         assert set(probes) == VALUE_BEARING_SURFACES - {"cookies"}
 
 
@@ -665,7 +681,7 @@ class TestEscapeSurfaces:
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [frame]
         cfg = make_storage(surfaces=["beacon", "postmessage"])
-        await probe_escapes(page, make_secrets(), cfg, ENGINE_CONFIG.probe_limits)
+        await probe_escapes(page, make_secrets(), cfg, ENGINE_CONFIG.probe_limits, ENGINE_CONFIG.finding_scoring)
         # The runner hands the frame "({script})({args})": peel the exact
         # script prefix off, then parse the JSON args object.
         prefix = "(" + build_escapes_probe_script() + ")("
@@ -709,7 +725,11 @@ class TestEscapeSurfaces:
         page.url = "http://127.0.0.1:8000/main"
         page.frames = [main_frame, child_frame]
         findings = await probe_escapes(
-            page, make_secrets(), make_storage(surfaces=list(ESCAPE_SURFACES)), ENGINE_CONFIG.probe_limits
+            page,
+            make_secrets(),
+            make_storage(surfaces=list(ESCAPE_SURFACES)),
+            ENGINE_CONFIG.probe_limits,
+            ENGINE_CONFIG.finding_scoring,
         )
         assert [f["finding_type"] for f in findings] == ["beacon_exposure", "token_analysis", "storage_secret"]
         assert findings[2]["location"] == "broadcast:sync@https://cdn.example"

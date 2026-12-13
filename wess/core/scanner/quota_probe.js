@@ -6,7 +6,7 @@
 // The probe never calls persist(), requests a permission, or clears
 // anything: read-only by construction.
 //
-// The asset is a single async arrow function taking { usage_threshold }
+// The asset is a single async arrow function taking { usage_threshold, scoring }
 // (no matcher splice: inventory findings match no secrets, so the probe
 // script is read straight from this file) and returns { findings, stats,
 // persisted }:
@@ -44,8 +44,8 @@ async (opts) => {
             if (ratio >= threshold) {
                 findings.push({
                     finding_type: 'storage_quota',
-                    severity: 'info',
-                    confidence: 0.9,
+                    severity: opts.scoring.storage_quota.severity,
+                    confidence: opts.scoring.storage_quota.confidence,
                     location: 'quota:usage',
                     detail: `Storage usage ${est.usage} of ${est.quota} bytes (${(ratio * 100).toFixed(1)}%) is at or above the configured threshold of ${(threshold * 100).toFixed(1)}%; usage is a padded estimate`,
                     value_preview: `usage=${est.usage} quota=${est.quota}`,
@@ -67,8 +67,8 @@ async (opts) => {
         if (persisted) {
             findings.push({
                 finding_type: 'storage_quota',
-                severity: 'info',
-                confidence: 0.9,
+                severity: opts.scoring.storage_quota.severity,
+                confidence: opts.scoring.storage_quota.confidence,
                 location: 'quota:persistence',
                 detail: 'Origin storage is persistent: it survives eviction and browser restarts, so secrets in quota-managed storage (Web Storage, IndexedDB, Cache API, OPFS) are long-lived',
                 value_preview: 'persisted=true',

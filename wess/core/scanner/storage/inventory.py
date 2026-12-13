@@ -18,6 +18,7 @@ from typing import Any
 
 from playwright.async_api import Page
 
+from wess.config.engine_models import FindingScoring
 from wess.core.locations import origin_of
 from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage.assets import build_quota_probe_script
@@ -36,7 +37,7 @@ class InventoryResult:
     main_origin: str
 
 
-async def probe_inventory(page: Page, usage_threshold: float) -> InventoryResult:
+async def probe_inventory(page: Page, usage_threshold: float, scoring: FindingScoring) -> InventoryResult:
     """Run the quota/persistence inventory probe in every distinct-origin frame.
 
     Same per-frame discipline as :func:`probe_web_storage`: one
@@ -53,7 +54,7 @@ async def probe_inventory(page: Page, usage_threshold: float) -> InventoryResult
     ``persist()``, requests a permission, or clears anything.
     """
     script = build_quota_probe_script()
-    args = json.dumps({"usage_threshold": usage_threshold})
+    args = json.dumps({"usage_threshold": usage_threshold, "scoring": scoring.model_dump()})
     persisted: dict[str, bool] = {}
 
     def _collect(origin: str, _main_origin: str, result: dict[str, Any]) -> None:

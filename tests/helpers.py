@@ -16,7 +16,7 @@ import httpx
 from rich.console import Console
 
 from wess.config.defaults import engine_section_model
-from wess.config.engine_models import SecretPatterns, SyncFeedSettings
+from wess.config.engine_models import FindingScoring, SecretPatterns, SyncFeedSettings
 from wess.config.loading import load_engine_config
 from wess.config.user_models import StorageConfig
 from wess.core.cve import CveDetail
@@ -149,11 +149,21 @@ def audit(
     storage_cfg: StorageConfig | None = None,
     secret_cfg: SecretPatterns | None = None,
     now: float | None = None,
+    scoring: FindingScoring | None = None,
 ) -> list[RawFinding]:
     """Run the cookie audit; by default the script view sees every cookie (nothing is HttpOnly)."""
     names = js_names if js_names is not None else [str(c.get("name", "")) for c in cookies]
     observations = SetCookieObservations(seen=frozenset(server_set or ()), samesite_absent=frozenset(samesite_absent or ()))
-    return audit_cookies(cookies, names, observations, url, storage_cfg or make_storage(), secret_cfg or make_secrets(), now)
+    return audit_cookies(
+        cookies,
+        names,
+        observations,
+        url,
+        storage_cfg or make_storage(),
+        secret_cfg or make_secrets(),
+        now,
+        scoring=scoring or ENGINE_CONFIG.finding_scoring,
+    )
 
 
 # ---------------------------------------------------------------------------

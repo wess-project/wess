@@ -172,6 +172,7 @@ async def _collect_findings(
             url,
             storage_cfg,
             engine.secrets,
+            scoring=engine.finding_scoring,
         )
 
     stages: tuple[_SurfaceStage, ...] = (
@@ -182,12 +183,12 @@ async def _collect_findings(
         ),
         _SurfaceStage(
             _in_surfaces("indexeddb"),
-            lambda: probe_indexeddb(ctrl.page, engine.secrets, engine.probe_limits),
+            lambda: probe_indexeddb(ctrl.page, engine.secrets, engine.probe_limits, engine.finding_scoring),
             "indexeddb" in VALUE_BEARING_SURFACES,
         ),
         _SurfaceStage(
             _in_surfaces("cache"),
-            lambda: probe_cache_api(ctrl.page, engine.secrets, engine.network, engine.probe_limits),
+            lambda: probe_cache_api(ctrl.page, engine.secrets, engine.network, engine.probe_limits, engine.finding_scoring),
             "cache" in VALUE_BEARING_SURFACES,
         ),
         _SurfaceStage(
@@ -197,19 +198,19 @@ async def _collect_findings(
         ),
         _SurfaceStage(
             _in_surfaces("service_worker"),
-            lambda: probe_service_worker(ctrl.page, engine.secrets, engine.probe_limits),
+            lambda: probe_service_worker(ctrl.page, engine.secrets, engine.probe_limits, engine.finding_scoring),
             False,
         ),
         _SurfaceStage(
             _in_surfaces("push"),
-            lambda: probe_push(ctrl.page, engine.secrets, engine.probe_limits),
+            lambda: probe_push(ctrl.page, engine.secrets, engine.probe_limits, engine.finding_scoring),
             False,
         ),
         # The escape family: one stage for sendBeacon, cross-tab and
         # postMessage recordings, gated on the escape predicate.
         _SurfaceStage(
             escape_probe_enabled,
-            lambda: probe_escapes(ctrl.page, engine.secrets, storage_cfg, engine.probe_limits),
+            lambda: probe_escapes(ctrl.page, engine.secrets, storage_cfg, engine.probe_limits, engine.finding_scoring),
             False,
         ),
         _SurfaceStage(_in_surfaces("cookies"), _cookie_raw, "cookies" in VALUE_BEARING_SURFACES),
@@ -231,7 +232,9 @@ async def _collect_findings(
     # in its detail.  The findings join the same post-processing
     # (elevation, dedup, correlation) as every other surface.
     if storage_cfg.lazy_probe_enabled:
-        second_raw = await probe_lazy_storage(ctrl.page, engine.secrets, engine.network, storage_cfg, engine.probe_limits)
+        second_raw = await probe_lazy_storage(
+            ctrl.page, engine.secrets, engine.network, storage_cfg, engine.probe_limits, engine.finding_scoring
+        )
         if "cookies" in storage_cfg.surfaces:
             second_raw.extend(await _cookie_raw())
         lazy_raw = diff_lazy_findings(first_pass_raw, second_raw)
@@ -245,7 +248,7 @@ async def _collect_findings(
     # _postprocess (a secret in persistent storage survives eviction and
     # restarts).
     if storage_cfg.quota_enabled and "quota" in storage_cfg.surfaces:
-        inventory = await probe_inventory(ctrl.page, storage_cfg.quota_usage_threshold)
+        inventory = await probe_inventory(ctrl.page, storage_cfg.quota_usage_threshold, engine.finding_scoring)
         findings.extend(scanner.scan(inventory.findings))
 
     return findings, inventory
@@ -367,7 +370,9 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             posture_findings: list[PostureFinding] = []
 
             # Header fingerprinting, suspicious paths, offline CVE lookup.
-            vuln_matcher = VulnMatcher(engine.network, db=cve_db, risk_mapping=engine.risk_mapping)
+            vuln_matcher = VulnMatcher(
+                engine.network, db=cve_db, risk_mapping=engine.risk_mapping, scoring=engine.finding_scoring
+            )
             findings.extend(vuln_matcher.match(interceptor.records))
 
             # JS library inventory: name + version from the captured script

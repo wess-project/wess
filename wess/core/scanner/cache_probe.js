@@ -14,7 +14,7 @@
 // walker always share one matching engine.
 //
 // The asset is a single async arrow function taking
-// { maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns } and
+// { maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring } and
 // returning { findings, stats, truncated }:
 //
 //   - findings: raw finding dicts (the walker's wire shape). The matcher
@@ -40,7 +40,7 @@
 // secure-context API: on plain http:// targets (other than localhost)
 // `caches` is undefined and the probe contributes nothing.
 
-async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns }) => {
+async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns, scoring }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
     __MATCHER_BODY__;
     const matcher = buildMatcher(patterns);
@@ -181,8 +181,8 @@ async ({ maxEntriesPerCache, maxBodyBytes, suspiciousPaths, patterns }) => {
             if (pat.re.test(url.pathname)) {
                 findings.push({
                     finding_type: 'vuln_path',
-                    severity: 'medium',
-                    confidence: 0.7,
+                    severity: scoring.vuln_path.severity,
+                    confidence: scoring.vuln_path.confidence,
                     location: base,
                     detail: `Cached request URL matched suspicious path pattern ${pat.source}`,
                     value_preview: url.pathname.slice(0, 80),
