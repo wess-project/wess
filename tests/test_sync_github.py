@@ -9,7 +9,7 @@ from builders import gh_advisory
 from helpers import make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync.github import _map_github_advisory
+from wess.db.sync.github import map_github_advisory
 from wess.db.sync.parsing import _parse_github_range
 
 if TYPE_CHECKING:
@@ -486,18 +486,18 @@ class TestGithubMappingEdges:
             "severity": "high",
             "vulnerabilities": [{"package": {"ecosystem": "npm", "name": "express"}, "vulnerable_version_range": ">= 1.0.0"}],
         }
-        rows = _map_github_advisory(adv)
+        rows = map_github_advisory(adv)
         assert len(rows) == 1
         assert rows[0].cve_id == "CVE-2024-0001"
         assert rows[0].ghsa_id == "GHSA-xxxx-xxxx-xxxx"
 
     def test_no_id_at_all_returns_empty(self) -> None:
         adv = {"vulnerabilities": [{"package": {"ecosystem": "npm", "name": "express"}}]}
-        assert _map_github_advisory(adv) == []
+        assert map_github_advisory(adv) == []
 
     def test_no_vulnerabilities_returns_empty(self) -> None:
         adv = {"cve_id": "CVE-2024-0001", "ghsa_id": "GHSA-xxxx-xxxx-xxxx", "vulnerabilities": []}
-        assert _map_github_advisory(adv) == []
+        assert map_github_advisory(adv) == []
 
     def test_package_name_missing_skips_entry(self) -> None:
         adv = {
@@ -508,7 +508,7 @@ class TestGithubMappingEdges:
                 {"package": {"ecosystem": "npm", "name": "lodash"}, "vulnerable_version_range": ">= 1.0.0"},
             ],
         }
-        rows = _map_github_advisory(adv)
+        rows = map_github_advisory(adv)
         assert len(rows) == 1
         assert rows[0].package_name == "lodash"
 
@@ -529,7 +529,7 @@ class TestGithubMappingEdges:
                 {"package": {"ecosystem": "pip", "name": "requests"}, "vulnerable_version_range": ">= 1.0.0"},
             ],
         }
-        rows = _map_github_advisory(adv)
+        rows = map_github_advisory(adv)
         # The package-less entry is skipped; the rest maps with nulls treated
         # as absent, and cve_id falls back to the GHSA id.
         assert len(rows) == 1
@@ -544,7 +544,7 @@ class TestGithubMappingEdges:
         # GitHub tokens and OSV canonical names are different vocabularies
         # for the same registries; the mapper normalizes so the same
         # package-CVE collides on (cve_id, product) across the two feeds.
-        rows = _map_github_advisory(gh_advisory("CVE-2024-0001", "requests", "pip", ">= 2.27.0"))
+        rows = map_github_advisory(gh_advisory("CVE-2024-0001", "requests", "pip", ">= 2.27.0"))
         assert rows[0].product == "PyPI/requests"
         assert rows[0].ecosystem == "PyPI"
 

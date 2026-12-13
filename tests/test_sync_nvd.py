@@ -10,7 +10,7 @@ from builders import nvd_page, nvd_vuln, nvd_vuln_multi_product
 from helpers import feed_settings, make_sync
 
 from wess.db.models import CveDatabase
-from wess.db.sync.nvd import _extract_cpe_ranges, _map_nvd_vuln
+from wess.db.sync.nvd import _extract_cpe_ranges, map_nvd_vuln
 from wess.db.sync.parsing import _first_nvd_cwe, _pick_nvd_cvss
 
 if TYPE_CHECKING:
@@ -513,18 +513,18 @@ class TestNvdMappingEdges:
         }
 
     def test_skips_entry_without_cve_object(self) -> None:
-        assert _map_nvd_vuln({}, 5) == []
-        assert _map_nvd_vuln({"cve": "not-a-dict"}, 5) == []
+        assert map_nvd_vuln({}, 5) == []
+        assert map_nvd_vuln({"cve": "not-a-dict"}, 5) == []
 
     def test_skips_entry_without_id(self) -> None:
-        assert _map_nvd_vuln({"cve": {"id": ""}}, 5) == []
+        assert map_nvd_vuln({"cve": {"id": ""}}, 5) == []
 
     def test_description_falls_back_when_no_en_desc(self) -> None:
         cve = self._cve(
             [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}],
             descriptions=[{"lang": "fr", "value": "vendeur"}],
         )
-        rows = _map_nvd_vuln({"cve": cve}, 5)
+        rows = map_nvd_vuln({"cve": cve}, 5)
         assert len(rows) == 1
         # A non-English description is not substituted for the English one.
         assert rows[0].description == ""
@@ -587,7 +587,7 @@ class TestNvdMappingEdges:
                 {"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:http-server:2.4.49:-:*:*:*:*:*:*"}]}]}
             ],
         }
-        rows = _map_nvd_vuln({"cve": cve}, 5)
+        rows = map_nvd_vuln({"cve": cve}, 5)
         assert len(rows) == 1
         assert rows[0].description == ""
         assert rows[0].cvss_score is None

@@ -14,7 +14,7 @@ from helpers import SYNC_CAP, feed_settings, make_sync
 
 from wess.db.models import CveDatabase
 from wess.db.sync.base import _humanize_wait
-from wess.db.sync.osv import _map_osv_vuln
+from wess.db.sync.osv import map_osv_vuln
 from wess.db.sync.parsing import _first_osv_cwe, _osv_range_bounds, _osv_reference_urls
 
 if TYPE_CHECKING:
@@ -538,7 +538,7 @@ class TestOsvDescriptionCap:
 
     def test_details_fallback_capped(self) -> None:
         rec = osv_record("PYSEC-2024-0002", summary=None, details="x" * 10_000)
-        rows = _map_osv_vuln(rec, 5)
+        rows = map_osv_vuln(rec, 5)
         assert len(rows) == 1
         description = rows[0].description
         assert len(description) == 4096
@@ -546,13 +546,13 @@ class TestOsvDescriptionCap:
 
     def test_short_details_kept_whole(self) -> None:
         rec = osv_record("PYSEC-2024-0003", summary=None, details="short details")
-        rows = _map_osv_vuln(rec, 5)
+        rows = map_osv_vuln(rec, 5)
         assert len(rows) == 1
         assert rows[0].description == "short details"
 
     def test_summary_wins_and_is_never_truncated(self) -> None:
         rec = osv_record("PYSEC-2024-0004", summary="Summary", details="y" * 10_000)
-        rows = _map_osv_vuln(rec, 5)
+        rows = map_osv_vuln(rec, 5)
         assert len(rows) == 1
         assert rows[0].description == "Summary"
 
@@ -639,14 +639,14 @@ class TestOsvMappingEdges:
                 }
             ],
         }
-        rows = _map_osv_vuln(rec, 5)
+        rows = map_osv_vuln(rec, 5)
         assert len(rows) == 1
         assert rows[0].cve_id == "CVE-2024-0001"
         assert rows[0].ghsa_id == "GHSA-aaaa-bbbb-cccc"
 
     def test_no_cve_id_at_all_returns_empty(self) -> None:
         rec = {"id": "", "aliases": [], "affected": [{"package": {"name": "requests"}}]}
-        assert _map_osv_vuln(rec, 5) == []
+        assert map_osv_vuln(rec, 5) == []
 
     def test_non_dict_affected_skipped(self) -> None:
         rec = {
@@ -660,7 +660,7 @@ class TestOsvMappingEdges:
                 },
             ],
         }
-        rows = _map_osv_vuln(rec, 5)
+        rows = map_osv_vuln(rec, 5)
         assert len(rows) == 1
         assert rows[0].package_name == "requests"
 
@@ -670,7 +670,7 @@ class TestOsvMappingEdges:
             "aliases": [],
             "affected": [{"package": {"ecosystem": "PyPI"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "2.0"}]}]}],
         }
-        assert _map_osv_vuln(rec, 5) == []
+        assert map_osv_vuln(rec, 5) == []
 
     def test_non_dict_event_skipped(self) -> None:
         bounds = _osv_range_bounds([{"type": "ECOSYSTEM", "events": ["not-a-dict", {"introduced": "1.0"}, {"fixed": "2.0"}]}])
@@ -742,7 +742,7 @@ class TestOsvMisc:
                 }
             ],
         }
-        assert _map_osv_vuln(rec, 5) == []
+        assert map_osv_vuln(rec, 5) == []
 
     def test_v3_vector_found_past_v4_first_entry(self) -> None:
         rec = {
@@ -759,7 +759,7 @@ class TestOsvMisc:
                 }
             ],
         }
-        rows = _map_osv_vuln(rec, 5)
+        rows = map_osv_vuln(rec, 5)
         assert len(rows) == 1
         # The CVSS V3 vector wins over V4.
         assert rows[0].cvss_vector == "V3-VECTOR"

@@ -60,10 +60,10 @@ import httpx
 
 from wess.config.engine_models import SyncEngine, SyncFeedSettings
 from wess.db.models import CveDatabase, CveRow
-from wess.db.sync.github import _map_github_advisory
-from wess.db.sync.nvd import _map_nvd_vuln
-from wess.db.sync.osv import _map_osv_vuln
-from wess.db.sync.parsing import _parse_link_next
+from wess.db.sync.github import map_github_advisory
+from wess.db.sync.nvd import map_nvd_vuln
+from wess.db.sync.osv import map_osv_vuln
+from wess.db.sync.parsing import parse_link_next
 
 log = logging.getLogger("wess.db.sync")
 
@@ -335,7 +335,7 @@ class CveSync:
                     # belongs) is skipped with a warning instead of sinking
                     # the page.
                     try:
-                        rows.extend(_map_nvd_vuln(v, self._max_feed_references))
+                        rows.extend(map_nvd_vuln(v, self._max_feed_references))
                     except Exception:
                         log.warning("skipping malformed NVD entry", exc_info=True)
                         continue
@@ -453,7 +453,7 @@ class CveSync:
                     # structurally broken advisory is skipped with a warning,
                     # not fatal to the feed.
                     try:
-                        rows.extend(_map_github_advisory(adv))
+                        rows.extend(map_github_advisory(adv))
                     except Exception:
                         log.warning("skipping malformed GitHub advisory", exc_info=True)
                         continue
@@ -465,7 +465,7 @@ class CveSync:
                 if progress:
                     progress("github-advisory", page, None, done=True)
 
-                next_url = _parse_link_next(resp.headers.get("Link", ""))
+                next_url = parse_link_next(resp.headers.get("Link", ""))
                 # Checkpoint after every successfully upserted page so an
                 # interrupted run can resume from the stored cursor.  The
                 # completed page count is persisted alongside the cursor so
@@ -600,7 +600,7 @@ class CveSync:
                     if not isinstance(rec, dict):
                         continue
                     fetched += 1
-                    rows.extend(_map_osv_vuln(rec, self._max_feed_references))
+                    rows.extend(map_osv_vuln(rec, self._max_feed_references))
             return fetched, rows
         finally:
             # Deliberately synchronous: an awaited offload here could be skipped by

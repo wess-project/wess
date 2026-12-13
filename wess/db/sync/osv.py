@@ -33,7 +33,7 @@ def _osv_description(rec: dict[str, Any]) -> str:
     return ""
 
 
-def _map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
+def map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
     """Map one OSV record (a ``.json`` member of an ecosystem dump) to rows.
 
     One row per ``affected`` entry whose package name and version-shaped
@@ -49,7 +49,7 @@ def _map_osv_vuln(rec: dict[str, Any], max_references: int) -> list[CveRow]:
     Records withdrawn upstream are skipped entirely.  CVSS arrives only
     as vector strings (``severity[]``), never as a numeric score: the
     numeric score falls back to the ``database_specific.severity`` label
-    mapping, mirroring :meth:`_map_github_advisory`.
+    mapping, mirroring :meth:`map_github_advisory`.
     """
     if rec.get("withdrawn"):
         # Withdrawn records were retracted upstream (duplicates / false

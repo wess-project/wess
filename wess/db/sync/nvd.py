@@ -15,7 +15,7 @@ from wess.db.models import CveRow
 from wess.db.sync.parsing import _first_nvd_cwe, _pick_nvd_cvss, _ranked_reference_urls
 
 
-def _map_nvd_vuln(vuln: dict[str, Any], max_references: int) -> list[CveRow]:
+def map_nvd_vuln(vuln: dict[str, Any], max_references: int) -> list[CveRow]:
     """Map one NVD 2.0 ``vulnerabilities[]`` entry to :class:`CveRow` rows.
 
     The API wraps each CVE's fields in a ``"cve"`` object; this function

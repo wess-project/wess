@@ -14,7 +14,7 @@ from wess.db.models import CveRow
 from wess.db.sync.parsing import _GITHUB_ECOSYSTEM_TO_OSV, _parse_github_range, _severity_to_score
 
 
-def _map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
+def map_github_advisory(adv: dict[str, Any]) -> list[CveRow]:
     """Map one GitHub Advisory API object to :class:`CveRow` rows.
 
     The REST endpoint returns a flat object: ``cve_id`` is a plain

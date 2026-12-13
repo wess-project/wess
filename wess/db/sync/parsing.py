@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 
-def _parse_link_next(link_header: str) -> str | None:
+def parse_link_next(link_header: str) -> str | None:
     """Extract the ``rel="next"`` URL from a GitHub ``Link`` header."""
     if not link_header:
         return None

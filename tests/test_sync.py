@@ -23,7 +23,7 @@ from wess.config.defaults import load_engine_default_data
 from wess.config.loading import load_engine_config
 from wess.db.models import CveDatabase, CveRow
 from wess.db.sync import CveSync
-from wess.db.sync.parsing import _parse_link_next, _severity_to_score
+from wess.db.sync.parsing import _severity_to_score, parse_link_next
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -499,19 +499,19 @@ class TestFeedSettings:
 
 class TestParseLinkNext:
     def test_no_link(self) -> None:
-        assert _parse_link_next("") is None
+        assert parse_link_next("") is None
 
     def test_next(self) -> None:
         link = '<https://api.github.com/advisories?page=2>; rel="next"'
-        assert _parse_link_next(link) == "https://api.github.com/advisories?page=2"
+        assert parse_link_next(link) == "https://api.github.com/advisories?page=2"
 
     def test_prev_and_next(self) -> None:
         link = '<https://api.github.com/advisories?page=1>; rel="prev", <https://api.github.com/advisories?page=3>; rel="next"'
-        assert _parse_link_next(link) == "https://api.github.com/advisories?page=3"
+        assert parse_link_next(link) == "https://api.github.com/advisories?page=3"
 
     def test_no_next(self) -> None:
         link = '<https://api.github.com/advisories?page=1>; rel="prev"'
-        assert _parse_link_next(link) is None
+        assert parse_link_next(link) is None
 
 
 class TestSeverityToScore:
