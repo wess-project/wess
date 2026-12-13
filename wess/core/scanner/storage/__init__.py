@@ -16,8 +16,8 @@ path.
   paths and script builders; the matcher-splice contract lives in
   :mod:`wess.core.scanner.probe_assets`.
 - :mod:`~wess.core.scanner.storage.runners` — the per-frame probe runner
-  (one ``frame.evaluate`` per distinct origin) and the probe entry points,
-  plus the escape-surface gating.
+  (one ``frame.evaluate`` per distinct origin), the probe entry points, the
+  escape-surface gating, and the value-bearing surface set.
 - :mod:`~wess.core.scanner.storage.inventory` — the quota/persistence
   inventory probe.
 - :mod:`~wess.core.scanner.storage.lazy` — the lazy/SPA second-probe pass
@@ -61,6 +61,7 @@ from wess.core.scanner.storage.inventory import InventoryResult, probe_inventory
 from wess.core.scanner.storage.lazy import diff_lazy_findings, probe_lazy_storage
 from wess.core.scanner.storage.runners import (
     ESCAPE_SURFACES,
+    VALUE_BEARING_SURFACES,
     escape_probe_enabled,
     probe_cache_api,
     probe_escapes,
@@ -74,6 +75,7 @@ from wess.core.scanner.storage.runners import (
 
 __all__ = [
     "ESCAPE_SURFACES",
+    "VALUE_BEARING_SURFACES",
     "InventoryResult",
     "SetCookieObservations",
     "audit_cookies",

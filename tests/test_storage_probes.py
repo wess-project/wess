@@ -24,6 +24,7 @@ from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding
 from wess.core.scanner.storage import (
     ESCAPE_SURFACES,
+    VALUE_BEARING_SURFACES,
     build_cache_probe_script,
     build_escapes_init_script,
     build_escapes_probe_script,
@@ -618,6 +619,14 @@ class TestLazyProbe:
         cfg = make_storage(lazy_probe_settle_ms=0)
         await probe_lazy_storage(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, cfg, ENGINE_CONFIG.probe_limits)
         assert sleeps == []
+
+    def test_lazy_dispatch_covers_every_value_bearing_surface(self) -> None:
+        """VALUE_BEARING_SURFACES is the single source of the value-bearing
+        set (the orchestrator's stage baselines derive from it): the lazy
+        pass's in-browser dispatch must cover exactly its members minus
+        cookies, which the orchestrator re-audits Python-side."""
+        probes = lazy_mod._lazy_probes(AsyncMock(), make_secrets(), ENGINE_CONFIG.network, ENGINE_CONFIG.probe_limits)
+        assert set(probes) == VALUE_BEARING_SURFACES - {"cookies"}
 
 
 class TestEscapeSurfaces:

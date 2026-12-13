@@ -61,6 +61,7 @@ from wess.core.scanner.posture import PostureFinding, build_posture_findings
 from wess.core.scanner.secret import SecretScanner
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
 from wess.core.scanner.storage import (
+    VALUE_BEARING_SURFACES,
     InventoryResult,
     audit_cookies,
     build_escapes_init_script,
@@ -118,11 +119,13 @@ class _SurfaceStage(NamedTuple):
     *enabled* is the stage's gating predicate — a ``storage.surfaces``
     list entry (the predicate names the surface it gates), an affine
     flag, or the escape predicate; *probe* returns the surface's raw
-    finding dicts; *baseline* marks the value-bearing surfaces (Web
-    Storage, IndexedDB, Cache API, OPFS, cookies) whose raw findings form
-    the snapshot the lazy second-probe pass diffs against — service
-    worker, push and escape findings are not re-probed, so they are not
-    part of the baseline.
+    finding dicts; *baseline* marks the value-bearing surfaces — a stage
+    is baseline when its surface belongs to
+    :data:`~wess.core.scanner.storage.runners.VALUE_BEARING_SURFACES`,
+    the single source of that set (Web Storage, IndexedDB, Cache API,
+    OPFS, cookies): their raw findings form the snapshot the lazy
+    second-probe pass diffs against.  Service worker, push and escape
+    findings are not re-probed, so they are not part of the baseline.
     """
 
     enabled: Callable[[StorageConfig], bool]
@@ -175,22 +178,22 @@ async def _collect_findings(
         _SurfaceStage(
             _in_surfaces("web_storage"),
             lambda: probe_web_storage(ctrl.page, engine.secrets, engine.probe_limits),
-            True,
+            "web_storage" in VALUE_BEARING_SURFACES,
         ),
         _SurfaceStage(
             _in_surfaces("indexeddb"),
             lambda: probe_indexeddb(ctrl.page, engine.secrets, engine.probe_limits),
-            True,
+            "indexeddb" in VALUE_BEARING_SURFACES,
         ),
         _SurfaceStage(
             _in_surfaces("cache"),
             lambda: probe_cache_api(ctrl.page, engine.secrets, engine.network, engine.probe_limits),
-            True,
+            "cache" in VALUE_BEARING_SURFACES,
         ),
         _SurfaceStage(
             _in_surfaces("opfs"),
             lambda: probe_opfs(ctrl.page, engine.secrets, engine.probe_limits),
-            True,
+            "opfs" in VALUE_BEARING_SURFACES,
         ),
         _SurfaceStage(
             _in_surfaces("service_worker"),
@@ -209,7 +212,7 @@ async def _collect_findings(
             lambda: probe_escapes(ctrl.page, engine.secrets, storage_cfg, engine.probe_limits),
             False,
         ),
-        _SurfaceStage(_in_surfaces("cookies"), _cookie_raw, True),
+        _SurfaceStage(_in_surfaces("cookies"), _cookie_raw, "cookies" in VALUE_BEARING_SURFACES),
     )
     for stage in stages:
         if not stage.enabled(storage_cfg):

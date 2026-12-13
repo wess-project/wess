@@ -18,7 +18,7 @@ pass — the pass adds a wait and a re-probe, never new access.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any, cast
 
 from playwright.async_api import Page
@@ -95,6 +95,30 @@ def diff_lazy_findings(
     return result
 
 
+def _lazy_probes(
+    page: Page,
+    secret_cfg: SecretPatterns,
+    network_engine: NetworkEngine,
+    limits: ProbeLimits,
+) -> dict[str, Callable[[], Awaitable[list[RawFinding]]]]:
+    """The in-browser re-probe of each lazily re-probed surface, keyed by
+    surface name in first-pass probe order.
+
+    Cookies are deliberately absent: the caller re-audits them Python-side
+    (the settle window lets scripts set cookies too, and the audit is not a
+    browser probe).  The dispatch must cover exactly
+    :data:`~wess.core.scanner.storage.runners.VALUE_BEARING_SURFACES` minus
+    ``cookies`` — the parity test in ``tests/test_storage_probes.py`` fails
+    when the two disagree.
+    """
+    return {
+        "web_storage": lambda: runners.probe_web_storage(page, secret_cfg, limits),
+        "indexeddb": lambda: runners.probe_indexeddb(page, secret_cfg, limits),
+        "cache": lambda: runners.probe_cache_api(page, secret_cfg, network_engine, limits),
+        "opfs": lambda: runners.probe_opfs(page, secret_cfg, limits),
+    }
+
+
 async def probe_lazy_storage(
     page: Page,
     secret_cfg: SecretPatterns,
@@ -107,25 +131,21 @@ async def probe_lazy_storage(
     A single post-``networkidle`` snapshot misses storage the page writes
     later — an SPA route change, hydration, a timer, an interaction. This
     pass waits ``storage_cfg.lazy_probe_settle_ms`` for those writes to
-    land, then re-runs the value-bearing in-browser probes — Web Storage,
-    IndexedDB, Cache API, OPFS, each only when its surface is in
-    ``storage_cfg.surfaces`` — and returns their raw findings for
-    :func:`diff_lazy_findings` to diff against the initial snapshot. The
-    cookie surface is re-audited Python-side by the caller: the settle
-    window lets scripts set cookies too. Same probes, same caps, same
-    read-only discipline as the first pass — the pass adds a wait and a
-    re-probe, never new access.
+    land, then re-runs the value-bearing in-browser probes (:func:`_lazy_probes`)
+    — every member of
+    :data:`~wess.core.scanner.storage.runners.VALUE_BEARING_SURFACES` but
+    ``cookies``, each only when its surface is in ``storage_cfg.surfaces`` —
+    and returns their raw findings for :func:`diff_lazy_findings` to diff
+    against the initial snapshot. The cookie surface is re-audited
+    Python-side by the caller: the settle window lets scripts set cookies
+    too. Same probes, same caps, same read-only discipline as the first
+    pass — the pass adds a wait and a re-probe, never new access.
     """
     if storage_cfg.lazy_probe_settle_ms > 0:
         await asyncio.sleep(storage_cfg.lazy_probe_settle_ms / 1000.0)
     surfaces = storage_cfg.surfaces
     findings: list[RawFinding] = []
-    if "web_storage" in surfaces:
-        findings.extend(await runners.probe_web_storage(page, secret_cfg, limits))
-    if "indexeddb" in surfaces:
-        findings.extend(await runners.probe_indexeddb(page, secret_cfg, limits))
-    if "cache" in surfaces:
-        findings.extend(await runners.probe_cache_api(page, secret_cfg, network_engine, limits))
-    if "opfs" in surfaces:
-        findings.extend(await runners.probe_opfs(page, secret_cfg, limits))
+    for surface, probe in _lazy_probes(page, secret_cfg, network_engine, limits).items():
+        if surface in runners.VALUE_BEARING_SURFACES and surface in surfaces:
+            findings.extend(await probe())
     return findings

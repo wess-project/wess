@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from playwright.async_api import Error, Page
 
@@ -63,6 +63,19 @@ log = get_logger("storage")
 #: flags gate each half, so deselecting one surface never leaks another's
 #: recordings across the IPC boundary.
 ESCAPE_SURFACES = ("beacon", "cross_tab", "postmessage")
+
+#: The value-bearing surfaces: the surfaces whose stored values can change
+#: after first paint, and whose first-pass findings form the snapshot the
+#: lazy second-probe pass diffs against
+#: (:mod:`~wess.core.scanner.storage.lazy`).  The orchestrator marks a
+#: storage stage baseline when its surface belongs to this set; the lazy
+#: pass re-probes every member but ``cookies`` in-browser — the
+#: orchestrator re-audits cookies Python-side, because the audit is not a
+#: browser probe.  A new value-bearing surface belongs here, in the
+#: orchestrator's stage table, and in the lazy pass's dispatch: the parity
+#: test in ``tests/test_storage_probes.py`` fails when the dispatch and
+#: this set disagree.
+VALUE_BEARING_SURFACES: Final[frozenset[str]] = frozenset({"web_storage", "indexeddb", "cache", "opfs", "cookies"})
 
 
 def escape_probe_enabled(storage_cfg: StorageConfig) -> bool:
