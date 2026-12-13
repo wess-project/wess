@@ -97,6 +97,10 @@ ignore_decorators = [
     "@pytest.fixture",
     # pydantic calls validators by field name during model_validate().
     "@field_validator",
+    # pydantic calls model-level validators by convention during model
+    # construction (SecretPatterns._validate_confidence_pairs); nothing
+    # references the method statically.
+    "@model_validator",
     # Typer registers commands for CLI dispatch; nothing calls them by name.
     "@app.command",
 ]

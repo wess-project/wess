@@ -52,13 +52,20 @@ class TestStageRegistry:
             assert inspect.iscoroutinefunction(stage.run)
 
 
-def build_ctx(make_cfg: Callable[..., ScanConfig], **overrides: Any) -> orchestrator.ScanContext:
+def build_ctx(make_cfg: Callable[..., ScanConfig], **overrides: Any) -> tuple[orchestrator.ScanContext, AsyncMock]:
     """A ScanContext with mocked scan handles — the stage-level unit-test
-    fixture: stages read the context, never the browser."""
+    fixture: stages read the context, never the browser.
+
+    Returns the context plus the ``AsyncMock`` installed as the
+    controller's ``add_init_script`` handle — typed, so the stage tests
+    assert on the mock itself instead of reaching through the
+    ``BrowserController``-typed field.
+    """
     config = make_cfg("https://example.com", **overrides)
     controller = MagicMock()
-    controller.add_init_script = AsyncMock()
-    return orchestrator.ScanContext(
+    init_script = AsyncMock()
+    controller.add_init_script = init_script
+    ctx = orchestrator.ScanContext(
         config=config,
         engine=ENGINE_CONFIG,
         url=config.target_url,
@@ -68,6 +75,7 @@ def build_ctx(make_cfg: Callable[..., ScanConfig], **overrides: Any) -> orchestr
         interceptor=MagicMock(),
         vuln_matcher=MagicMock(),
     )
+    return ctx, init_script
 
 
 class TestEscapeInstrumentationStage:
@@ -75,19 +83,19 @@ class TestEscapeInstrumentationStage:
     init-script gate with a mocked controller."""
 
     async def test_installs_the_init_script_when_an_escape_surface_is_enabled(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage", "beacon"]})
+        ctx, init_script = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage", "beacon"]})
         await orchestrator._stage_escape_instrumentation(ctx)
-        ctx.controller.add_init_script.assert_awaited_once()
+        init_script.assert_awaited_once()
 
     async def test_a_scan_that_audits_no_escape_never_patches_the_page(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage"]})
+        ctx, init_script = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage"]})
         await orchestrator._stage_escape_instrumentation(ctx)
-        ctx.controller.add_init_script.assert_not_awaited()
+        init_script.assert_not_awaited()
 
     async def test_storage_disabled_never_patches_the_page(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx = build_ctx(make_cfg, **{"storage.enabled": False, "storage.surfaces": ["beacon"]})
+        ctx, init_script = build_ctx(make_cfg, **{"storage.enabled": False, "storage.surfaces": ["beacon"]})
         await orchestrator._stage_escape_instrumentation(ctx)
-        ctx.controller.add_init_script.assert_not_awaited()
+        init_script.assert_not_awaited()
 
 
 class TestSeveritySummary:

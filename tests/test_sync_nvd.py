@@ -528,7 +528,12 @@ class TestNvdMappingEdges:
     """Direct mapper/CPE-extraction edge cases the sync loop relies on."""
 
     @staticmethod
-    def _cve(cpe_entries, *, id_: str = "CVE-2024-0001", descriptions=None):
+    def _cve(
+        cpe_entries: list[dict[str, Any]],
+        *,
+        id_: str = "CVE-2024-0001",
+        descriptions: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
         return {
             "id": id_,
             "published": "2024-01-01T00:00:00",
