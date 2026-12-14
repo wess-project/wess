@@ -193,7 +193,8 @@ class TestOsvQuery:
         rec_a = osv_record("OSV-A", aliases=["CVE-2024-0001"], ecosystem="npm", name="jquery")
         rec_b = osv_record("OSV-B", aliases=["CVE-2024-0002"], ecosystem="npm", name="jquery")
         responses = [
-            httpx.Response(200, json={"vulns": [rec_a], "next_page_token": "tok-2"}),
+            # B105 flags the pagination token as a credential: it is an OSV page cursor fixture.
+            httpx.Response(200, json={"vulns": [rec_a], "next_page_token": "tok-2"}),  # nosec B105
             httpx.Response(200, json={"vulns": [rec_b]}),
         ]
         requests: list[httpx.Request] = []

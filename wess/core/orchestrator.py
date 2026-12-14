@@ -95,7 +95,7 @@ from wess.core.scanner.storage import (
 )
 from wess.core.scanner.vuln import VulnMatcher
 from wess.core.walker import walk_and_match
-from wess.db.models import open_cve_db
+from wess.db.models import CveDatabase, open_cve_db
 from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
 from wess.utils.logging import get_logger
 
@@ -125,6 +125,41 @@ def _write_report(output_dir: Path, filename: str, content: str, console: Consol
     path.write_text(content, encoding="utf-8")
     console.print(f"\n  [green]✓[/green] Report written: [cyan]{path}[/cyan]")
     return path
+
+
+#: Copy-pasteable way to populate the local cache an offline scan reads.
+SYNC_CACHE_STEPS = "uv run wess sync-cache --source all"
+
+
+def _warn_offline_cve_cache(console: Console, db_path: Path, state: str) -> None:
+    """Warn on the live console that an offline scan will skip CVE lookups.
+
+    *state* names why the cache is unusable (``is empty``, ``is missing or
+    unusable``).  The warning goes to the live *console*, so it is shown
+    whatever ``--output-format`` is; it always carries the copy-pasteable
+    steps to populate the cache.
+    """
+    console.print(
+        f"\n[bold yellow]warning:[/bold yellow] local CVE cache {state} ({db_path}) — "
+        "this offline scan will skip CVE lookups.\n"
+        "To populate the cache run the following, then re-run the scan:\n"
+        f"  {SYNC_CACHE_STEPS}\n"
+    )
+
+
+def _open_offline_cve_db(engine: EngineConfig, console: Console) -> CveDatabase | None:
+    """Open the synced file cache for an offline scan.
+
+    An empty cache — missing, unusable, or holding zero rows — is the
+    normal pre-sync state: the scan proceeds without CVE data, but the
+    console gets the warning with the steps to populate the cache.
+    """
+    cve_db = open_cve_db(engine.cache.db_path)
+    if cve_db is None:
+        _warn_offline_cve_cache(console, engine.cache.db_path, "is missing or unusable")
+    elif cve_db.count_cves() == 0:
+        _warn_offline_cve_cache(console, engine.cache.db_path, "is empty")
+    return cve_db
 
 
 class _SurfaceStage(NamedTuple):
@@ -551,12 +586,13 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     # CVE lookups: online by default — the stages query the live feeds
     # and seed a throwaway in-memory cache the matcher reads, and the
     # local cache file is never opened.  --offline opens the synced file
-    # cache instead, where a missing cache is the normal pre-sync state:
-    # the scan continues without CVE data.
+    # cache instead, where an empty cache is the normal pre-sync state:
+    # the console gets a warning with the steps to populate it, and the
+    # scan continues without CVE data.
     online: OnlineCveLookup | None = None
     feed_client: httpx.AsyncClient | None = None
     if config.cli.scan.offline:
-        cve_db = open_cve_db(engine.cache.db_path)
+        cve_db = _open_offline_cve_db(engine, console)
     else:
         feed_client = httpx.AsyncClient(timeout=float(engine.cache.sync_timeout_seconds))
         online = OnlineCveLookup(

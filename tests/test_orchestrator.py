@@ -18,11 +18,13 @@ import pytest
 from helpers import ENGINE_CONFIG, make_console, make_finding
 from rich.console import Console
 
+from wess.config.loading import load_engine_config
 from wess.config.user_models import ScanConfig
 from wess.core import orchestrator
 from wess.core.orchestrator import _report_filename, _severity_summary, _write_report
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.vuln import _Fingerprint
+from wess.db.models import CveDatabase, CveRow
 from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
 
 
@@ -60,20 +62,23 @@ def build_ctx(
     *,
     online: OnlineCveLookup | None = None,
     **overrides: Any,
-) -> tuple[orchestrator.ScanContext, AsyncMock]:
+) -> tuple[orchestrator.ScanContext, AsyncMock, MagicMock]:
     """A ScanContext with mocked scan handles — the stage-level unit-test
     fixture: stages read the context, never the browser.
 
-    Returns the context plus the ``AsyncMock`` installed as the
-    controller's ``add_init_script`` handle — typed, so the stage tests
-    assert on the mock itself instead of reaching through the
-    ``BrowserController``-typed field.  *online* installs the online CVE
-    lookup (a mock in the stage tests); ``None`` is the offline mode.
+    Returns the context plus the typed mock handles installed on it — the
+    ``AsyncMock`` the controller's ``add_init_script`` and the
+    ``MagicMock`` vuln matcher — so the stage tests assert on the mocks
+    themselves instead of reaching through the ``BrowserController``- and
+    ``VulnMatcher``-typed fields (which pyrefly flags as missing
+    ``MagicMock`` attributes).  *online* installs the online CVE lookup
+    (a mock in the stage tests); ``None`` is the offline mode.
     """
     config = make_cfg("https://example.com", **overrides)
     controller = MagicMock()
     init_script = AsyncMock()
     controller.add_init_script = init_script
+    matcher = MagicMock()
     ctx = orchestrator.ScanContext(
         config=config,
         engine=ENGINE_CONFIG,
@@ -82,10 +87,10 @@ def build_ctx(
         console=make_console(),
         controller=controller,
         interceptor=MagicMock(),
-        vuln_matcher=MagicMock(),
+        vuln_matcher=matcher,
         online=online,
     )
-    return ctx, init_script
+    return ctx, init_script, matcher
 
 
 class TestEscapeInstrumentationStage:
@@ -93,17 +98,17 @@ class TestEscapeInstrumentationStage:
     init-script gate with a mocked controller."""
 
     async def test_installs_the_init_script_when_an_escape_surface_is_enabled(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx, init_script = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage", "beacon"]})
+        ctx, init_script, _ = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage", "beacon"]})
         await orchestrator._stage_escape_instrumentation(ctx)
         init_script.assert_awaited_once()
 
     async def test_a_scan_that_audits_no_escape_never_patches_the_page(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx, init_script = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage"]})
+        ctx, init_script, _ = build_ctx(make_cfg, **{"storage.surfaces": ["web_storage"]})
         await orchestrator._stage_escape_instrumentation(ctx)
         init_script.assert_not_awaited()
 
     async def test_storage_disabled_never_patches_the_page(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx, init_script = build_ctx(make_cfg, **{"storage.enabled": False, "storage.surfaces": ["beacon"]})
+        ctx, init_script, _ = build_ctx(make_cfg, **{"storage.enabled": False, "storage.surfaces": ["beacon"]})
         await orchestrator._stage_escape_instrumentation(ctx)
         init_script.assert_not_awaited()
 
@@ -117,24 +122,30 @@ class TestVulnMatchStage:
     async def test_online_mode_seeds_products_before_matching(self, make_cfg: Callable[..., ScanConfig]) -> None:
         online = MagicMock()
         online.add_products = AsyncMock()
-        ctx, _ = build_ctx(make_cfg, online=online)
+        ctx, _, matcher = build_ctx(make_cfg, online=online)
         record = MagicMock()
         ctx.interceptor.records = [record]
-        ctx.vuln_matcher.header_fingerprints.return_value = [
-            (record, _Fingerprint(product="Jetty", version="9.4.9", header_name="server", header_value="Jetty/9.4.9"))
-        ]
-        ctx.vuln_matcher.match.return_value = []
+        # Child mocks built via the ``return_value=`` keyword, not attribute
+        # assignment: vulture reads ``matcher.x.return_value = ...`` as an
+        # unused ``return_value`` attribute (no repo code reads it — only the
+        # mock framework does, at runtime).
+        matcher.header_fingerprints = MagicMock(
+            return_value=[
+                (record, _Fingerprint(product="Jetty", version="9.4.9", header_name="server", header_value="Jetty/9.4.9"))
+            ]
+        )
+        matcher.match = MagicMock(return_value=[])
 
         await orchestrator._stage_vuln_match(ctx)
 
         online.add_products.assert_awaited_once_with([ProductQuery("Jetty", "9.4.9")])
-        ctx.vuln_matcher.match.assert_called_once_with([record])
+        matcher.match.assert_called_once_with([record])
 
     async def test_offline_mode_never_queries_the_feeds(self, make_cfg: Callable[..., ScanConfig]) -> None:
-        ctx, _ = build_ctx(make_cfg)
+        ctx, _, matcher = build_ctx(make_cfg)
         await orchestrator._stage_vuln_match(ctx)
-        ctx.vuln_matcher.header_fingerprints.assert_not_called()
-        ctx.vuln_matcher.match.assert_called_once()
+        matcher.header_fingerprints.assert_not_called()
+        matcher.match.assert_called_once()
 
 
 class TestLibrariesStage:
@@ -149,22 +160,80 @@ class TestLibrariesStage:
         monkeypatch.setattr(orchestrator, "identify_libraries", MagicMock(return_value=[lib]))
         online = MagicMock()
         online.add_packages = AsyncMock()
-        ctx, _ = build_ctx(make_cfg, online=online)
-        ctx.vuln_matcher.match_libraries.return_value = []
+        ctx, _, matcher = build_ctx(make_cfg, online=online)
+        matcher.match_libraries = MagicMock(return_value=[])
 
         await orchestrator._stage_libraries(ctx)
 
         online.add_packages.assert_awaited_once_with([PackageQuery("jquery", "3.3.1")])
-        ctx.vuln_matcher.match_libraries.assert_called_once_with([lib])
+        matcher.match_libraries.assert_called_once_with([lib])
 
     async def test_offline_mode_never_queries_the_feeds(
         self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(orchestrator, "evaluate_library_probe", AsyncMock(return_value=[]))
         monkeypatch.setattr(orchestrator, "identify_libraries", MagicMock(return_value=[]))
-        ctx, _ = build_ctx(make_cfg)
+        ctx, _, matcher = build_ctx(make_cfg)
         await orchestrator._stage_libraries(ctx)
-        ctx.vuln_matcher.match_libraries.assert_called_once_with([])
+        matcher.match_libraries.assert_called_once_with([])
+
+
+class TestOfflineCveCacheWarning:
+    """The offline cache open: a cache that cannot supply CVE data — missing,
+    unusable, or holding zero rows — warns on the live console (shown
+    whatever ``--output-format`` is) with the copy-pasteable steps to
+    populate it; a populated cache stays silent.
+    """
+
+    def test_missing_cache_returns_none_and_warns_with_the_populate_steps(self, write_engine_config, tmp_path: Path) -> None:
+        db_path = tmp_path / "absent" / "cve_cache.db"
+        write_engine_config(db_path=db_path)
+        console = make_console()
+
+        db = orchestrator._open_offline_cve_db(load_engine_config(), console)
+
+        assert db is None
+        text = console.export_text()
+        # Rich wraps at the console width and folds long words: match phrases
+        # on whitespace-normalized text, the (unfolded) path on whitespace-free.
+        words = " ".join(text.split())
+        assert "warning" in words
+        assert "is missing or unusable" in words
+        assert str(db_path) in "".join(text.split())
+        # The steps must be copy-pasteable: the exact command, on its own line.
+        assert f"{orchestrator.SYNC_CACHE_STEPS}" in text
+
+    def test_zero_row_cache_warns_it_is_empty(self, write_engine_config, tmp_path: Path) -> None:
+        db_path = tmp_path / "cve_cache.db"
+        CveDatabase(db_path).close()  # schema only, zero CVE rows
+        write_engine_config(db_path=db_path)
+        console = make_console()
+
+        db = orchestrator._open_offline_cve_db(load_engine_config(), console)
+
+        assert db is not None
+        assert db.count_cves() == 0
+        db.close()
+        text = console.export_text()
+        words = " ".join(text.split())
+        assert "warning" in words
+        assert "is empty" in words
+        assert str(db_path) in "".join(text.split())
+        assert orchestrator.SYNC_CACHE_STEPS in words
+
+    def test_populated_cache_is_silent(self, write_engine_config, tmp_path: Path) -> None:
+        db_path = tmp_path / "cve_cache.db"
+        database = CveDatabase(db_path)
+        database.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd")])
+        write_engine_config(db_path=db_path)
+        console = make_console()
+
+        db = orchestrator._open_offline_cve_db(load_engine_config(), console)
+
+        assert db is not None
+        assert db.count_cves() == 1
+        db.close()
+        assert console.export_text() == ""
 
 
 class TestSeveritySummary:

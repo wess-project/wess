@@ -363,7 +363,7 @@ option you left out.
 | `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. Posture findings (`permission_posture`) are reported as a separate "Posture Findings" set in every format (JSON: a `postureFindings` key beside `findings`; CSV: a second labelled section). |
 | `min_confidence` | str | `low` | The confidence band to keep and above — a label from the engine's `confidence_bands` table; findings below that band's floor are dropped from the report after sorting, the ranking unchanged. `low` keeps every finding. Flag: `scan --min-confidence`. Posture findings carry no confidence and are never dropped. |
 | `min_severity` | str | `info` | The severity level to keep and above — one of `critical`, `high`, `medium`, `low`, `info` (the canonical scale, fixed in code, not engine data); findings below that level are dropped from the report after sorting, the ranking unchanged. `info` keeps every finding. Flag: `scan --min-severity`. Posture findings carry no severity and are never dropped. |
-| `offline` | bool | `false` | `true` restricts CVE lookups to the local cache DB. `false` (default) queries NVD, GitHub Advisory and OSV live during the scan; each query is capped by `cache.online_query_timeout_seconds` and a failing feed degrades to no `cve_match` findings, never a failed scan. Flag: `scan --offline`. |
+| `offline` | bool | `false` | `true` restricts CVE lookups to the local cache DB. `false` (default) queries NVD, GitHub Advisory and OSV live during the scan; each query is capped by `cache.online_query_timeout_seconds` and a failing feed degrades to no `cve_match` findings, never a failed scan. Flag: `scan --offline`. With `--offline`, an empty or missing cache DB warns on the console (whatever the output format) with the copy-pasteable steps to populate it (`uv run wess sync-cache --source all`); the scan still proceeds without CVE lookups. |
 
 ### `cli.sync_cache` (`CliSyncCacheSettings`)
 
@@ -398,7 +398,10 @@ that cache exactly as it would against the synced DB.  Each query is
 capped by `cache.online_query_timeout_seconds`; a feed that is slow,
 rate-limited or unreachable degrades to no `cve_match` findings (a
 warning is logged) and the scan completes.  `--offline` skips the live
-queries and uses the cache DB directly.
+queries and uses the cache DB directly; if that cache is missing or
+holds no rows, the console warns with the steps to populate it
+(`uv run wess sync-cache --source all`) and the scan completes without
+CVE lookups.
 
 With either mode, after the network interceptor has fingerprinted a
 `Product/Version` pair from a response header, the scan resolves it

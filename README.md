@@ -231,8 +231,10 @@ wess/
 (NVD, GitHub Advisory, OSV feeds), and — by default — for `wess scan`,
 which queries those feeds live for its CVE lookups.  `--offline`
 restricts a scan to the local cache DB; either way a scan proceeds
-without CVE lookups when the cache DB does not exist (offline) or a
-feed query fails (online).
+without CVE lookups when the cache DB does not exist or is empty
+(offline) or a feed query fails (online) — an offline scan with an
+empty or missing cache warns on the console, with the `wess sync-cache`
+steps to populate it, whatever the `--output-format` is.
 
 Go is **not** a prerequisite: the security tools written in Go
 (gitleaks, osv-scanner) run here as Docker images — nothing in the
@@ -430,7 +432,7 @@ Scan complete — 1 high, 1 medium
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--min-confidence BAND` | Keep findings at or above this confidence band — an engine `confidence_bands` label (`high`, `medium`, `low`; default: `low` — keep everything) |
 | `--min-severity LEVEL` | Keep findings at or above this severity level — `critical`, `high`, `medium`, `low` or `info` (default: `info` — keep everything) |
-| `--offline` | CVE lookups from the local cache DB only — by default the scan queries NVD, GitHub Advisory and OSV live (per-query capped; feed failures degrade to no CVE findings) |
+| `--offline` | CVE lookups from the local cache DB only — by default the scan queries NVD, GitHub Advisory and OSV live (per-query capped; feed failures degrade to no CVE findings). An empty or missing cache warns on the console with the `wess sync-cache` steps to populate it, whatever the output format is |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
@@ -753,9 +755,12 @@ Advisory; the results seed a throwaway in-memory cache that the matcher
 range-checks exactly as it would the synced one (`cve_match` findings).
 Feed failures degrade to no CVE findings, never a failed scan.
 `--offline` uses the cache DB instead: the same alias resolution and
-range checks against stored CVEs. If the cache DB does not exist yet,
-an offline scan proceeds without CVE lookups — header and path findings
-are still emitted.
+range checks against stored CVEs. If the cache DB does not exist yet or
+holds no rows, an offline scan proceeds without CVE lookups — header
+and path findings are still emitted — and the console shows a warning
+with the copy-pasteable steps to populate the cache
+(`uv run wess sync-cache --source all`), whatever the `--output-format`
+is.
 
 The cache DB is opened in SQLite WAL mode (with a 30 s busy timeout), so
 `wess scan` can run concurrently with `wess sync-cache`: readers are
