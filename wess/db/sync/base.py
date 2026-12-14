@@ -186,20 +186,32 @@ T = TypeVar("T")
 
 
 async def _json_body(resp: httpx.Response) -> Any:
-    """Sink for :meth:`CveSync._fetch`: the parsed JSON body."""
+    """Sink for :meth:`CveSync._fetch`: the parsed JSON body.
+
+    :meth:`CveSync._fetch` requests every response via ``client.stream``,
+    so a live transport delivers it unread — a buffered sink must ``aread()``
+    it before ``.json()`` (which raises ``ResponseNotRead`` otherwise).
+    ``aread()`` is a no-op once the body is loaded (``httpx.MockTransport``
+    preloads ``content=``/``json=``/``text=`` responses in its constructor).
+    """
+    await resp.aread()
     return resp.json()
 
 
 async def _json_and_link(resp: httpx.Response) -> tuple[Any, str]:
     """Sink for :meth:`CveSync._fetch`: GitHub's paged JSON body plus the
-    raw ``Link`` header (its pagination token)."""
+    raw ``Link`` header (its pagination token).  Reads the streamed body
+    first, like :func:`_json_body`."""
+    await resp.aread()
     return resp.json(), resp.headers.get("Link", "")
 
 
 async def _ecosystem_lines(resp: httpx.Response) -> list[str]:
     """Sink for :meth:`CveSync._fetch`: the OSV ecosystem listing, with
     blank lines dropped and the result sorted so page numbering — and the
-    resume checkpoint — is deterministic across runs."""
+    resume checkpoint — is deterministic across runs.  Reads the streamed
+    body first, like :func:`_json_body`."""
+    await resp.aread()
     return sorted(name.strip() for name in resp.text.splitlines() if name.strip())
 
 
@@ -704,7 +716,11 @@ class CveSync:
         hundreds of megabytes, never sit in memory) — runs inside the
         attempt loop on the successful response, and its result is
         returned.  Streaming inside the loop is what lets one schedule
-        cover both the buffered and the streamed bodies.
+        cover both the buffered and the streamed bodies.  Every response
+        therefore arrives unread (as a live transport delivers it): the
+        buffered sinks (:func:`_json_body`, :func:`_json_and_link`,
+        :func:`_ecosystem_lines`) ``aread()`` it themselves, while
+        :func:`_stream_to` consumes it chunk by chunk and never buffers.
 
         Rate-limit and server-side responses (429, any 5xx, and GitHub's
         403 carrying an exhausted-quota signal) are retried with exponential

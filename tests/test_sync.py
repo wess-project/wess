@@ -9,7 +9,7 @@ under the hood) — no real HTTP calls.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, override
 
 import httpx
@@ -625,3 +625,120 @@ class TestVersionComparison:
         db.upsert_cves([row])
         assert db.lookup_cves("test product", "1.2.3-beta") == []
         assert len(db.lookup_cves("test product", "1.2.3")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Streaming-transport regression (the CveSync._fetch sink contract)
+# ---------------------------------------------------------------------------
+
+
+class _ChunkStream(httpx.AsyncByteStream):
+    """A response body delivered in chunks — never preloaded."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+
+    @override
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+
+
+class _StreamingTransport(httpx.AsyncBaseTransport):
+    """``httpx.MockTransport``, but every response arrives as an *unread* stream.
+
+    ``MockTransport`` preloads ``content=``/``json=``/``text=`` bodies in
+    ``Response.__init__`` (it calls ``self.read()``), so tests built on it
+    cannot catch a sink that forgets to read the response body — while the
+    live transport delivers an unread stream, and :meth:`CveSync._fetch`
+    requests every response via ``client.stream``, so touching
+    ``.json()``/``.text`` on an unread response raises
+    ``httpx.ResponseNotRead``.  This transport runs the same kind of
+    handler (a plain preloaded ``httpx.Response``) and re-delivers its body
+    in ``chunk_size``-byte chunks as an unread stream — the path the live
+    feeds actually take.
+    """
+
+    def __init__(self, handler: Callable[[httpx.Request], httpx.Response], *, chunk_size: int = 64) -> None:
+        self._handler = handler
+        self._chunk_size = chunk_size
+
+    @override
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        response = self._handler(request)
+        body = response.read()
+        chunks = [body[i : i + self._chunk_size] for i in range(0, len(body), self._chunk_size)]
+        return httpx.Response(
+            response.status_code,
+            headers=response.headers,
+            stream=_ChunkStream(chunks),
+            request=request,
+            extensions=response.extensions,
+        )
+
+
+class TestStreamingTransport:
+    """Regression: every ``_fetch`` sink must work against the unread
+    streams a live transport delivers.  ``httpx.MockTransport`` preloads
+    response bodies and cannot catch a sink that forgets to read them."""
+
+    @staticmethod
+    def _client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=_StreamingTransport(handler))
+
+    async def test_nvd_sync_over_unread_streams(self, db: CveDatabase) -> None:
+        """The NVD page sink reads a streamed JSON body (``_json_body``)."""
+        body = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+        sync = make_sync(db, self._client(handler))
+        result = await sync.sync("nvd")
+
+        assert result.error is None
+        assert result.inserted == 1
+        assert db.count_cves() == 1
+
+    async def test_github_sync_over_unread_streams(self, db: CveDatabase) -> None:
+        """The GitHub body-plus-Link-header sink reads a streamed JSON body
+        (``_json_and_link``), and the pagination cursor still arrives."""
+        page1 = [gh_advisory("CVE-2024-0001", "express", "npm", "*")]
+        page2 = [gh_advisory("CVE-2024-0002", "lodash", "npm", "*")]
+        calls = {"n": 0}
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(
+                    200,
+                    json=page1,
+                    headers={"Link": '<https://api.github.com/advisories?page=2>; rel="next"'},
+                )
+            return httpx.Response(200, json=page2)
+
+        sync = make_sync(db, self._client(handler))
+        result = await sync.sync("github-advisory")
+
+        assert result.error is None
+        assert result.pages == 2
+        assert db.count_cves() == 2
+
+    async def test_osv_sync_over_unread_streams(self, db: CveDatabase) -> None:
+        """The ecosystem-list sink reads a streamed body (``_ecosystem_lines``)
+        and the dump sink consumes one chunk by chunk to disk (``_stream_to``)."""
+        dump = osv_zip(osv_record("PYSEC-2024-0003", aliases=["CVE-2024-0003"]))
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url.endswith("ecosystems.txt"):
+                return httpx.Response(200, text="PyPI\n")
+            return httpx.Response(200, content=dump)
+
+        sync = make_sync(db, self._client(handler))
+        result = await sync.sync("osv")
+
+        assert result.error is None
+        assert result.inserted == 1
+        assert db.count_cves() == 1
