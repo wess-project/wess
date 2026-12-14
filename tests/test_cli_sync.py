@@ -215,6 +215,36 @@ class TestSyncCacheResume:
         assert seen == [0, TEST_PAGE_SIZE]
         assert "--fresh" in result.output
 
+    def test_nvd_fresh_bypasses_the_incremental_window(self, mock_http: MockHttp) -> None:
+        # The autouse _engine_cache fixture owns the tmp DB path and page window.
+        page = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
+
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json=page)
+
+        mock_http(handler)
+
+        # A completed run stamps the last-modified bound; a plain rerun then
+        # syncs incrementally — the lastModStartDate/lastModEndDate window
+        # goes on the wire.
+        assert runner.invoke(app, _nvd_args()).exit_code == 0
+        seen.clear()
+        assert runner.invoke(app, _nvd_args()).exit_code == 0
+        assert "lastModStartDate" in seen[0].url.params
+
+        # --fresh forces the full pass instead: no window, from page 1.
+        seen.clear()
+        result = runner.invoke(app, _nvd_args("--fresh"))
+        assert result.exit_code == 0
+        assert seen
+        params = seen[0].url.params
+        assert "lastModStartDate" not in params
+        assert "lastModEndDate" not in params
+        assert params["startIndex"] == "0"
+
     def test_nvd_completed_run_clears_checkpoint(self, tmp_path: Path, mock_http: MockHttp) -> None:
         db_file = tmp_path / "test.db"
         page = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)

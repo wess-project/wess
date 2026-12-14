@@ -741,7 +741,7 @@ class TestRenderReport:
         assert "<!doctype html>" in result.lower()
 
     def test_unknown_format_raises(self) -> None:
-        with pytest.raises(ValueError, match="unknown output format"):
+        with pytest.raises(ValueError, match=r"unknown output format: 'xml'; known formats: console, csv, json, html"):
             render_report([], output_format="xml", console=make_console(), url="https://x.com", bands=BANDS)
 
     def test_output_formats_tuple(self) -> None:

@@ -662,7 +662,7 @@ uv run wess sync-cache --source all          # default
 |---|---|
 | `--source SOURCE` | `nvd`, `github-advisory`, `osv`, or `all` (default) |
 | `--config PATH` | YAML config file; partial sections are merged field by field over the shipped defaults (see [docs/config.md](docs/config.md)) |
-| `--fresh` | Start from the first page and discard any stored resume checkpoint |
+| `--fresh` | Start from the first page, discard any stored resume checkpoint, and force a full pass for every feed — NVD bypasses its incremental last-modified window and re-downloads the whole corpus |
 | `-v` / `-vv` | Increase log verbosity |
 
 `--source` and `--fresh` are configured by `cli.sync_cache` in
@@ -706,9 +706,11 @@ By default, re-running `sync-cache` against the same cache DB picks up
 where the last run left off: NVD resumes from the stored `startIndex`,
 GitHub Advisory from the stored `rel="next"` cursor, OSV skips the
 ecosystems already completed. The CLI prints a `resuming …` line when it
-does. Pass `--fresh` to force a full re-sync from page 1 and clear the
-checkpoint. A completed run clears its checkpoint automatically, so the
-next run starts fresh regardless.
+does. Pass `--fresh` to force a full re-sync from page 1, clear the
+checkpoint, and bypass NVD's incremental last-modified window (a fresh
+run re-downloads the whole corpus, not just what changed since the last
+sync). A completed run clears its checkpoint automatically, so the next
+run starts fresh regardless.
 A `--fresh` full sync also replaces rows seeded by
 ``examples/seed_cve_cache.py`` with the feeds' own records (same
 composite key — columns merge, never blank), so a demo seed never

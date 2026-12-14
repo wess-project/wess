@@ -71,7 +71,9 @@ class SecretScanner:
                     )
                 )
             except (KeyError, TypeError, ValueError) as e:
-                log.debug("skipping malformed finding entry %r: %s", raw, e)
+                # A dropped entry is a silently lost finding — surface it at
+                # WARNING (the default level), not DEBUG.
+                log.warning("skipping malformed finding entry %r: %s", raw, e)
                 continue
         sort_findings(findings)
         return findings

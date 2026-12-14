@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 from rich.console import Console
 
+from wess.config.vocabulary import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
 from wess.core.findings import Finding, severity_rank
 from wess.core.report_assets import SCRIPT, STYLE, TEMPLATE
@@ -685,7 +686,7 @@ def render_report(
         return render_json(findings, libraries)
     if output_format == "html":
         return render_html(findings, url, libraries, bands=bands)
-    raise ValueError(f"unknown output format: {output_format!r}")
+    raise ValueError(f"unknown output format: {output_format!r}; known formats: {', '.join(OUTPUT_FORMATS)}")
 
 
 __all__ = ["confidence_label", "render_console", "render_csv", "render_html", "render_json", "render_report"]

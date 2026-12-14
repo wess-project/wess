@@ -297,7 +297,10 @@ def sync_cache(
         bool | None,
         typer.Option(
             "--fresh/--no-fresh",
-            help="Ignore any stored checkpoint and start from page 1 (full re-sync).",
+            help=(
+                "Ignore any stored checkpoint and start from page 1 (full re-sync; "
+                "NVD bypasses its incremental last-modified window and re-downloads the whole corpus)."
+            ),
             show_default=False,
         ),
         ConfigKey("cli.sync_cache.fresh"),

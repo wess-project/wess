@@ -38,6 +38,7 @@ from wess.config.engine_models import AppConfig
 from wess.config.loading import load_engine_config
 from wess.config.user_models import ScanConfig
 from wess.core import browser as browser_mod
+from wess.core import orchestrator as orchestrator_mod
 from wess.core.browser import BrowserController
 from wess.core.findings import Finding
 from wess.core.orchestrator import run_scan as _run_scan_impl
@@ -205,7 +206,32 @@ class TestOrchestratorIntegration:
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2
-        assert "failed to start browser" in console.export_text()
+        output = console.export_text()
+        assert "failed to start browser" in output
+        # The on-call context: the exception type and its message, not just
+        # a bare (possibly empty) stringification.  The prefix derives from
+        # the class itself (playwright's error class is named ``Error``).
+        assert f"{PlaywrightError.__name__}: browser not installed" in output
+
+    async def test_scan_error_names_the_failing_stage_and_cause(
+        self, fixture_server: FixtureServer, monkeypatch: pytest.MonkeyPatch, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        """A mid-scan crash reports the failing stage, the exception type
+        and the root-cause message on the console — the on-call reader must
+        not need the traceback to know which pass died and why."""
+
+        async def boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("simulated walker crash")
+
+        monkeypatch.setattr(orchestrator_mod, "walk_and_match", boom)
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html")
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 2
+        output = console.export_text()
+        assert "Scan error" in output
+        assert "during walk" in output
+        assert "RuntimeError: simulated walker crash" in output
 
     async def test_min_confidence_filters_through_the_pipeline(
         self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]

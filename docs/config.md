@@ -370,7 +370,7 @@ option you left out.
 | Field | Type | Default | Impact |
 |---|---|---|---|
 | `source` | str | `all` | Feed(s) to sync: `nvd`, `github-advisory`, `osv` or `all`. Flag: `sync-cache --source`. |
-| `fresh` | bool | `false` | `true` ignores the stored resume checkpoint and starts the sync from page 1. Flag: `sync-cache --fresh`. |
+| `fresh` | bool | `false` | `true` ignores the stored resume checkpoint and starts the sync from page 1, forcing a full pass for every feed — NVD bypasses its incremental last-modified window and re-downloads the whole corpus. Flag: `sync-cache --fresh`. |
 
 `--verbose` (a count) stays per-run: it is not configuration, so it appears
 in no config file and not in `wess show-config`.
@@ -517,7 +517,8 @@ Both are `NULL` when there is nothing to resume. A completed run clears
 them (and stamps `last_synced`); an incremental NVD run (one that used
 `lastModDate`) discards a stale full-pass checkpoint because the result set
 shape differs. Re-running `sync-cache` against the same `db_path` resumes
-automatically; `--fresh` clears the checkpoint and starts from page 1.
+automatically; `--fresh` clears the checkpoint, starts from page 1, and
+bypasses NVD's incremental window (a full corpus pass).
 Checkpoint granularity follows `cache.sync.nvd.page_size` /
 `cache.sync.github.page_size`; OSV checkpoints per ecosystem dump and
 resumes by position in the current `ecosystems.txt` (a list that changed

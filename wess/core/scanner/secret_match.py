@@ -263,7 +263,9 @@ def _compile(patterns: list[str]) -> list[_Compiled]:
         try:
             compiled.append(_Compiled(regex=re.compile(source, flags), source=source))
         except re.error as e:
-            log.debug("skipping pattern %r: %s", pattern, e)
+            # A dropped pattern silently weakens detection — WARNING, matching
+            # VulnMatcher's "invalid suspicious_paths pattern" sibling.
+            log.warning("skipping pattern %r: %s", pattern, e)
     return compiled
 
 

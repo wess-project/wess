@@ -384,7 +384,9 @@ class CveSync:
         interrupted run (see :meth:`CveDatabase.get_resume_point`) is
         honored and the run continues from the last successfully
         downloaded page.  ``resume=False`` starts every source from the
-        first page and clears any stored checkpoint.
+        first page, clears any stored checkpoint, and — for NVD — ignores
+        the stored last-modified bound, so the pass covers the whole
+        corpus instead of the incremental window.
         """
         client = self._external_client or httpx.AsyncClient(timeout=self._timeout)
         try:
@@ -470,6 +472,13 @@ class CveSync:
 
         state = self._db.get_sync_state("nvd")
         last_mod_date = state[1] if state else ""
+        if not resume:
+            # --fresh forces a full pass for every feed: the incremental
+            # window is a re-sync optimization for an established cache, so
+            # a fresh run re-downloads the whole corpus regardless of the
+            # stored last-modified bound — and re-establishes the bound from
+            # what this pass sees.
+            last_mod_date = ""
 
         # A resume point is only valid for the pass that wrote it.  The
         # checkpoint is written by full passes only (see below), and a full

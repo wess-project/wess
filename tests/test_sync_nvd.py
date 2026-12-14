@@ -524,6 +524,65 @@ class TestNvdIncremental:
         assert result.fetched == 0
 
 
+class TestNvdFreshPass:
+    """``--fresh`` (``resume=False``) forces a full pass even when the
+    stored sync state carries an incremental bound: no last-modified
+    window on the wire, the corpus re-downloads from page 1, the bound is
+    re-established from what the pass sees, and the full pass stays
+    resumable — its per-page checkpoints are written like any full pass's."""
+
+    async def test_fresh_ignores_the_stored_last_mod_bound(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-06-01T00:00:00")
+        page = nvd_page(
+            [nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49", last_modified="2024-06-15T00:00:00")],
+            total=1,
+        )
+
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json=page)
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("nvd", resume=False)
+
+        assert result.error is None
+        assert seen
+        params = seen[0].url.params
+        # The incremental window is bypassed: a full corpus pass.
+        assert "lastModStartDate" not in params
+        assert "lastModEndDate" not in params
+        assert params["startIndex"] == "0"
+        # The full pass upserts what it re-downloaded, and the stored bound
+        # advances to the newest record this pass saw (not the stale one).
+        assert len(db.lookup_cves("apache http-server", "2.4.49")) == 1
+        state = db.get_sync_state("nvd")
+        assert state is not None
+        assert state[1] == "2024-06-15T00:00:00"
+
+    async def test_fresh_full_pass_writes_resume_checkpoints(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        # Two pages at page_size=1: page 1 upserts, page 2 exhausts its
+        # retries on a 5xx.  A full pass checkpoints per page, so the
+        # interrupted fresh run must be resumable from startIndex=1.
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-06-01T00:00:00")
+        feed = feed_settings({"nvd": {"page_size": 1}})
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.params["startIndex"] == "0":
+                return httpx.Response(200, json=nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=2))
+            return httpx.Response(500)
+
+        sync = make_sync(db, mock_http(handler), feed=feed)
+        result = await sync.sync("nvd", resume=False)
+
+        assert result.error is not None
+        assert db.count_cves() == 1  # page 1 landed before the failure
+        point = db.get_resume_point("nvd")
+        assert point is not None
+        assert point[0] == 1
+
+
 class TestNvdMappingEdges:
     """Direct mapper/CPE-extraction edge cases the sync loop relies on."""
 

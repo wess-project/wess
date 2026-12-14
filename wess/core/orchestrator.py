@@ -47,6 +47,7 @@ from typing import NamedTuple
 
 import httpx
 from rich.console import Console
+from rich.markup import escape
 
 from wess.config.engine_models import AppConfig, EngineConfig
 from wess.config.user_models import ScanConfig, StorageConfig
@@ -406,7 +407,9 @@ async def _stage_navigate(ctx: ScanContext) -> None:
     await ctx.controller.navigate(ctx.url)
     title = await ctx.controller.title()
     ctx.console.print(f"  [green]✓[/green] Page loaded: [italic]{title}[/italic]")
-    log.warning("captured %d network record(s)", len(ctx.interceptor.records))
+    # Routine per-scan count, not an anomaly: INFO keeps it out of the
+    # default (WARNING) output instead of warning on every healthy scan.
+    log.info("captured %d network record(s)", len(ctx.interceptor.records))
 
 
 async def _stage_walk(ctx: ScanContext) -> None:
@@ -579,7 +582,10 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
         ctrl = BrowserController()
         await ctrl.start(config)
     except Exception as e:
-        console.print(f"\n[bold red]✗ failed to start browser:[/bold red] {e}")
+        # The exception type prefixes the message: several failure classes
+        # (bare ConnectionError, empty-message errors) stringify to nothing.
+        # ``escape`` keeps rich from misreading brackets in the exception text.
+        console.print(f"\n[bold red]✗ failed to start browser:[/bold red] {type(e).__name__}: {escape(str(e))}")
         log.exception("browser start failed")
         return 2
 
@@ -605,6 +611,11 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
         )
         cve_db = online.cache
 
+    # The pass the scan is in, for crash context: the on-call reader of a
+    # "✗ Scan error" must be able to tell which stage failed without opening
+    # the traceback.  Initialized before the body so a setup failure still
+    # names a phase.
+    phase = "scan setup"
     try:
         async with ctrl:
             # Attach network capture BEFORE navigation so no request is missed.
@@ -635,8 +646,10 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                 online=online,
             )
             for stage in STAGES:
+                phase = stage.name
                 await stage.run(ctx)
 
+            phase = "report rendering"
             if output_format == "console":
                 render_report(
                     [*ctx.findings, *ctx.posture_findings],
@@ -662,8 +675,10 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(ctx.findings)}")
             return 0
     except Exception as e:
-        console.print(f"\n[bold red]✗ Scan error:[/bold red] {e}")
-        log.exception("scan failed")
+        # Phase + exception type + escaped message: enough context to route
+        # the crash (which pass failed, what kind) from the console alone.
+        console.print(f"\n[bold red]✗ Scan error[/bold red] during {phase}: {type(e).__name__}: {escape(str(e))}")
+        log.exception("scan failed during %s", phase)
         return 2
     finally:
         if feed_client is not None:

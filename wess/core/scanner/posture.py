@@ -61,7 +61,9 @@ def build_posture_findings(raw_findings: list[RawFinding]) -> list[PostureFindin
                 )
             )
         except (KeyError, TypeError, ValueError) as e:
-            log.debug("skipping malformed posture entry %r: %s", raw, e)
+            # A dropped entry is a silently lost posture finding — surface it
+            # at WARNING (the default level), not DEBUG.
+            log.warning("skipping malformed posture entry %r: %s", raw, e)
             continue
     return findings
 
