@@ -144,6 +144,12 @@ class CliScanSettings(SectionModel):
     min_confidence: str
     min_severity: str
 
+    #: ``true`` resolves CVE findings from the local cache populated by
+    #: ``wess sync-cache``; ``false`` (the default) queries the live feeds
+    #: (NVD, GitHub Advisory, OSV) for every fingerprinted product and
+    #: inventoried library.  Flag: ``scan --offline``.
+    offline: bool
+
     @field_validator("output_format")
     @classmethod
     def _validate_output_format(cls, value: str) -> str:

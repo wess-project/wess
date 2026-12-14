@@ -97,6 +97,21 @@ class TestScanFlagWiring:
         _result, mock_scan = self._scan("--no-headless")
         assert mock_scan.call_args.args[0].scan.headless is False
 
+    def test_offline_flag(self) -> None:
+        _result, mock_scan = self._scan("--offline")
+        assert mock_scan.call_args.args[0].scan.cli.scan.offline is True
+
+    def test_offline_default_is_online(self) -> None:
+        _result, mock_scan = self._scan()
+        assert mock_scan.call_args.args[0].scan.cli.scan.offline is False
+
+    def test_offline_config_file_merged(self, tmp_path: Path) -> None:
+        p = tmp_path / "c.yaml"
+        p.write_text("cli:\n  scan:\n    offline: true\n", encoding="utf-8")
+        result, mock_scan = self._scan("--config", str(p))
+        assert result.exit_code == 0
+        assert mock_scan.call_args.args[0].scan.cli.scan.offline is True
+
     def test_output_dir_flag(self, tmp_path: Path) -> None:
         _result, mock_scan = self._scan("--output", str(tmp_path / "reports"))
         assert mock_scan.call_args.args[0].scan.output_dir == tmp_path / "reports"

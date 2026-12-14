@@ -3,9 +3,10 @@ secret + vulnerability matching → report.
 
 Passive network capture: the interceptor attaches before navigation, and
 after the walk the captured records are matched for server fingerprints,
-suspicious paths, and offline CVE lookups, and fingerprinted for JS
+suspicious paths, and CVE lookups — online feed queries by default, the
+synced local cache with ``--offline`` — and fingerprinted for JS
 libraries (the name + version inventory the library CVE pass resolves
-against the same cache).
+against the same source).
 
 The client-side storage audit runs the posture probe and the
 post-processing passes — network-side JWT analysis, request-URL
@@ -23,7 +24,9 @@ page itself sent across the boundary.
 
 The pipeline is an ordered registry of named stages (:data:`STAGES`) over
 a mutable :class:`ScanContext`: ``run_scan`` builds the context, opens
-the browser and the CVE cache, runs the stages in order, and renders.
+the browser and the CVE source (the synced cache file, or the online
+feed lookup that seeds a throwaway in-memory cache), runs the stages in
+order, and renders.
 The order is a correctness contract — the escape instrumentation before
 navigation, capture before collection, third-party marking before
 post-process (a fold inherits the flag), filters last — and
@@ -42,6 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+import httpx
 from rich.console import Console
 
 from wess.config.engine_models import AppConfig, EngineConfig
@@ -92,6 +96,7 @@ from wess.core.scanner.storage import (
 from wess.core.scanner.vuln import VulnMatcher
 from wess.core.walker import walk_and_match
 from wess.db.models import open_cve_db
+from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
 from wess.utils.logging import get_logger
 
 log = get_logger("orchestrator")
@@ -322,6 +327,14 @@ class ScanContext:
     controller: BrowserController
     interceptor: NetworkInterceptor
     vuln_matcher: VulnMatcher
+
+    #: The online CVE lookup (default scans): the ``vuln_match`` and
+    #: ``libraries`` stages seed its in-memory cache from live feed
+    #: queries before their match passes run, and the matcher reads that
+    #: cache exactly like the synced file cache.  ``None`` in offline
+    #: mode, where the matcher's DB is the cache file opened at startup.
+    online: OnlineCveLookup | None = None
+
     findings: list[Finding] = field(default_factory=list)
     posture_findings: list[PostureFinding] = field(default_factory=list)
     inventory: InventoryResult = field(default_factory=lambda: InventoryResult([], {}, ""))
@@ -368,7 +381,16 @@ async def _stage_walk(ctx: ScanContext) -> None:
 
 
 async def _stage_vuln_match(ctx: ScanContext) -> None:
-    """Header fingerprinting, suspicious paths, offline CVE lookup."""
+    """Header fingerprinting, suspicious paths, CVE lookup.
+
+    Online by default: the fingerprinted products are queried against
+    NVD and seeded into the matcher's in-memory cache before the match
+    pass runs.  ``--offline`` resolves them from the synced file cache
+    instead — no query; the matcher reads the cache as built.
+    """
+    if ctx.online is not None:
+        fingerprints = ctx.vuln_matcher.header_fingerprints(ctx.interceptor.records)
+        await ctx.online.add_products([ProductQuery(fp.product, fp.version) for _, fp in fingerprints])
     ctx.findings.extend(ctx.vuln_matcher.match(ctx.interceptor.records))
 
 
@@ -377,13 +399,17 @@ async def _stage_libraries(ctx: ScanContext) -> None:
     license banners, and runtime globals.
 
     The inventory is reported alongside findings as its own set; its CVE
-    pass resolves every entry against the local cache (the npm/<name>
-    rows the OSV and GitHub feeds key their advisories by) and turns
-    in-range hits into cve_match findings.  Without a cache DB the
-    inventory is still reported, unsearched.
+    pass resolves every entry against the npm/<name> rows the OSV and
+    GitHub feeds key their advisories by and turns in-range hits into
+    cve_match findings.  Online by default those rows are queried live
+    and seeded into the matcher's in-memory cache before the pass runs;
+    ``--offline`` reads them from the synced file cache.  Without any
+    CVE data the inventory is still reported, unsearched.
     """
     probed = await evaluate_library_probe(ctx.controller.page, ctx.engine.libraries)
     ctx.libraries = identify_libraries(ctx.interceptor.records, ctx.engine.libraries, probed=probed, page_url=ctx.url)
+    if ctx.online is not None:
+        await ctx.online.add_packages([PackageQuery(lib.name, lib.version) for lib in ctx.libraries])
     ctx.findings.extend(ctx.vuln_matcher.match_libraries(ctx.libraries))
 
 
@@ -491,7 +517,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
 
     The scan passes are an ordered registry (:data:`STAGES`) of named
     stages over a :class:`ScanContext`: this function builds the context,
-    opens the browser and the CVE cache, runs the stages in order, and
+    opens the browser and the CVE source, runs the stages in order, and
     renders the result.
     """
     config = app_config.scan
@@ -509,7 +535,10 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     min_confidence = bands[band]
 
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
-    console.print(f"  headless={config.headless}  timeout={config.timeout_seconds}s")
+    console.print(
+        f"  headless={config.headless}  timeout={config.timeout_seconds}s"
+        f"  cve={'offline' if config.cli.scan.offline else 'online'}"
+    )
 
     try:
         ctrl = BrowserController()
@@ -519,9 +548,26 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
         log.exception("browser start failed")
         return 2
 
-    # Open the CVE cache (offline lookups only). A missing cache is the
-    # normal pre-sync state: the scan continues without CVE data.
-    cve_db = open_cve_db(engine.cache.db_path)
+    # CVE lookups: online by default — the stages query the live feeds
+    # and seed a throwaway in-memory cache the matcher reads, and the
+    # local cache file is never opened.  --offline opens the synced file
+    # cache instead, where a missing cache is the normal pre-sync state:
+    # the scan continues without CVE data.
+    online: OnlineCveLookup | None = None
+    feed_client: httpx.AsyncClient | None = None
+    if config.cli.scan.offline:
+        cve_db = open_cve_db(engine.cache.db_path)
+    else:
+        feed_client = httpx.AsyncClient(timeout=float(engine.cache.sync_timeout_seconds))
+        online = OnlineCveLookup(
+            feed_client,
+            engine.cache.sync,
+            api_key=engine.cache.nvd_api_key,
+            max_references=engine.sync.max_feed_references,
+            osv_details_cap=engine.cache.sync.osv.details_cap,
+            query_timeout=float(engine.cache.online_query_timeout_seconds),
+        )
+        cve_db = online.cache
 
     try:
         async with ctrl:
@@ -550,6 +596,7 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                 controller=ctrl,
                 interceptor=interceptor,
                 vuln_matcher=vuln_matcher,
+                online=online,
             )
             for stage in STAGES:
                 await stage.run(ctx)
@@ -582,6 +629,9 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
         console.print(f"\n[bold red]✗ Scan error:[/bold red] {e}")
         log.exception("scan failed")
         return 2
+    finally:
+        if feed_client is not None:
+            await feed_client.aclose()
 
 
 __all__ = ["run_scan"]

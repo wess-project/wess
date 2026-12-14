@@ -46,6 +46,17 @@ _SERVER_TOKEN_PRODUCTS: dict[str, tuple[str, str]] = {
 }
 
 
+def curated_server_token_products() -> dict[str, tuple[str, str]]:
+    """The curated bare-token → ``(vendor, product_name)`` pairs.
+
+    The online CVE lookup (:mod:`wess.db.online`) builds its NVD CPE
+    queries from these pairs without a cache to query behind them — the
+    same precedence head as :func:`resolve_token`, minus the row-backed
+    fallbacks.  Read-only: callers must not mutate the table.
+    """
+    return _SERVER_TOKEN_PRODUCTS
+
+
 def resolve_token(conn: sqlite3.Connection, token: str) -> str | None:
     """Resolve one lowercased, non-empty header token."""
     curated = _SERVER_TOKEN_PRODUCTS.get(token)

@@ -363,6 +363,7 @@ option you left out.
 | `output_format` | str | `console` | Report format: `console`, `csv`, `json` or `html`. Flag: `scan --output-format`. `csv`/`json`/`html` write a file under `output_dir` and print its path; `console` never writes one. Posture findings (`permission_posture`) are reported as a separate "Posture Findings" set in every format (JSON: a `postureFindings` key beside `findings`; CSV: a second labelled section). |
 | `min_confidence` | str | `low` | The confidence band to keep and above — a label from the engine's `confidence_bands` table; findings below that band's floor are dropped from the report after sorting, the ranking unchanged. `low` keeps every finding. Flag: `scan --min-confidence`. Posture findings carry no confidence and are never dropped. |
 | `min_severity` | str | `info` | The severity level to keep and above — one of `critical`, `high`, `medium`, `low`, `info` (the canonical scale, fixed in code, not engine data); findings below that level are dropped from the report after sorting, the ranking unchanged. `info` keeps every finding. Flag: `scan --min-severity`. Posture findings carry no severity and are never dropped. |
+| `offline` | bool | `false` | `true` restricts CVE lookups to the local cache DB. `false` (default) queries NVD, GitHub Advisory and OSV live during the scan; each query is capped by `cache.online_query_timeout_seconds` and a failing feed degrades to no `cve_match` findings, never a failed scan. Flag: `scan --offline`. |
 
 ### `cli.sync_cache` (`CliSyncCacheSettings`)
 
@@ -377,16 +378,31 @@ in no config file and not in `wess show-config`.
 ## CVE cache
 
 Controls the local CVE cache populated by `wess sync-cache` and queried
-offline by `wess scan` for `cve_match` findings.  The cache location, the
-optional NVD API key and the feed endpoints, page sizes, delays and retry
-schedules are engine-managed: the `cache` section of `wess/config/engine/cache.yaml`
-(maintainer-managed, not user-facing — `wess show-config` does not print
-these values and a `--config` file cannot reach them).
+by `wess scan --offline` for `cve_match` findings.  Scans query the feeds
+live by default instead (see below).  The cache location, the optional
+NVD API key, the online-query deadline and the feed endpoints, page
+sizes, delays and retry schedules are engine-managed: the `cache` section
+of `wess/config/engine/cache.yaml` (maintainer-managed, not user-facing —
+`wess show-config` does not print these values and a `--config` file
+cannot reach them).
 
-### Offline CVE lookup during scans
+### CVE lookup during scans
 
-After the network interceptor has fingerprinted a `Product/Version` pair
-from a response header, the scan resolves it against the cache:
+By default (`cli.scan.offline: false`) the scan queries the feeds live:
+after the network interceptor has fingerprinted a `Product/Version` pair
+from a response header, the token is resolved to a CPE and queried
+against NVD's virtual-match endpoint, and every identified library is
+queried against OSV and GitHub Advisory (npm ecosystem).  The results
+seed a throwaway in-memory cache, and the match pass below runs against
+that cache exactly as it would against the synced DB.  Each query is
+capped by `cache.online_query_timeout_seconds`; a feed that is slow,
+rate-limited or unreachable degrades to no `cve_match` findings (a
+warning is logged) and the scan completes.  `--offline` skips the live
+queries and uses the cache DB directly.
+
+With either mode, after the network interceptor has fingerprinted a
+`Product/Version` pair from a response header, the scan resolves it
+against the cache:
 
 1. **Product resolution** — the header token (e.g. `Apache`) is matched
    against the cache's product aliases (vendor, `vendor product_name`,
@@ -410,9 +426,8 @@ so advisories for other ecosystems never enter this lookup.  Library
 versions are exact (CDN path, license banner, runtime global), so
 only in-range hits are reported — no adjacent-version heuristic.  The
 inventory itself is always reported; the pass adds `cve_match`
-findings only when the cache DB exists.
-
-The lookup is fully offline: the scan never contacts NVD, GitHub Advisory or OSV.
+findings when the cache DB exists (offline) or when a live query
+returns rows (online).
 
 ### Cache row provenance
 

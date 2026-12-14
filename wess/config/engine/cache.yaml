@@ -1,13 +1,19 @@
 # CVE cache location and feed tuning (wess/cli/app.py sync-cache,
-# wess/core/orchestrator.py, wess/db/sync/): where the CVE cache DB lives,
-# the optional NVD API key, and the feed endpoints, page sizes, inter-page
-# delays and retry schedules that pace ``wess sync-cache``.  Engine data, not
-# user knobs: no ``--config`` layer can reword these and ``wess show-config``
-# does not print them.
+# wess/core/orchestrator.py, wess/db/sync/, wess/db/online.py): where the CVE
+# cache DB lives, the optional NVD API key, the per-query deadline of the
+# online scan lookups, and the feed endpoints, page sizes, inter-page delays
+# and retry schedules that pace ``wess sync-cache`` and the live feed queries
+# of a default (online) scan.  Engine data, not user knobs: no ``--config``
+# layer can reword these and ``wess show-config`` does not print them.
 cache:
   db_path: ~/.wess/cve_cache.db
   nvd_api_key: ""
   sync_timeout_seconds: 60
+  # Per-query deadline for the online scan lookups (wess/db/online.py): each
+  # NVD / GitHub Advisory / OSV query one scan runs is cancelled after this
+  # many seconds and degrades to "no CVE findings" for that query, so a
+  # rate-limited feed never stalls a scan.  Must be > 0.
+  online_query_timeout_seconds: 30
 
   # Feed endpoints and pacing: wess/config/engine_models.py:SyncFeedSettings declares
   # the fields and their ranges (every field is required); the shipped values
@@ -32,6 +38,9 @@ cache:
       sleep_seconds: 60.0
     osv:
       base_url: "https://storage.googleapis.com/osv-vulnerabilities"
+      # The OSV query API (api.osv.dev): what an online scan queries per package
+      # (POST /v1/query); the dump bucket above is the bulk sync source.
+      api_base_url: "https://api.osv.dev"
       # Sleep between OSV ecosystem-dump downloads; must be >= 0.  Each dump is
       # a large file (the public bucket is unthrottled — the pause keeps the
       # bulk transfer polite).

@@ -55,7 +55,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
 import httpx
@@ -181,12 +181,8 @@ class SyncResult:
     rows: list[CveRow] = field(default_factory=list, repr=False)
 
 
-#: The sink result type of :meth:`CveSync._fetch`.
-T = TypeVar("T")
-
-
 async def _json_body(resp: httpx.Response) -> Any:
-    """Sink for :meth:`CveSync._fetch`: the parsed JSON body.
+    """Sink for :func:`fetch_with_backoff`: the parsed JSON body.
 
     :meth:`CveSync._fetch` requests every response via ``client.stream``,
     so a live transport delivers it unread — a buffered sink must ``aread()``
@@ -199,7 +195,7 @@ async def _json_body(resp: httpx.Response) -> Any:
 
 
 async def _json_and_link(resp: httpx.Response) -> tuple[Any, str]:
-    """Sink for :meth:`CveSync._fetch`: GitHub's paged JSON body plus the
+    """Sink for :func:`fetch_with_backoff`: GitHub's paged JSON body plus the
     raw ``Link`` header (its pagination token).  Reads the streamed body
     first, like :func:`_json_body`."""
     await resp.aread()
@@ -207,7 +203,7 @@ async def _json_and_link(resp: httpx.Response) -> tuple[Any, str]:
 
 
 async def _ecosystem_lines(resp: httpx.Response) -> list[str]:
-    """Sink for :meth:`CveSync._fetch`: the OSV ecosystem listing, with
+    """Sink for :func:`fetch_with_backoff`: the OSV ecosystem listing, with
     blank lines dropped and the result sorted so page numbering — and the
     resume checkpoint — is deterministic across runs.  Reads the streamed
     body first, like :func:`_json_body`."""
@@ -247,6 +243,92 @@ def _page_failure(source: str, page: int, exc: Exception) -> str:
         exc,
     )
     return f"{source} sync failed on {where}{status}: {exc}"
+
+
+async def fetch_with_backoff[T](
+    client: httpx.AsyncClient,
+    feed: SyncFeedSettings,
+    url: str,
+    *,
+    method: str = "GET",
+    params: dict[str, str | int] | None = None,
+    headers: dict[str, str] | None = None,
+    json_body: Any = None,
+    sink: Callable[[httpx.Response], Awaitable[T]],
+) -> T:
+    """Request *url* with the feeds' backoff/retry schedule; *sink* consumes the response.
+
+    The one fetch path for every feed call — ``wess sync-cache`` and the
+    online scan lookups (:mod:`wess.db.online`) alike: the caller's *sink*
+    — the parsed JSON body, the body plus GitHub's ``Link`` header, the
+    ecosystem listing, or a chunk-stream to disk (the OSV dump sizes,
+    hundreds of megabytes, never sit in memory) — runs inside the
+    attempt loop on the successful response, and its result is
+    returned.  Streaming inside the loop is what lets one schedule
+    cover both the buffered and the streamed bodies.  Every response
+    therefore arrives unread (as a live transport delivers it): the
+    buffered sinks (:func:`_json_body`, :func:`_json_and_link`,
+    :func:`_ecosystem_lines`) ``aread()`` it themselves, while
+    :func:`_stream_to` consumes it chunk by chunk and never buffers.
+
+    Rate-limit and server-side responses (429, any 5xx, and GitHub's
+    403 carrying an exhausted-quota signal) are retried with exponential
+    backoff (base ``backoff_base_seconds`` seconds, up to
+    ``backoff_max_retries`` retries), yielding to a server-indicated
+    wait (``Retry-After`` / ``x-ratelimit-reset``) when present.
+    Connection errors and timeouts are retried with a gentler schedule
+    (base ``retry_base_delay_seconds`` seconds, up to ``retry_max``
+    retries).
+    When the retries are exhausted the last error is re-raised; the
+    caller logs it with full context (URL, status, exception).
+    """
+    backoff_delay = feed.backoff_base_seconds
+    retry_delay = feed.retry_base_delay_seconds
+    last_error: Exception | None = None
+    for attempt in range(feed.backoff_max_retries + 1):
+        try:
+            async with client.stream(method, url, params=params, headers=headers, json=json_body) as resp:
+                if _is_rate_limited(resp):
+                    last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
+                    if attempt >= feed.backoff_max_retries:
+                        break
+                    indicated = _indicated_wait(resp)
+                    if indicated is None:
+                        wait = backoff_delay
+                        backoff_delay *= 2
+                        note = f"backing off {_humanize_wait(wait)}"
+                    else:
+                        wait, note = indicated
+                    log.warning(
+                        "HTTP %d from %s (attempt %d/%d); %s",
+                        resp.status_code,
+                        url,
+                        attempt + 1,
+                        feed.backoff_max_retries,
+                        note,
+                    )
+                    await _sleep(wait)
+                    continue
+                resp.raise_for_status()
+                return await sink(resp)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
+            last_error = exc
+            if attempt >= feed.retry_max:
+                raise
+            log.warning(
+                "connection error for %s (attempt %d/%d): %s; retrying in %.1fs",
+                url,
+                attempt + 1,
+                feed.retry_max,
+                exc,
+                retry_delay,
+            )
+            await _sleep(retry_delay)
+            retry_delay *= 2
+            continue
+    if last_error is not None:
+        raise last_error
+    raise httpx.HTTPError("unreachable")
 
 
 class CveSync:
@@ -699,7 +781,7 @@ class CveSync:
 
     # -- HTTP helper -----------------------------------------------------------
 
-    async def _fetch(
+    async def _fetch[T](
         self,
         client: httpx.AsyncClient,
         url: str,
@@ -708,76 +790,10 @@ class CveSync:
         headers: dict[str, str] | None = None,
         sink: Callable[[httpx.Response], Awaitable[T]],
     ) -> T:
-        """GET *url* with exponential backoff; *sink* consumes the response.
+        """GET *url* through the shared backoff path; *sink* consumes the response.
 
-        The one fetch path for every feed call: the caller's *sink* — the
-        parsed JSON body, the body plus GitHub's ``Link`` header, the
-        ecosystem listing, or a chunk-stream to disk (the OSV dump sizes,
-        hundreds of megabytes, never sit in memory) — runs inside the
-        attempt loop on the successful response, and its result is
-        returned.  Streaming inside the loop is what lets one schedule
-        cover both the buffered and the streamed bodies.  Every response
-        therefore arrives unread (as a live transport delivers it): the
-        buffered sinks (:func:`_json_body`, :func:`_json_and_link`,
-        :func:`_ecosystem_lines`) ``aread()`` it themselves, while
-        :func:`_stream_to` consumes it chunk by chunk and never buffers.
-
-        Rate-limit and server-side responses (429, any 5xx, and GitHub's
-        403 carrying an exhausted-quota signal) are retried with exponential
-        backoff (base ``backoff_base_seconds`` seconds, up to
-        ``backoff_max_retries`` retries), yielding to a server-indicated
-        wait (``Retry-After`` / ``x-ratelimit-reset``) when present.
-        Connection errors and timeouts are retried with a gentler schedule
-        (base ``retry_base_delay_seconds`` seconds, up to ``retry_max``
-        retries).
-        When the retries are exhausted the last error is re-raised; the
-        caller logs it with full context (URL, status, exception).
+        Thin delegate to :func:`fetch_with_backoff` with this sync's feed
+        settings — the online scan lookups (:mod:`wess.db.online`) call
+        that function directly.
         """
-        feed = self._feed
-        backoff_delay = feed.backoff_base_seconds
-        retry_delay = feed.retry_base_delay_seconds
-        last_error: Exception | None = None
-        for attempt in range(feed.backoff_max_retries + 1):
-            try:
-                async with client.stream("GET", url, params=params, headers=headers) as resp:
-                    if _is_rate_limited(resp):
-                        last_error = httpx.HTTPStatusError(f"HTTP {resp.status_code}", request=resp.request, response=resp)
-                        if attempt >= feed.backoff_max_retries:
-                            break
-                        indicated = _indicated_wait(resp)
-                        if indicated is None:
-                            wait = backoff_delay
-                            backoff_delay *= 2
-                            note = f"backing off {_humanize_wait(wait)}"
-                        else:
-                            wait, note = indicated
-                        log.warning(
-                            "HTTP %d from %s (attempt %d/%d); %s",
-                            resp.status_code,
-                            url,
-                            attempt + 1,
-                            feed.backoff_max_retries,
-                            note,
-                        )
-                        await _sleep(wait)
-                        continue
-                    resp.raise_for_status()
-                    return await sink(resp)
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.PoolTimeout) as exc:
-                last_error = exc
-                if attempt >= feed.retry_max:
-                    raise
-                log.warning(
-                    "connection error for %s (attempt %d/%d): %s; retrying in %.1fs",
-                    url,
-                    attempt + 1,
-                    feed.retry_max,
-                    exc,
-                    retry_delay,
-                )
-                await _sleep(retry_delay)
-                retry_delay *= 2
-                continue
-        if last_error is not None:
-            raise last_error
-        raise httpx.HTTPError("unreachable")
+        return await fetch_with_backoff(client, self._feed, url, params=params, headers=headers, sink=sink)

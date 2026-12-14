@@ -81,7 +81,7 @@ wess/
 │   │       │   ├── inventory.py     # Quota/persistence inventory probe
 │   │       │   ├── lazy.py          # Lazy/SPA second-probe pass + snapshot diff
 │   │       │   └── runners.py       # Per-frame probe runner + probe entry points + escape-surface gating + value-bearing surface set
-│   │       ├── vuln.py     # Header fingerprinting, suspicious paths, offline CVE lookup, JS library CVE matching (v0.2)
+│   │       ├── vuln.py     # Header fingerprinting, suspicious paths, CVE lookup (online/offline), JS library CVE matching (v0.2)
 │   │       ├── storage_probe.js    # Web Storage probe asset
 │   │       ├── indexeddb_probe.js  # IndexedDB probe asset
 │   │       ├── cache_probe.js      # Cache API probe asset
@@ -95,6 +95,7 @@ wess/
 │   │   ├── __init__.py     # Exports CveDatabase, CveRow, CveSync, ProgressCallback, SyncResult, SyncSource
 │   │   ├── models.py       # SQLite CVE cache (composite-PK schema, lookup, upsert, alias resolution, source/ghsa_id provenance, cache-summary reads) + open-or-degrade factory
 │   │   ├── aliases.py      # Server-header token → product resolution query chain (curated tokens, pair/vendor fallbacks)
+│   │   ├── online.py       # Live-feed CVE queries for online scans: NVD virtual-match, GitHub affects, OSV query, in-memory seeding
 │   │   └── sync/           # NVD + GitHub Advisory + OSV feed sync (settings injected, no config reads)
 │   │       ├── __init__.py # Re-export layer: CveSync, SyncResult, SyncSource, ProgressCallback
 │   │       ├── base.py     # CveSync engine: feed loops, backoff/retry, checkpoint/resume, result shapes
@@ -169,6 +170,7 @@ wess/
     ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
     ├── test_cve.py         # Report-facing CVE detail model tests (core/cve.py)
     ├── test_db_models.py   # CveDatabase schema, upsert, lookup, sync state
+    ├── test_online.py      # Online CVE lookups (mocked HTTP): feed queries, pagination, degradation
     ├── test_sync.py        # Sync harness: parallel sources, feed settings, link parsing, version comparison
     ├── test_sync_nvd.py    # NVD feed sync (mocked HTTP)
     ├── test_sync_github.py # GitHub Advisory feed sync (mocked HTTP)
@@ -225,10 +227,12 @@ wess/
   `ghcr.io/google/osv-scanner`).
 
 **Network access** is needed for the one-time installs (`uv sync`,
-`playwright install chromium`, `npm install`) and for
-`wess sync-cache` (NVD, GitHub Advisory, OSV feeds). The scan itself
-needs no network — the CVE cache only adds offline CVE lookups (a scan
-proceeds without it when the cache DB does not exist).
+`playwright install chromium`, `npm install`), for `wess sync-cache`
+(NVD, GitHub Advisory, OSV feeds), and — by default — for `wess scan`,
+which queries those feeds live for its CVE lookups.  `--offline`
+restricts a scan to the local cache DB; either way a scan proceeds
+without CVE lookups when the cache DB does not exist (offline) or a
+feed query fails (online).
 
 Go is **not** a prerequisite: the security tools written in Go
 (gitleaks, osv-scanner) run here as Docker images — nothing in the
@@ -426,11 +430,13 @@ Scan complete — 1 high, 1 medium
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--min-confidence BAND` | Keep findings at or above this confidence band — an engine `confidence_bands` label (`high`, `medium`, `low`; default: `low` — keep everything) |
 | `--min-severity LEVEL` | Keep findings at or above this severity level — `critical`, `high`, `medium`, `low` or `info` (default: `info` — keep everything) |
+| `--offline` | CVE lookups from the local cache DB only — by default the scan queries NVD, GitHub Advisory and OSV live (per-query capped; feed failures degrade to no CVE findings) |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
 for `--output-format`, `cli.scan.min_confidence` for `--min-confidence`,
 `cli.scan.min_severity` for `--min-severity`,
+`cli.scan.offline` for `--offline`,
 `walker.max_depth` for `--max-depth`,
 `storage.enabled` / `storage.surfaces` for the storage flags, and the
 top-level keys for the rest — so `--config` can change any of them and
@@ -492,9 +498,10 @@ separate named set in every format, never mixed into the findings:
 posture section, `csv` appends a labelled section with its own
 `name,version,source_url` header, and `json` reports a top-level
 `libraries` array.  The inventory is not itself a finding set, but every
-entry goes through the offline CVE lookup: each library is resolved as
-the npm package the OSV and GitHub feeds key their advisories by
-(`npm/<name>`), and a version inside a cached range adds a `cve_match`
+entry goes through the CVE lookup (live feeds by default, the local
+cache with `--offline`): each library is resolved as the npm package
+the OSV and GitHub feeds key their advisories by (`npm/<name>`), and a
+version inside a cached range adds a `cve_match`
 finding to the regular set — located at the library's source URL, with
 the same references and structured CVE detail as header matches.
 Without a synced cache DB the inventory is reported unsearched.
@@ -739,12 +746,16 @@ every `cve_match` finding's `references` list is built from them (see
 After a sync, the CLI prints a provenance summary (per-source row counts
 plus a sample row with its reconstructed URLs).
 
-`wess scan` uses the cache for offline CVE lookups: fingerprinted
-product/version pairs from response headers are resolved against the
-cache's product aliases and range-checked against stored CVEs
-(`cve_match` findings). If the cache DB does not exist yet, the scan
-proceeds without CVE lookups — header and path findings are still
-emitted.
+`wess scan` queries the feeds live by default: fingerprinted
+product/version pairs from response headers are resolved against NVD's
+CPE virtual-match, and the detected libraries against OSV and GitHub
+Advisory; the results seed a throwaway in-memory cache that the matcher
+range-checks exactly as it would the synced one (`cve_match` findings).
+Feed failures degrade to no CVE findings, never a failed scan.
+`--offline` uses the cache DB instead: the same alias resolution and
+range checks against stored CVEs. If the cache DB does not exist yet,
+an offline scan proceeds without CVE lookups — header and path findings
+are still emitted.
 
 The cache DB is opened in SQLite WAL mode (with a 30 s busy timeout), so
 `wess scan` can run concurrently with `wess sync-cache`: readers are
@@ -901,10 +912,13 @@ Constraints enforced per field:
      endpoints (`/actuator`, `/jolokia`, `/heapdump`, `/metrics`, …),
      and credential/backup files (dotfiles, tfstate, SQL dumps, SSH
      keys).
-   - **Offline CVE lookup** — when the local CVE cache
-     (`wess sync-cache`) is available, the fingerprinted product/version
-     is resolved against the cache's product aliases and range-checked
-     against stored CVEs. A bare vendor token that covers many CPE
+   - **CVE lookup** — by default the scan queries the feeds live
+     (NVD virtual-match for fingerprinted products; OSV + GitHub
+     Advisory for libraries), seeding a throwaway in-memory cache;
+     `--offline` uses the local CVE cache (`wess sync-cache`) instead.
+     Either way, the fingerprinted product/version is resolved against
+     the cache's product aliases and range-checked against stored CVEs.
+     A bare vendor token that covers many CPE
      products (e.g. `Apache`) resolves to the vendor's flagship product
      or a curated server-header product (HTTP Server — never an
      unrelated product like Apache Roller; likewise `Jetty` → the
@@ -938,8 +952,9 @@ Constraints enforced per field:
    lowercased.  The result is a deduplicated, sorted name + version list
    carrying each detection's source URL, reported as a separate
    `JavaScript Libraries` section in every format.  The inventory then
-   goes through the offline CVE lookup: each entry is resolved as the
-   npm package the OSV and GitHub feeds key their advisories by
+   goes through the CVE lookup (live feeds by default, the local cache
+   with `--offline`): each entry is resolved as the npm package the OSV
+   and GitHub feeds key their advisories by
    (`npm/<name>`) and a version inside a cached range yields a
    `cve_match` finding (confidence 0.9, located at the library's source
    URL — a CDN host counts as third-party).  Library versions are exact

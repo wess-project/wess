@@ -351,6 +351,52 @@ class TestHeaderFingerprinting:
         assert [f for f in findings if f.finding_type == "cve_match"] == []
 
 
+class TestHeaderFingerprints:
+    """The public extractor :meth:`VulnMatcher.header_fingerprints` — the
+    set the online CVE lookup (``wess/db/online.py``) consumes to resolve
+    exactly the products the match pass will query.  Same deduped,
+    last-value-per-record semantics as ``_match_headers``."""
+
+    def test_yields_one_pair_per_fingerprinted_record(self) -> None:
+        matcher = make_matcher(make_config())
+        records = [
+            make_record(url="http://a.com/", response_headers={"Server": "Apache/2.4.49"}),
+            make_record(url="http://b.com/", response_headers={"Server": "Jetty/9.4.9"}),
+        ]
+        pairs = matcher.header_fingerprints(records)
+        assert [(r.url, fp.product, fp.version) for r, fp in pairs] == [
+            ("http://a.com/", "Apache", "2.4.49"),
+            ("http://b.com/", "Jetty", "9.4.9"),
+        ]
+
+    def test_dedupes_identical_fingerprint_across_records(self) -> None:
+        matcher = make_matcher(make_config())
+        records = [
+            make_record(url="http://a.com/", response_headers={"Server": "Apache/2.4.49"}),
+            make_record(url="http://b.com/", response_headers={"Server": "Apache/2.4.49"}),
+        ]
+        pairs = matcher.header_fingerprints(records)
+        assert [(r.url, fp.product) for r, fp in pairs] == [("http://a.com/", "Apache")]
+
+    def test_only_the_last_value_of_a_record_yields(self) -> None:
+        matcher = make_matcher(make_config())
+        records = [
+            make_record_base(
+                response_header_list=[
+                    {"name": "Server", "value": "Apache/2.4.49"},
+                    {"name": "Server", "value": "Jetty/9.4.9"},
+                ]
+            )
+        ]
+        pairs = matcher.header_fingerprints(records)
+        assert [(fp.product, fp.version) for _, fp in pairs] == [("Jetty", "9.4.9")]
+
+    def test_record_without_fingerprint_header_yields_nothing(self) -> None:
+        matcher = make_matcher(make_config())
+        records = [make_record(response_headers={"Server": "Apache"})]
+        assert matcher.header_fingerprints(records) == []
+
+
 class TestCveLookup:
     async def test_in_range_version_yields_cve_match(self, db: CveDatabase) -> None:
         matcher = make_matcher(make_config(), db=db)

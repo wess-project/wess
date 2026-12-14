@@ -26,7 +26,10 @@ against the same cache as the npm package the OSV and GitHub feeds key
 their advisories by (``npm/<name>``), and in-range versions yield
 ``cve_match`` findings.
 
-All lookups are offline (SQLite only). A missing or corrupt CVE database
+The CVE lookups run over whatever :class:`~wess.db.models.CveDatabase` the
+scan hands the matcher: the synced file cache (``wess scan --offline``) or
+the in-memory cache an online scan seeds from live feed queries
+(:mod:`wess.db.online`). A missing, corrupt or unreachable CVE source
 degrades gracefully: header and path findings still emit, CVE lookups
 return nothing.
 """
@@ -232,8 +235,16 @@ class VulnMatcher:
 
     # -- header fingerprinting + CVE lookup ----------------------------------
 
-    def _match_headers(self, records: list[NetworkRecord]) -> list[Finding]:
-        findings: list[Finding] = []
+    def header_fingerprints(self, records: list[NetworkRecord]) -> list[tuple[NetworkRecord, _Fingerprint]]:
+        """The (record, fingerprint) pairs this matcher would report findings for.
+
+        One pair per record whose *last* fingerprint-header value carries
+        a product/version not yet seen — the deduped, authoritative set
+        :meth:`_match_headers` turns into findings. The online CVE lookup
+        (:mod:`wess.db.online`) consumes it to resolve exactly the
+        products the match pass will query, before the pass runs.
+        """
+        pairs: list[tuple[NetworkRecord, _Fingerprint]] = []
         seen: set[tuple[str, str]] = set()
         for record in records:
             for header_name in self._config.fingerprint_headers:
@@ -270,8 +281,14 @@ class VulnMatcher:
                     # fingerprinted (and deduped), but their findings would
                     # misattribute the record's identity.
                     if value is values[-1]:
-                        findings.append(self._header_finding(record, fp))
-                        findings.extend(self._cve_findings(record, fp))
+                        pairs.append((record, fp))
+        return pairs
+
+    def _match_headers(self, records: list[NetworkRecord]) -> list[Finding]:
+        findings: list[Finding] = []
+        for record, fp in self.header_fingerprints(records):
+            findings.append(self._header_finding(record, fp))
+            findings.extend(self._cve_findings(record, fp))
         return findings
 
     def _header_finding(self, record: NetworkRecord, fp: _Fingerprint) -> Finding:

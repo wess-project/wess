@@ -393,6 +393,7 @@ class TestCliSettings:
         cfg = load_config(None, {"target_url": "https://example.com"})
         assert cfg.cli.scan.output_format == "console"
         assert cfg.cli.scan.min_severity == "info"
+        assert cfg.cli.scan.offline is False
         assert cfg.cli.sync_cache.source == "all"
         assert cfg.cli.sync_cache.fresh is False
 

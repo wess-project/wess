@@ -21,6 +21,9 @@ from rich.console import Console
 from wess.config.user_models import ScanConfig
 from wess.core import orchestrator
 from wess.core.orchestrator import _report_filename, _severity_summary, _write_report
+from wess.core.scanner.libraries import Library
+from wess.core.scanner.vuln import _Fingerprint
+from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
 
 
 class TestStageRegistry:
@@ -52,14 +55,20 @@ class TestStageRegistry:
             assert inspect.iscoroutinefunction(stage.run)
 
 
-def build_ctx(make_cfg: Callable[..., ScanConfig], **overrides: Any) -> tuple[orchestrator.ScanContext, AsyncMock]:
+def build_ctx(
+    make_cfg: Callable[..., ScanConfig],
+    *,
+    online: OnlineCveLookup | None = None,
+    **overrides: Any,
+) -> tuple[orchestrator.ScanContext, AsyncMock]:
     """A ScanContext with mocked scan handles — the stage-level unit-test
     fixture: stages read the context, never the browser.
 
     Returns the context plus the ``AsyncMock`` installed as the
     controller's ``add_init_script`` handle — typed, so the stage tests
     assert on the mock itself instead of reaching through the
-    ``BrowserController``-typed field.
+    ``BrowserController``-typed field.  *online* installs the online CVE
+    lookup (a mock in the stage tests); ``None`` is the offline mode.
     """
     config = make_cfg("https://example.com", **overrides)
     controller = MagicMock()
@@ -74,6 +83,7 @@ def build_ctx(make_cfg: Callable[..., ScanConfig], **overrides: Any) -> tuple[or
         controller=controller,
         interceptor=MagicMock(),
         vuln_matcher=MagicMock(),
+        online=online,
     )
     return ctx, init_script
 
@@ -96,6 +106,65 @@ class TestEscapeInstrumentationStage:
         ctx, init_script = build_ctx(make_cfg, **{"storage.enabled": False, "storage.surfaces": ["beacon"]})
         await orchestrator._stage_escape_instrumentation(ctx)
         init_script.assert_not_awaited()
+
+
+class TestVulnMatchStage:
+    """The online seeding the ``vuln_match`` stage does before the match
+    pass runs: the fingerprinted products are queried against NVD and
+    seeded into the matcher's in-memory cache.  Offline, nothing is
+    queried and the matcher reads the cache file as built."""
+
+    async def test_online_mode_seeds_products_before_matching(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        online = MagicMock()
+        online.add_products = AsyncMock()
+        ctx, _ = build_ctx(make_cfg, online=online)
+        record = MagicMock()
+        ctx.interceptor.records = [record]
+        ctx.vuln_matcher.header_fingerprints.return_value = [
+            (record, _Fingerprint(product="Jetty", version="9.4.9", header_name="server", header_value="Jetty/9.4.9"))
+        ]
+        ctx.vuln_matcher.match.return_value = []
+
+        await orchestrator._stage_vuln_match(ctx)
+
+        online.add_products.assert_awaited_once_with([ProductQuery("Jetty", "9.4.9")])
+        ctx.vuln_matcher.match.assert_called_once_with([record])
+
+    async def test_offline_mode_never_queries_the_feeds(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        ctx, _ = build_ctx(make_cfg)
+        await orchestrator._stage_vuln_match(ctx)
+        ctx.vuln_matcher.header_fingerprints.assert_not_called()
+        ctx.vuln_matcher.match.assert_called_once()
+
+
+class TestLibrariesStage:
+    """The online seeding the ``libraries`` stage does before the library
+    CVE pass runs."""
+
+    async def test_online_mode_seeds_packages_before_matching(
+        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(orchestrator, "evaluate_library_probe", AsyncMock(return_value=[]))
+        lib = Library(name="jquery", version="3.3.1", source_url="https://cdn.example.com/jquery-3.3.1.min.js")
+        monkeypatch.setattr(orchestrator, "identify_libraries", MagicMock(return_value=[lib]))
+        online = MagicMock()
+        online.add_packages = AsyncMock()
+        ctx, _ = build_ctx(make_cfg, online=online)
+        ctx.vuln_matcher.match_libraries.return_value = []
+
+        await orchestrator._stage_libraries(ctx)
+
+        online.add_packages.assert_awaited_once_with([PackageQuery("jquery", "3.3.1")])
+        ctx.vuln_matcher.match_libraries.assert_called_once_with([lib])
+
+    async def test_offline_mode_never_queries_the_feeds(
+        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(orchestrator, "evaluate_library_probe", AsyncMock(return_value=[]))
+        monkeypatch.setattr(orchestrator, "identify_libraries", MagicMock(return_value=[]))
+        ctx, _ = build_ctx(make_cfg)
+        await orchestrator._stage_libraries(ctx)
+        ctx.vuln_matcher.match_libraries.assert_called_once_with([])
 
 
 class TestSeveritySummary:

@@ -384,7 +384,7 @@ class GithubFeedSettings(BaseModel):
 
 
 class OsvFeedSettings(BaseModel):
-    """OSV dump-bucket endpoint and pacing (``cache.sync.osv``).
+    """OSV dump-bucket endpoint, query API endpoint and pacing (``cache.sync.osv``).
 
     Declares the fields and their ranges; the shipped values live only in
     ``wess/config/engine/cache.yaml`` under ``cache.sync.osv``.
@@ -393,6 +393,11 @@ class OsvFeedSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     base_url: str = Field(min_length=1)
+
+    #: The OSV query API (``api.osv.dev``) — what an online scan queries per
+    #: package (``POST /v1/query``).  Distinct from :attr:`base_url`, the
+    #: bulk dump bucket ``wess sync-cache`` downloads.
+    api_base_url: str = Field(min_length=1)
 
     # Sleep between ecosystem-dump downloads (each dump is a large file).
     sleep_seconds: float = Field(ge=0)
@@ -439,8 +444,9 @@ class CacheEngine(BaseModel):
     Values come only from the ``cache`` section of ``wess/config/engine/cache.yaml``
     (every field is required).  Maintainer-managed engine data: a ``--config``
     file or CLI flag cannot reach these values and ``wess show-config`` does
-    not print them.  ``wess sync-cache`` and the scan's offline CVE lookup
-    read them from the engine config.
+    not print them.  ``wess sync-cache``, the scan's offline CVE lookup
+    (``--offline``) and the online feed queries of a default scan
+    (:mod:`wess.db.online`) read them from the engine config.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -448,6 +454,12 @@ class CacheEngine(BaseModel):
     db_path: Path
     nvd_api_key: str
     sync_timeout_seconds: int = Field(gt=0)
+
+    #: Per-query deadline for the online scan lookups: each NVD / GitHub
+    #: Advisory / OSV query one scan runs is cancelled after this many
+    #: seconds and degrades to "no CVE findings" for that query, so a
+    #: rate-limited feed never stalls a scan.
+    online_query_timeout_seconds: int = Field(gt=0)
 
     #: Nested section: :class:`SyncFeedSettings` declares the fields and their
     #: ranges, the values come only from ``cache.sync``.

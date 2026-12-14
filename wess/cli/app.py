@@ -223,6 +223,17 @@ def scan(
         ),
         ConfigKey("cli.scan.min_severity"),
     ] = None,
+    offline: Annotated[
+        bool | None,
+        typer.Option(
+            "--offline",
+            help=(
+                "Resolve CVE findings from the local CVE cache (wess sync-cache) instead of "
+                "querying the live feeds — scans query NVD, GitHub Advisory and OSV online by default."
+            ),
+        ),
+        ConfigKey("cli.scan.offline"),
+    ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
     """Scan a single page (plus its iframes/shadow roots)."""

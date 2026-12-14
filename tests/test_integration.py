@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, override
 import httpx
 import pytest
 import yaml
+from builders import osv_record
 from helpers import make_console, make_finding
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -63,7 +64,13 @@ async def run_scan(cfg: ScanConfig, console: Console) -> int:
     The orchestrator now takes an ``AppConfig`` container; integration tests
     build a ``ScanConfig`` via ``make_cfg``, so this shim keeps their call
     sites unchanged.
+
+    Scans here run ``--offline``: the fixture pages are served by the local
+    test server and the live feeds are never contacted — the online default
+    is covered by the mocked-transport unit tests (``tests/test_online.py``).
     """
+    scan = cfg.cli.scan.model_copy(update={"offline": True})
+    cfg = cfg.model_copy(update={"cli": cfg.cli.model_copy(update={"scan": scan})})
     return await _run_scan_impl(AppConfig(scan=cfg, engine=load_engine_config()), console)
 
 
@@ -1878,7 +1885,7 @@ class TestCliIntegration:
     """
 
     def test_scan_command_runs_end_to_end(self, fixture_server: FixtureServer) -> None:
-        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/index.html"])
+        result = runner.invoke(wess_app, ["scan", "--offline", f"{fixture_server.base_url}/index.html"])
         assert result.exit_code == 0
         assert "Wess Fixture Home" in result.output
         assert "Scan complete" in result.output
@@ -1888,6 +1895,7 @@ class TestCliIntegration:
             wess_app,
             [
                 "scan",
+                "--offline",
                 f"{fixture_server.base_url}/secret.html",
                 "--output-format",
                 "json",
@@ -1958,7 +1966,9 @@ class TestCliIntegration:
                 }
             )
         )
-        result = runner.invoke(wess_app, ["scan", "--config", str(cfg_path), f"{fixture_server.base_url}/secret.html"])
+        result = runner.invoke(
+            wess_app, ["scan", "--offline", "--config", str(cfg_path), f"{fixture_server.base_url}/secret.html"]
+        )
         assert result.exit_code == 0
         files = list((tmp_path / "from-file").glob("*-scan-report.json"))
         assert len(files) == 1
@@ -1982,6 +1992,7 @@ class TestCliIntegration:
             wess_app,
             [
                 "scan",
+                "--offline",
                 "--config",
                 str(cfg_path),
                 "--output-format",
@@ -2013,11 +2024,11 @@ class TestCliIntegration:
         # INFO records (navigation, walk completion) surface through the real
         # logging setup only with -v; the default WARNING level hides them.
         url = f"{fixture_server.base_url}/index.html"
-        quiet = runner.invoke(wess_app, ["scan", url])
+        quiet = runner.invoke(wess_app, ["scan", "--offline", url])
         assert quiet.exit_code == 0
         assert "Navigating to" not in quiet.output
         assert "JS walk complete" not in quiet.output
-        loud = runner.invoke(wess_app, ["scan", "-v", url])
+        loud = runner.invoke(wess_app, ["scan", "--offline", "-v", url])
         assert loud.exit_code == 0
         assert "Navigating to" in loud.output
         assert "JS walk complete" in loud.output
@@ -2025,7 +2036,9 @@ class TestCliIntegration:
     def test_storage_surface_flag_replaces_the_configured_list(self, fixture_server: FixtureServer) -> None:
         # The repeatable flag replaces the shipped surfaces list: the Web
         # Storage canaries stay unprobed when only cookies is selected.
-        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/storage.html", "--storage-surface", "cookies"])
+        result = runner.invoke(
+            wess_app, ["scan", "--offline", f"{fixture_server.base_url}/storage.html", "--storage-surface", "cookies"]
+        )
         assert result.exit_code == 0
         assert "localStorage:apiKey" not in result.output
 
@@ -2034,6 +2047,7 @@ class TestCliIntegration:
             wess_app,
             [
                 "scan",
+                "--offline",
                 f"{fixture_server.base_url}/cookies.html",
                 "--storage-surface",
                 "cookies",
@@ -2045,7 +2059,69 @@ class TestCliIntegration:
         assert "cookie:auth_token" in result.output
 
     def test_no_storage_disables_the_audit(self, fixture_server: FixtureServer) -> None:
-        result = runner.invoke(wess_app, ["scan", f"{fixture_server.base_url}/cookies.html", "--no-storage"])
+        result = runner.invoke(wess_app, ["scan", "--offline", f"{fixture_server.base_url}/cookies.html", "--no-storage"])
         assert result.exit_code == 0
         assert "storage_secret" not in result.output
         assert "cookie_flags" not in result.output
+
+
+class TestOnlineScanWiring:
+    """The production ``run_scan`` wiring the offline-forced integration
+    tests cannot see: online mode builds the lookup, the stages query the
+    feeds through the process-wide ``httpx.AsyncClient`` (mocked here),
+    and the seeded rows reach the report.  The lookup and stage behaviour
+    themselves are unit-tested (``test_online.py``,
+    ``test_orchestrator.py``); this pins the end-to-end path — a missing
+    ``online=`` on the context once shipped as silently-zero CVE
+    findings."""
+
+    def test_online_scan_queries_feeds_and_reports_seeded_cve(
+        self, fixture_server: FixtureServer, mock_http: MockHttp, tmp_path: Path
+    ) -> None:
+        rec = osv_record(
+            "OSV-WIRING-1",
+            aliases=["CVE-2025-00001"],
+            ecosystem="npm",
+            name="jquery",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.8.0"}]}],
+        )
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            url = str(request.url)
+            if "osv" in url:
+                return httpx.Response(200, json={"vulns": [rec]})
+            if "github" in url:
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json={"vulnerabilities": []})  # NVD
+
+        mock_http(handler)
+        result = runner.invoke(
+            wess_app,
+            [
+                "scan",
+                "--output-format",
+                "json",
+                "--output",
+                str(tmp_path / "reports"),
+                f"{fixture_server.base_url}/libraries.html",
+            ],
+        )
+        assert result.exit_code == 0
+
+        # The Server header fingerprint queried NVD exactly once, and the
+        # identified library queried both package feeds.
+        nvd_reqs = [r for r in requests if "nvd" in str(r.url)]
+        osv_reqs = [r for r in requests if "osv" in str(r.url)]
+        gh_reqs = [r for r in requests if "github" in str(r.url)]
+        assert len(nvd_reqs) == 1
+        assert any(json.loads(r.content).get("package", {}).get("name") == "jquery" for r in osv_reqs)
+        assert any(r.url.params.get("affects") == "jquery" for r in gh_reqs)
+
+        # The seeded OSV row reached the report as a cve_match finding.
+        files = list((tmp_path / "reports").glob("*-scan-report.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text())
+        cve_findings = [f for f in data["findings"] if f["finding_type"] == "cve_match"]
+        assert any("CVE-2025-00001" in f["detail"] for f in cve_findings)

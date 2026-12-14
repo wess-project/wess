@@ -29,12 +29,21 @@ class TestCacheEngineModel:
         assert cache.db_path == Path.home() / ".wess" / "cve_cache.db"
         assert cache.nvd_api_key == ""
         assert cache.sync_timeout_seconds == 60
+        assert cache.online_query_timeout_seconds == 30
+        assert cache.sync.osv.api_base_url == "https://api.osv.dev"
 
     def test_timeout_must_be_positive(self, write_engine_config) -> None:
         data = load_engine_default_data()
         data["cache"]["sync_timeout_seconds"] = -1
         write_engine_config(data)
         with pytest.raises(ConfigError, match="sync_timeout_seconds"):
+            load_engine_config()
+
+    def test_online_query_timeout_must_be_positive(self, write_engine_config) -> None:
+        data = load_engine_default_data()
+        data["cache"]["online_query_timeout_seconds"] = 0
+        write_engine_config(data)
+        with pytest.raises(ConfigError, match="online_query_timeout_seconds"):
             load_engine_config()
 
     def test_extra_fields_rejected(self, write_engine_config) -> None:
