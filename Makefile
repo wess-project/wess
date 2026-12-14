@@ -4,9 +4,17 @@
 # target's commands directly — each recipe below is its complete command
 # list (e.g. test-python is `uv run pytest -q -n auto`).
 
-.PHONY: test coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example
+.PHONY: test coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example docker test-packaging
 
 CURRENT_DIR := $(CURDIR)
+
+test: test-python test-js
+
+coverage: test-python-coverage test-js-coverage
+
+lint: lint-python lint-js
+
+format: format-python format-js
 
 setup:
 	@echo "\n==== Running setup\n"
@@ -21,10 +29,6 @@ install:
 dead-code:
 	@echo "\n==== Running dead-code scan\n"
 	uv run vulture .
-
-test: test-python test-js
-
-coverage: test-python-coverage test-js-coverage
 
 test-python:
 	@echo "\n==== Running python tests\n"
@@ -52,7 +56,14 @@ test-js-coverage:
 	@echo "\n==== Running javascript coverage\n"
 	npm run test:coverage
 
-lint: lint-python lint-js
+test-packaging:
+	@echo "\n==== Running packaging integration tests (Docker image)\n"
+	WESS_PACKAGING_TESTS=1 uv run pytest tests/test_packaging.py -v
+
+docker:
+	@echo "\n==== Building the Docker image (wess:latest + wess:v<version>)\n"
+	@VERSION=$$(uv run python -c 'import wess; print(wess.__version__)'); \
+	docker build -f packaging/Dockerfile --build-arg WESS_VERSION=$$VERSION -t wess:latest -t wess:v$$VERSION .
 
 lint-python:
 	@echo "\n=== Linting python code\n"
@@ -63,8 +74,6 @@ lint-js:
 	@echo "\n=== Linting javascript code\n"
 	npx eslint wess/core/ tests/node/
 	npx prettier --check wess/core/ tests/node/
-
-format: format-python format-js
 
 format-python:
 	@echo "\n=== Formatting python code\n"

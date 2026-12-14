@@ -1,6 +1,7 @@
 """Unit tests for the network interceptor (core/network.py) with a mocked Playwright page.
 
-No browser is launched: the page is an AsyncMock and the request/response
+No browser is launched: the page is a MagicMock (Playwright's Page.on is
+synchronous; an AsyncMock would hand back unawaited coroutines) and the request/response
 objects are SimpleNamespace stand-ins carrying only the attributes the
 interceptor reads.
 """
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from playwright.async_api import Error
@@ -66,7 +67,7 @@ async def _drive(interceptor: NetworkInterceptor, request: Any, response: Any) -
 
 class TestAttach:
     async def test_registers_all_three_handlers(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
         page.on.assert_any_call("request", interceptor._on_request)
@@ -77,7 +78,7 @@ class TestAttach:
 
 class TestEventCapture:
     async def test_single_request_produces_record(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -103,7 +104,7 @@ class TestEventCapture:
         # A 302 -> 200 chain: Playwright fires the events per hop (each hop is
         # its own request with its own URL) and pending state is keyed by URL,
         # so every hop lands as its own record — none skipped, none merged.
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -124,7 +125,7 @@ class TestEventCapture:
         assert interceptor.records[1].response_body_preview == "<html>landed</html>"
 
     async def test_multiple_requests_keep_order(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -140,7 +141,7 @@ class TestEventCapture:
         # Two in-flight requests to the same URL (e.g. cache-busting query
         # strings produce different URLs, but retries share one): the
         # requestfinished events must pair up FIFO.
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -161,7 +162,7 @@ class TestEventCapture:
         assert [r.request_id for r in interceptor.records] == ["req-0001", "req-0002"]
 
     async def test_websocket_requests_are_skipped(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -171,7 +172,7 @@ class TestEventCapture:
         assert interceptor._pending == {}
 
     async def test_response_without_request_is_ignored(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -184,7 +185,7 @@ class TestEventCapture:
         assert interceptor.records == []
 
     async def test_request_finished_without_response_is_ignored(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -198,7 +199,7 @@ class TestEventCapture:
 
 class TestBodyCapture:
     async def test_text_body_truncated_to_limit(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config(capture_body_preview_bytes=8))
         interceptor.attach(page)
 
@@ -209,7 +210,7 @@ class TestBodyCapture:
         assert interceptor.records[0].response_body_preview == "01234567"
 
     async def test_binary_body_gets_placeholder(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -220,7 +221,7 @@ class TestBodyCapture:
         assert interceptor.records[0].response_body_preview == "[binary: 104 bytes]"
 
     async def test_binary_placeholder_for_pdf(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -231,7 +232,7 @@ class TestBodyCapture:
         assert interceptor.records[0].response_body_preview == "[binary: 8 bytes]"
 
     async def test_body_fetch_failure_yields_empty_preview(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 
@@ -243,7 +244,7 @@ class TestBodyCapture:
         assert interceptor.records[0].response_body_preview == ""
 
     async def test_non_utf8_body_decoded_with_replacement(self) -> None:
-        page = AsyncMock()
+        page = MagicMock()
         interceptor = NetworkInterceptor(make_config())
         interceptor.attach(page)
 

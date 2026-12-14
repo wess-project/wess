@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import threading
 import time
@@ -26,6 +27,14 @@ from wess.config.engine_models import RiskMapping
 from wess.config.loading import load_config, load_engine_config
 from wess.config.user_models import ScanConfig
 from wess.db.models import CveDatabase
+
+# Packaging tests are opt-in: a run does a docker build (minutes), so the
+# standard suite must not even collect them —
+# no skip entries, the file is simply absent from the run.  Removing the
+# ignore (WESS_PACKAGING_TESTS=1, what `make test-packaging` sets) collects
+# tests/test_packaging.py.
+if os.environ.get("WESS_PACKAGING_TESTS") != "1":
+    collect_ignore = ["test_packaging.py"]
 
 PAGES_DIR = Path(__file__).parent / "fixtures" / "pages"
 

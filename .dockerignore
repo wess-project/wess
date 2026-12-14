@@ -1,0 +1,15 @@
+# Build-context exclusions for packaging/Dockerfile — the image copies only
+# pyproject.toml, uv.lock and wess/, so everything else just slows the build.
+.git
+.github
+.pyre
+.pytest_cache
+.ruff_cache
+__pycache__
+coverage
+docs
+examples
+node_modules
+reports
+tests
+.venv

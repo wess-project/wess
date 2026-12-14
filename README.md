@@ -11,18 +11,24 @@ wess/
 ├── package.json            # npm: eslint, prettier
 ├── eslint.config.js        # ESLint flat config (JS source + tests)
 ├── .prettierrc.json        # Prettier config (printWidth 120, tabWidth 4)
+├── .dockerignore           # Build-context exclusions for packaging/Dockerfile
 ├── Makefile                # make test / lint / format / dead-code
 ├── PLAN.md                 # Full implementation plan (v0.0 → v0.5)
 ├── README.md
 │
 ├── docs/
-│   └── config.md           # Per-field configuration reference
+│   ├── config.md                  # Per-field configuration reference
+│   ├── cve-cache-maintenance.md   # CVE cache operations: scheduling, pacing, resume/fresh, recovery
+│   └── parallel-sync-scan.md      # sync-cache ‖ scan concurrency analysis and measurements
 │
 ├── examples/               # Self-contained scan demo — see "Try the bundled example"
 │   ├── serve.py            # Demo server: Jetty banner, /wp-admin route, cookie variants, jquery stub, posture child
 │   ├── index.html          # One section per risk_mapping finding type
 │   ├── sw.js               # Service worker with a value-tier canary (scanned by the SW probe)
 │   └── seed_cve_cache.py   # Optional: seed CVE-2025-1948 into the CVE cache (cve_match demo)
+│
+├── packaging/              # Docker image recipe
+│   └── Dockerfile          # Two-stage image: uv-frozen app + headless-shell Chromium, non-root
 │
 ├── wess/                   # Python package
 │   ├── __init__.py         # __version__
@@ -193,6 +199,7 @@ wess/
     ├── test_orchestrator.py # Scan orchestration helper tests (severity summary)
     ├── test_vuln.py        # VulnMatcher tests (header, path, CVE lookup, library matching)
     ├── test_walker.py      # Walker bridge tests (mocked page)
+    ├── test_packaging.py   # Docker image integration tests (opt-in, WESS_PACKAGING_TESTS=1)
     └── test_integration.py # Real Chromium tests: scan pipeline, report formats, CLI entry point (@pytest.mark.integration)
 ```
 
@@ -716,6 +723,10 @@ A `--fresh` full sync also replaces rows seeded by
 composite key — columns merge, never blank), so a demo seed never
 lingers in a properly synced cache.
 
+**Operations.** For scheduling, the NVD API key, freshness checks,
+backups, and recovery from a failed or stale sync, see
+[docs/cve-cache-maintenance.md](docs/cve-cache-maintenance.md).
+
 **Source traceability.** Every cached row records which feed(s) reported
 the CVE in a `source` column: `nvd`, `github-advisory`, `osv`, or a
 `+`-joined combination in feed order (`nvd+github-advisory`, `nvd+osv`,
@@ -1114,6 +1125,49 @@ Constraints enforced per field:
    severe finding wins, and confidence only breaks ties within one
    severity level (see [Output formats](#output-formats)).
 
+## Docker
+
+```bash
+make docker
+docker run --rm -it wess scan https://example.com --output-format html --output /work
+```
+
+The `-it` flags give the run a TTY, which is what enables the colored
+console output (rich disables ANSI codes when stdout is not a terminal).
+When capturing output instead — CI, pipes, redirects — add
+`-e FORCE_COLOR=1` to keep the colors.
+
+The image (`packaging/Dockerfile`, ~930 MB) is a two-stage build, tagged
+`wess:latest` and `wess:v<version>` — the version is read from
+`wess/__init__.py` (the project's single source of truth) and baked in as
+the `org.opencontainers.image.version` label.  The app is installed with
+`uv sync --frozen --no-dev` (no source tree, no dev group, no uv cache in
+the final stage) and runs as the unprivileged `wess` user (uid 10001).
+Size choices, all verified by the packaging tests:
+
+- **headless shell only** (`playwright install chromium --only-shell`): the
+  full Chromium tree (+700 MB) is not installed, so `--no-headless` is
+  unavailable in the image — headed mode needs a display the container lacks
+  anyway; the ffmpeg binary and locale packs the installer fetches alongside
+  the shell are deleted (wess records no video; the headless shell only
+  loads `en-US.pak`);
+- **system GL stack purged** (`libgl1-mesa-dri`, `libllvm15`, ~139 MB), with
+  the purge's orphaned dependencies autoremoved (~68 MB): the headless
+  shell renders through its bundled SwiftShader;
+- **the bundled node binary stripped** of its debug symbols (~33 MB);
+- apt lists are dropped in the same layer that installs them.
+
+Reports and the CVE cache live under the `wess` user's home — mount volumes
+to keep them across runs:
+
+```bash
+docker run --rm -it -v "$PWD/reports:/work" -v wess-cache:/home/wess/.wess \
+    wess scan https://example.com
+```
+
+`--offline` skips CVE feed lookups; for online scans, seed the cache first
+with `wess sync-cache` (see [docs/cve-cache-maintenance.md](docs/cve-cache-maintenance.md)).
+
 ## Running Tests
 
 ### All tests (Python + JavaScript)
@@ -1145,6 +1199,17 @@ uv run pytest tests/test_config.py -v
 ```bash
 node tests/node/secret_matcher.test.js
 ```
+
+### Packaging tests (Docker image)
+
+```bash
+make test-packaging
+```
+
+Builds the image and scans the fixture pages with it (findings, report
+output, image size cap).  Opt-in because the build takes minutes;
+equivalent to `WESS_PACKAGING_TESTS=1 uv run pytest tests/test_packaging.py -v`.
+Run single-process — under xdist each worker would build its own copy.
 
 ## Lint, Format & Type-Check
 
