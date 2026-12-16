@@ -23,7 +23,14 @@ from wess.config.user_models import ScanConfig
 from wess.core import orchestrator
 from wess.core.findings import Finding
 from wess.core.network import NetworkInterceptor
-from wess.core.orchestrator import _postprocess, _report_filename, _severity_summary, _write_report
+from wess.core.orchestrator import (
+    _postprocess,
+    _report_filename,
+    _severity_summary,
+    _summary_filename,
+    _summary_notes,
+    _write_report,
+)
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.storage.inventory import InventoryResult
 from wess.core.scanner.vuln import _Fingerprint
@@ -279,6 +286,23 @@ class TestReportFilename:
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-scan-report\." + fmt, name)
 
 
+class TestSummaryFilename:
+    def test_format_and_timestamp(self) -> None:
+        ts = datetime(2026, 12, 8, 14, 30, 45, tzinfo=UTC)
+        assert _summary_filename(ts) == "2026-12-08-14-30-45-scan-summary.txt"
+
+    def test_shares_the_report_stem(self) -> None:
+        # One scan writes its two files side by side: identical stem.
+        ts = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+        stem = _report_filename("csv", ts).removesuffix("-scan-report.csv")
+        assert _summary_filename(ts) == f"{stem}-scan-summary.txt"
+
+    def test_matches_the_integration_file_pattern(self) -> None:
+        # The same shape test_integration.py's file-output tests regex-pin.
+        name = _summary_filename(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}-scan-summary\.txt", name)
+
+
 class TestWriteReport:
     def test_writes_content_and_prints_path(self, tmp_path: Path) -> None:
         out_dir = tmp_path / "nested" / "reports"  # mkdir creates the parents
@@ -293,6 +317,53 @@ class TestWriteReport:
         blocker.write_text("not a directory")
         with pytest.raises(FileExistsError, match="File exists"):
             _write_report(blocker, "r.csv", "x", Console(record=True, file=None))
+
+    def test_custom_label_names_the_artifact(self, tmp_path: Path) -> None:
+        console = Console(record=True, file=None)
+        _write_report(tmp_path, "s.txt", "text", console, label="Summary written")
+        assert "Summary written" in console.export_text()
+        assert "Report written" not in console.export_text()
+
+
+class TestSummaryNotes:
+    """The executive summary's coverage notes: only the detectable blind
+    spot earns a line — an offline scan whose cache cannot supply CVE data
+    skipped every component-vulnerability lookup.  Online runs query the
+    live feeds and carry no note."""
+
+    def test_offline_without_cache_notes_the_skipped_lookups(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        config = make_cfg("https://example.com", **{"cli.scan.offline": True})
+        notes = _summary_notes(config, None)
+        assert len(notes) == 1
+        assert "CVE lookups were skipped" in notes[0]
+        # The note must carry the copy-pasteable populate command.
+        assert orchestrator.SYNC_CACHE_STEPS in notes[0]
+
+    def test_offline_with_zero_row_cache_notes_the_skipped_lookups(
+        self, make_cfg: Callable[..., ScanConfig], tmp_path: Path
+    ) -> None:
+        database = CveDatabase(tmp_path / "cve_cache.db")  # schema only, zero CVE rows
+        try:
+            config = make_cfg("https://example.com", **{"cli.scan.offline": True})
+            notes = _summary_notes(config, database)
+        finally:
+            database.close()
+        assert len(notes) == 1
+        assert "CVE lookups were skipped" in notes[0]
+
+    def test_offline_with_populated_cache_has_no_note(self, make_cfg: Callable[..., ScanConfig], tmp_path: Path) -> None:
+        database = CveDatabase(tmp_path / "cve_cache.db")
+        database.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd")])
+        try:
+            config = make_cfg("https://example.com", **{"cli.scan.offline": True})
+            notes = _summary_notes(config, database)
+        finally:
+            database.close()
+        assert notes == []
+
+    def test_online_scan_has_no_note_even_without_a_db(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        config = make_cfg("https://example.com")
+        assert _summary_notes(config, None) == []
 
 
 class TestPostprocessPersistenceElevation:

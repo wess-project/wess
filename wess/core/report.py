@@ -16,6 +16,12 @@ every format — an inventory, not a finding set.
 The human-facing renderers (console, HTML) show each finding's confidence
 score as a band label from the engine's ``confidence_bands`` table; the
 machine formats (CSV, JSON) carry the numeric score.
+
+The executive summary (:func:`render_summary`) is the plain-text brief
+written beside every report on every scan, whatever the selected format:
+a paste-ready stakeholder email body — verdict, per-class severity counts,
+top findings, exploitability, coverage notes, actions — that never
+carries value previews.
 """
 
 from __future__ import annotations
@@ -24,8 +30,11 @@ import csv
 import html as _html
 import io
 import json
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -33,7 +42,7 @@ from rich.console import Console
 
 from wess.config.vocabulary import OUTPUT_FORMATS
 from wess.core.cve import CveDetail
-from wess.core.findings import Finding, severity_rank
+from wess.core.findings import Finding, severity_rank, sort_findings
 from wess.core.report_assets import SCRIPT, STYLE, TEMPLATE
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
@@ -115,7 +124,7 @@ def _cve_summary_line(cve: CveDetail) -> str:
     return "  ·  ".join(parts)
 
 
-def _split_posture(findings: list[Finding | PostureFinding]) -> tuple[list[Finding], list[PostureFinding]]:
+def _split_posture(findings: Sequence[Finding | PostureFinding]) -> tuple[list[Finding], list[PostureFinding]]:
     """Partition findings into ``(regular, posture)``.
 
     Posture observations (:class:`PostureFinding`) are deterministic API
@@ -126,6 +135,22 @@ def _split_posture(findings: list[Finding | PostureFinding]) -> tuple[list[Findi
     posture = [f for f in findings if isinstance(f, PostureFinding)]
     rest = [f for f in findings if not isinstance(f, PostureFinding)]
     return rest, posture
+
+
+def _severity_summary(findings: list[Finding]) -> str:
+    """Build a short per-severity count string, e.g. ``2 critical, 1 high``.
+
+    Severities appear in ranking order (most severe first); an empty list
+    reads ``no findings``.  The orchestrator's closing console line and the
+    executive summary's verdict line share this one counts vocabulary.
+    """
+    if not findings:
+        return "no findings"
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f.severity] = counts.get(f.severity, 0) + 1
+    parts = [f"{counts[s]} {s}" for s in sorted(counts, key=severity_rank)]
+    return ", ".join(parts)
 
 
 def confidence_label(confidence: float, bands: Mapping[str, float]) -> str:
@@ -648,6 +673,289 @@ def render_html(
 
 
 # ---------------------------------------------------------------------------
+# Executive summary (plain text — written beside every report)
+# ---------------------------------------------------------------------------
+
+#: The Components class label: the only class whose action adapts to who
+#: controls the affected asset (see :func:`_summary_components_action`).
+_SUMMARY_COMPONENTS_CLASS = "Components"
+
+#: The summary's finding classes, in column order: every regular finding
+#: lands in exactly one named class, and anything the classifier does not
+#: know lands in ``Other`` rather than being silently misfiled.  The
+#: placeholder type is lifted out before classification — demoted examples
+#: are footnoted, never counted in the verdict.
+_SUMMARY_CLASSES: tuple[tuple[str, frozenset[str]], ...] = (
+    ("Secrets", frozenset({"secret_value", "secret_key", "storage_secret", "url_secret"})),
+    (_SUMMARY_COMPONENTS_CLASS, frozenset({"cve_match", "vuln_path", "vuln_header"})),
+    (
+        "Browser",
+        frozenset(
+            {
+                "cookie_flags",
+                "service_worker",
+                "push_subscription",
+                "storage_quota",
+                "token_analysis",
+                "beacon_exposure",
+                "cross_tab_leak",
+                "wildcard_postmessage",
+            }
+        ),
+    ),
+)
+_SUMMARY_OTHER_CLASS = "Other"
+
+#: The placeholder finding type: excluded from the verdict, the counts and
+#: the top findings, reported as a single footnote line instead.
+_SUMMARY_PLACEHOLDER_TYPE = "secret_placeholder"
+
+#: The Components-class action for findings the reader can patch: the
+#: first-party baseline, named so :func:`_summary_components_action` can
+#: return it without depending on the tuple's order.
+_SUMMARY_COMPONENTS_FIRST_PARTY = "Patch or upgrade the affected components; the fixed versions are in the full report."
+
+#: The Components-class action's ownership-aware variants: a patch is only
+#: actionable when the reader ships the component.  Mixed ownership names
+#: both halves; an all-third-party class hands the fix to the vendor.
+_SUMMARY_COMPONENTS_MIXED = (
+    "Patch or upgrade the components you control. For the assets loaded from "
+    "other domains, update the referenced version, self-host a patched copy, "
+    "or remove the asset — the fixed versions are in the full report."
+)
+_SUMMARY_COMPONENTS_THIRD_PARTY = (
+    "The affected components are loaded from other domains — the patch is the "
+    "vendor's to ship: update the referenced version, self-host a patched copy, "
+    "or remove the asset; the fixed versions are in the full report."
+)
+
+#: The remediation hint per class (same order as :data:`_SUMMARY_CLASSES`),
+#: plus the fallback for the ``Other`` class.  A hint earns its line only
+#: when its class holds at least one counted finding; the Components entry
+#: is the first-party baseline, swapped for an ownership-aware variant when
+#: the class's findings include assets loaded from other domains.
+_SUMMARY_CLASS_ACTIONS: tuple[str, ...] = (
+    "Rotate or revoke the exposed credentials, then audit their usage.",
+    _SUMMARY_COMPONENTS_FIRST_PARTY,
+    "Review the target's browser storage, service worker and postMessage usage.",
+)
+_SUMMARY_OTHER_ACTION = "Review the findings the summary could not classify, listed in the full report."
+
+#: The summary's wrap width: plain text pasted into an email body stays
+#: readable in every client at 78 columns.
+_SUMMARY_WIDTH = 78
+
+#: How many findings the top-findings section shows.
+_SUMMARY_TOP_N = 5
+
+
+def _summary_class(finding_type: str) -> str:
+    """The summary class *finding_type* belongs to (``Other`` when unknown)."""
+    for label, types in _SUMMARY_CLASSES:
+        if finding_type in types:
+            return label
+    return _SUMMARY_OTHER_CLASS
+
+
+def _summary_table(counted: list[Finding]) -> list[str]:
+    """The per-class severity counts matrix: header, one row per severity
+    that holds findings (ranking order), and a Total row.  Placeholder
+    findings never reach this — the caller lifts them out — so every
+    number here is actionable."""
+    columns = [label for label, _ in _SUMMARY_CLASSES] + [_SUMMARY_OTHER_CLASS, "Total"]
+    rows: dict[str, dict[str, int]] = {}
+    for f in counted:
+        row = rows.setdefault(f.severity, dict.fromkeys(columns, 0))
+        row[_summary_class(f.finding_type)] += 1
+        row["Total"] += 1
+    widths = [max(len(column) + 2, 4) for column in columns]
+    lines = ["COUNTS", " " * 10 + "".join(column.rjust(width) for column, width in zip(columns, widths, strict=True))]
+    totals = {column: sum(row[column] for row in rows.values()) for column in columns}
+    for severity, row in sorted(rows.items(), key=lambda kv: severity_rank(kv[0])):
+        lines.append(
+            f"{severity:<10}" + "".join(str(row[column]).rjust(width) for column, width in zip(columns, widths, strict=True))
+        )
+    lines.append(
+        f"{'Total':<10}" + "".join(str(totals[column]).rjust(width) for column, width in zip(columns, widths, strict=True))
+    )
+    return lines
+
+
+def _summary_components_action(total: int, third_party: int) -> str:
+    """The Components-class action, chosen by who controls the assets.
+
+    A patch is only actionable when the reader ships the component:
+    first-party-only keeps the plain patch-and-upgrade, mixed ownership
+    names both halves, and an all-third-party class hands the fix to the
+    vendor — update the version referenced, self-host a patched copy, or
+    remove the asset.
+    """
+    if third_party == total:
+        return _SUMMARY_COMPONENTS_THIRD_PARTY
+    if third_party:
+        return _SUMMARY_COMPONENTS_MIXED
+    return _SUMMARY_COMPONENTS_FIRST_PARTY
+
+
+def _highest_epss(findings: list[Finding]) -> CveDetail | None:
+    """The CVE detail with the highest EPSS score among *findings* —
+    ``None`` when no finding carries CVE provenance with a score."""
+    best: CveDetail | None = None
+    for f in findings:
+        if f.cve is None or f.cve.epss_score is None:
+            continue
+        if best is None or f.cve.epss_score > (best.epss_score or 0.0):
+            best = f.cve
+    return best
+
+
+def render_summary(
+    findings: Sequence[Finding | PostureFinding],
+    *,
+    url: str,
+    timestamp: datetime,
+    report_path: Path | None,
+    bands: Mapping[str, float],
+    notes: Sequence[str] = (),
+) -> str:
+    """Render the plain-text executive summary written beside every report.
+
+    The stakeholder-facing counterpart of the full report: a verdict line,
+    the per-class severity counts matrix, the top findings in plain language
+    (severity-dominant order, capped at five), the highest EPSS score among
+    the CVE matches, the scan's coverage notes, a posture count, and the
+    remediation actions the finding classes imply (the Components action
+    names the vendor when the affected assets are loaded from other
+    domains) — all hard-wrapped to 78 columns so the text pastes cleanly
+    into an email body.
+
+    Deliberately excluded: value previews (the summary names *where* a
+    secret was exposed, never a fragment of it), matched patterns, and
+    placeholder findings (a single footnote line counts them instead).
+
+    *report_path* is the full report's file path, or ``None`` when the run
+    rendered to the console; the summary points at it either way, and the
+    placeholder footnote — when present — comes last, under the pointer.
+    *notes* are the scan's coverage blind spots (the orchestrator's
+    offline-cache note today).  *bands* feeds the confidence labels the
+    console and HTML reports show.  The text always ends with a newline.
+    """
+    rest, posture = _split_posture(findings)
+    placeholders = [f for f in rest if f.finding_type == _SUMMARY_PLACEHOLDER_TYPE]
+    counted = [f for f in rest if f.finding_type != _SUMMARY_PLACEHOLDER_TYPE]
+
+    lines = ["WESS EXECUTIVE SUMMARY"]
+    lines.extend(textwrap.wrap(f"Target: {url}", width=_SUMMARY_WIDTH, subsequent_indent=" " * len("Target: ")))
+    lines.append("Scan:   " + timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"))
+
+    if counted:
+        lines += ["", f"VERDICT: {len(counted)} finding(s) — {_severity_summary(counted)}"]
+    else:
+        lines += ["", "VERDICT: no findings"]
+        lines += [
+            "",
+            textwrap.fill(
+                "No security findings were detected. A clean summary is not a clean bill of "
+                "health: verify the scan covered the target — reachability, authenticated "
+                "areas and disabled surfaces can all hide findings.",
+                width=_SUMMARY_WIDTH,
+            ),
+        ]
+
+    if counted:
+        lines += ["", *_summary_table(counted)]
+
+        ordered = list(counted)
+        sort_findings(ordered)
+        top = ordered[:_SUMMARY_TOP_N]
+        heading = (
+            "TOP FINDINGS" if len(ordered) <= _SUMMARY_TOP_N else f"TOP FINDINGS (showing {_SUMMARY_TOP_N} of {len(ordered)})"
+        )
+        lines += ["", heading]
+        for i, f in enumerate(top, 1):
+            lines.extend(
+                textwrap.wrap(
+                    f"{i}. [{f.severity.upper()}] {f.finding_type} at {f.location}",
+                    width=_SUMMARY_WIDTH,
+                    subsequent_indent="   ",
+                )
+            )
+            detail = f.detail + (" (third-party domain)" if f.third_party else "")
+            lines.extend(
+                textwrap.wrap(
+                    f"   {detail} (confidence {confidence_label(f.confidence, bands)})",
+                    width=_SUMMARY_WIDTH,
+                    subsequent_indent="   ",
+                )
+            )
+
+        best_cve = _highest_epss(counted)
+        if best_cve is not None and best_cve.epss_score is not None:
+            line = f"EXPLOITABILITY: highest EPSS {best_cve.epss_score:.2%} — {best_cve.cve_id}"
+            if best_cve.fixed_version:
+                line += f" (fixed in {best_cve.fixed_version})"
+            lines += ["", textwrap.fill(line, width=_SUMMARY_WIDTH, subsequent_indent=" " * len("EXPLOITABILITY: "))]
+
+    if notes:
+        lines += ["", "COVERAGE NOTES"]
+        for note in notes:
+            lines.extend(textwrap.wrap(f"- {note}", width=_SUMMARY_WIDTH, subsequent_indent="  "))
+
+    if posture:
+        lines += [
+            "",
+            textwrap.fill(
+                f"POSTURE: {len(posture)} informational observation(s) — deterministic API state, not "
+                "vulnerabilities; the full report lists them.",
+                width=_SUMMARY_WIDTH,
+            ),
+        ]
+
+    class_counts: dict[str, int] = {}
+    third_party_counts: dict[str, int] = {}
+    for f in counted:
+        label = _summary_class(f.finding_type)
+        class_counts[label] = class_counts.get(label, 0) + 1
+        if f.third_party:
+            third_party_counts[label] = third_party_counts.get(label, 0) + 1
+    actions: list[str] = []
+    for (label, _), hint in zip(_SUMMARY_CLASSES, _SUMMARY_CLASS_ACTIONS, strict=True):
+        count = class_counts.get(label, 0)
+        if not count:
+            continue
+        if label == _SUMMARY_COMPONENTS_CLASS:
+            actions.append(_summary_components_action(count, third_party_counts.get(label, 0)))
+        else:
+            actions.append(hint)
+    if class_counts.get(_SUMMARY_OTHER_CLASS):
+        actions.append(_SUMMARY_OTHER_ACTION)
+    if actions:
+        lines += ["", "ACTIONS"]
+        for i, action in enumerate(actions, 1):
+            lines.extend(textwrap.wrap(f"{i}. {action}", width=_SUMMARY_WIDTH, subsequent_indent="   "))
+
+    lines += [""]
+    if report_path is None:
+        lines.append("Full report: console output (no report file for this scan)")
+    else:
+        lines.extend(
+            textwrap.wrap(f"Full report: {report_path}", width=_SUMMARY_WIDTH, subsequent_indent=" " * len("Full report: "))
+        )
+    if counted and placeholders:
+        # The exclusion footnote is a postscript: it comes last, under the
+        # pointer, not inside the counts body.
+        lines += [
+            "",
+            textwrap.fill(
+                f"Note: {len(placeholders)} placeholder/example value(s) detected and excluded from "
+                "the counts above — demoted, not actionable (see the full report).",
+                width=_SUMMARY_WIDTH,
+            ),
+        ]
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
 
@@ -689,4 +997,4 @@ def render_report(
     raise ValueError(f"unknown output format: {output_format!r}; known formats: {', '.join(OUTPUT_FORMATS)}")
 
 
-__all__ = ["confidence_label", "render_console", "render_csv", "render_html", "render_json", "render_report"]
+__all__ = ["confidence_label", "render_console", "render_csv", "render_html", "render_json", "render_report", "render_summary"]

@@ -56,11 +56,10 @@ from wess.core.findings import (
     Finding,
     drop_below_severity,
     drop_low_confidence,
-    severity_rank,
     sort_findings,
 )
 from wess.core.network import NetworkInterceptor
-from wess.core.report import render_report
+from wess.core.report import _severity_summary, render_report, render_summary
 from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.libraries import Library, identify_libraries
 from wess.core.scanner.library_signatures import evaluate_library_probe
@@ -108,23 +107,26 @@ def _report_filename(output_format: str, timestamp: datetime) -> str:
     return f"{timestamp.strftime('%Y-%m-%d-%H-%M-%S')}-scan-report.{output_format}"
 
 
-def _severity_summary(findings: list[Finding]) -> str:
-    """Build a short per-severity count string, e.g. ``2 critical, 1 high``."""
-    if not findings:
-        return "no findings"
-    counts: dict[str, int] = {}
-    for f in findings:
-        counts[f.severity] = counts.get(f.severity, 0) + 1
-    parts = [f"{counts[s]} {s}" for s in sorted(counts, key=severity_rank)]
-    return ", ".join(parts)
+def _summary_filename(timestamp: datetime) -> str:
+    """Build the executive-summary filename: ``<timestamp>-scan-summary.txt``.
+
+    Shares the report's timestamp stem, so one scan's report file and
+    summary file sit side by side in the output directory.
+    """
+    return f"{timestamp.strftime('%Y-%m-%d-%H-%M-%S')}-scan-summary.txt"
 
 
-def _write_report(output_dir: Path, filename: str, content: str, console: Console) -> Path:
-    """Write rendered report to *output_dir* and return the file path."""
+def _write_report(output_dir: Path, filename: str, content: str, console: Console, label: str = "Report written") -> Path:
+    """Write rendered report to *output_dir* and return the file path.
+
+    *label* names the artifact on the console's confirmation line —
+    ``Report written`` for the scan report, ``Summary written`` for the
+    executive summary written beside it.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / filename
     path.write_text(content, encoding="utf-8")
-    console.print(f"\n  [green]✓[/green] Report written: [cyan]{path}[/cyan]")
+    console.print(f"\n  [green]✓[/green] {label}: [cyan]{path}[/cyan]")
     return path
 
 
@@ -161,6 +163,23 @@ def _open_offline_cve_db(engine: EngineConfig, console: Console) -> CveDatabase 
     elif cve_db.count_cves() == 0:
         _warn_offline_cve_cache(console, engine.cache.db_path, "is empty")
     return cve_db
+
+
+def _summary_notes(config: ScanConfig, cve_db: CveDatabase | None) -> list[str]:
+    """Coverage notes for the executive summary: what the scan could not see.
+
+    An offline scan whose cache cannot supply CVE data skipped every
+    component-vulnerability lookup; the summary says so in as many words —
+    a finding-free report from such a run is not a clean bill of health.
+    Online scans query the live feeds, so they carry no note.
+    """
+    notes: list[str] = []
+    if config.cli.scan.offline and (cve_db is None or cve_db.count_cves() == 0):
+        notes.append(
+            "CVE lookups were skipped: the local cache is empty or missing, so component "
+            f"vulnerabilities were not assessed. Populate the cache with: {SYNC_CACHE_STEPS}"
+        )
+    return notes
 
 
 class _SurfaceStage(NamedTuple):
@@ -543,6 +562,12 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     prints to *console*; "csv", "json", "html" write a report file named
     ``<timestamp>-scan-report.<format>`` into ``config.output_dir``.
 
+    Every scan also writes the plain-text executive summary —
+    ``<timestamp>-scan-summary.txt`` into ``config.output_dir``, sharing
+    the report file's timestamp stem (a console run gets the summary file
+    too) — and prints its path: a paste-ready stakeholder brief — verdict,
+    counts, top findings, actions — with a pointer to the full report.
+
     ``config.cli.scan.min_confidence`` names the engine confidence band whose
     floor filters the report; a label the engine's table does not define
     fails fast (exit 2) before the scan starts.  ``config.cli.scan.min_severity``
@@ -650,6 +675,11 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                 await stage.run(ctx)
 
             phase = "report rendering"
+            # One timestamp for the run: the report file and the executive
+            # summary file share its stem, so a scan's two files sit side by
+            # side in the output directory.
+            timestamp = datetime.now(UTC)
+            report_path: Path | None = None
             if output_format == "console":
                 render_report(
                     [*ctx.findings, *ctx.posture_findings],
@@ -669,8 +699,21 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
                     bands=engine.confidence_bands,
                 )
                 if rendered is not None:
-                    filename = _report_filename(output_format, datetime.now(UTC))
-                    _write_report(config.output_dir, filename, rendered, console)
+                    filename = _report_filename(output_format, timestamp)
+                    report_path = _write_report(config.output_dir, filename, rendered, console)
+
+            # The executive summary: plain text on every scan — whatever the
+            # output format — beside the report, its path printed for the
+            # operator to copy into a stakeholder email.
+            summary = render_summary(
+                [*ctx.findings, *ctx.posture_findings],
+                url=url,
+                timestamp=timestamp,
+                report_path=report_path,
+                bands=engine.confidence_bands,
+                notes=_summary_notes(config, cve_db),
+            )
+            _write_report(config.output_dir, _summary_filename(timestamp), summary, console, label="Summary written")
 
             console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(ctx.findings)}")
             return 0

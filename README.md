@@ -62,7 +62,7 @@ wess/
 │   │   ├── locations.py    # The location grammar: URL/beacon/@origin shapes, durable-bucket prefixes, origin_of/with_origin
 │   │   ├── network.py      # Passive network capture (v0.2: request/response records)
 │   │   ├── orchestrator.py # run_scan: ordered stage pipeline (ScanContext + STAGES) — capture → walk → match → libraries → storage → posture → filters → report
-│   │   ├── report.py       # Output format renderers (console, csv, json, html)
+│   │   ├── report.py       # Output format renderers (console, csv, json, html) + the plain-text executive summary renderer
 │   │   ├── report_assets.py # HTML report static assets: STYLE/SCRIPT/TEMPLATE read from the sibling files
 │   │   ├── report_script.js # HTML report table controls: sorting + filtering (self-contained, no deps)
 │   │   ├── report_style.css # HTML report page styling
@@ -426,13 +426,15 @@ Wess scanning https://example.com
       value: AKIAIOSFODNN7EXAMPLE
       risk: A credential-bearing key name was exposed in the page's JS object graph, revealing that the application stores or transmits secrets in the client.
 
+  ✓ Summary written: reports/2026-05-14-09-15-32-scan-summary.txt
+
 Scan complete — 1 high, 1 medium
 ```
 
 | Option | Description |
 |---|---|
 | `--config PATH` | Path to a YAML config file (overrides `wess/config/default.yaml`) |
-| `--output DIR` | Report output directory (default: `./reports`) |
+| `--output DIR` | Report output directory (default: `./reports`) — every scan writes its executive summary file here, whatever the output format |
 | `--headless` / `--no-headless` | Run browser headless (default: headless) |
 | `--timeout SECS` | Page load timeout (default: 30) |
 | `--max-depth N` | Max JS object graph depth (default: 8) |
@@ -594,6 +596,33 @@ sentence as its empty-state paragraph — the paragraph appears only when
 the inventory is empty too, since a collected inventory gives the page
 its own section.  `csv` and `json` simply emit the header row and the
 empty `findings`/`postureFindings` arrays.
+
+### Executive summary
+
+Every scan also writes a plain-text executive summary —
+`<timestamp>-scan-summary.txt` into the output directory, sharing the
+report file's timestamp stem — whatever the selected output format
+(console runs get the summary file too), and prints its path on the
+console.  It is a paste-ready stakeholder email body, hard-wrapped to 78
+columns:
+
+- the verdict line — finding count and per-severity totals;
+- a severity × class counts matrix (Secrets / Components / Browser, plus
+  Other for anything unclassified);
+- the top findings — at most five, severity-dominant order — in plain
+  language: never a value preview, never a matched pattern;
+- an exploitability line when any finding carries a CVE with an EPSS
+  score (the highest, with the fixed version when known);
+- coverage notes when the scan could not see everything (an offline scan
+  with an empty or missing CVE cache says so);
+- the informational posture-finding count, and the remediation actions
+  the finding classes imply — the Components hint names the vendor when
+  the affected assets are loaded from other domains;
+- a pointer to the full report.
+
+Placeholder/example values are footnoted at the very end — excluded,
+never counted in the verdict.  A clean scan renders `VERDICT: no findings`
+with the caveat that a clean summary is not a clean bill of health.
 
 ### Risk mapping
 

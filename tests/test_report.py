@@ -6,6 +6,9 @@ import csv
 import io
 import json
 import re
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,6 +27,7 @@ from wess.core.report import (
     render_html,
     render_json,
     render_report,
+    render_summary,
 )
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.posture import PostureFinding
@@ -821,3 +825,265 @@ class TestValuePreviewEdge:
         text = console.export_text()
         assert "value:" not in text
         assert "risk:" in text
+
+
+class TestRenderSummary:
+    """The plain-text executive summary: a paste-ready stakeholder brief.
+
+    Pinned contracts: the verdict wording and the counts vocabulary it
+    shares with the console's closing line, the per-class severity matrix
+    geometry, the placeholder lift-out, the five-finding cap in
+    severity-dominant order, the EPSS highlight, coverage notes, the
+    posture count, per-class actions, the report pointer, the 78-column
+    wrap — and above all that value previews never appear.
+    """
+
+    TS = datetime(2026, 5, 14, 9, 15, 32, tzinfo=UTC)
+
+    #: The counts matrix column widths — ``max(len(label) + 2, 4)`` per
+    #: column, mirroring the renderer's layout for
+    #: (Secrets, Components, Browser, Other, Total).
+    _WIDTHS = (9, 12, 9, 7, 7)
+
+    @classmethod
+    def _render(cls, findings: Sequence[Finding | PostureFinding], **overrides: Any) -> str:
+        kwargs: dict[str, Any] = {
+            "url": "https://example.com",
+            "timestamp": cls.TS,
+            "report_path": Path("/out/2026-05-14-09-15-32-scan-report.csv"),
+            "bands": BANDS,
+        }
+        kwargs.update(overrides)
+        return render_summary(findings, **kwargs)
+
+    @classmethod
+    def _cell(cls, line: str, col: int) -> str:
+        """One counts-matrix cell, located by the pinned column geometry."""
+        start = 10 + sum(cls._WIDTHS[:col])
+        return line[start : start + cls._WIDTHS[col]].strip()
+
+    def test_header_shows_target_and_utc_scan_time(self) -> None:
+        lines = self._render([]).splitlines()
+        assert lines[0] == "WESS EXECUTIVE SUMMARY"
+        assert lines[1] == "Target: https://example.com"
+        assert "Scan:   2026-05-14 09:15 UTC" in self._render([])
+
+    def test_scan_time_normalizes_to_utc(self) -> None:
+        tz = timezone(timedelta(hours=5))
+        summary = self._render([], timestamp=datetime(2026, 5, 14, 14, 15, 32, tzinfo=tz))
+        assert "Scan:   2026-05-14 09:15 UTC" in summary
+
+    def test_verdict_counts_and_share_the_console_vocabulary(self) -> None:
+        summary = self._render([make_finding(severity="critical"), make_finding(severity="high")])
+        assert "VERDICT: 2 finding(s) — 1 critical, 1 high" in summary
+
+    def test_posture_findings_do_not_count_toward_the_verdict(self) -> None:
+        summary = self._render([make_finding(), make_posture_finding(), make_posture_finding()])
+        assert "VERDICT: 1 finding(s)" in summary
+        assert "POSTURE: 2 informational observation(s)" in summary
+
+    def test_counts_matrix_cells_and_totals(self) -> None:
+        findings = [
+            make_finding(finding_type="secret_value", severity="critical"),
+            make_finding(finding_type="cve_match", severity="high"),
+            make_finding(finding_type="cookie_flags", severity="low"),
+            make_finding(finding_type="secret_value", severity="low"),
+        ]
+        lines = self._render(findings).splitlines()
+        ci = lines.index("COUNTS")
+        header = lines[ci + 1]
+        assert header.lstrip().endswith("Total")
+        for column in ("Secrets", "Components", "Browser", "Other"):
+            assert column in header
+        crit = next(ln for ln in lines if ln.startswith("critical"))
+        low = next(ln for ln in lines if ln.startswith("low"))
+        total = next(ln for ln in lines if ln.startswith("Total"))
+        assert self._cell(crit, 0) == "1"
+        assert self._cell(crit, 1) == "0"
+        assert self._cell(crit, 4) == "1"
+        assert self._cell(low, 0) == "1"
+        assert self._cell(low, 2) == "1"
+        assert self._cell(low, 4) == "2"
+        assert self._cell(total, 0) == "2"
+        assert self._cell(total, 3) == "0"
+        assert self._cell(total, 4) == "4"
+
+    def test_unknown_finding_type_lands_in_other_with_its_own_action(self) -> None:
+        summary = self._render([make_finding(finding_type="brand_new_type", severity="medium")])
+        total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
+        assert self._cell(total, 3) == "1"
+        assert "Review the findings the summary could not classify" in summary
+
+    def test_placeholder_findings_are_footnoted_not_counted(self) -> None:
+        summary = self._render(
+            [
+                make_finding(finding_type="secret_value", severity="high"),
+                make_finding(finding_type="secret_placeholder", severity="medium"),
+            ]
+        )
+        assert "VERDICT: 1 finding(s) — 1 high" in summary
+        assert "1 placeholder/example value(s) detected and excluded" in summary
+        total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
+        # The grand total counts the real finding only.
+        assert self._cell(total, 4) == "1"
+        # The footnote is a postscript: it comes last, under the pointer.
+        assert summary.index("Note: 1 placeholder") > summary.index("Full report:")
+
+    def test_top_findings_capped_and_ordered_by_severity_then_confidence(self) -> None:
+        findings = [
+            make_finding(severity="high", confidence=0.5, location="loc.a"),
+            make_finding(severity="high", confidence=0.95, location="loc.b"),
+            make_finding(severity="critical", location="loc.c"),
+            make_finding(severity="medium", location="loc.d"),
+            make_finding(severity="medium", confidence=0.6, location="loc.e"),
+            make_finding(severity="low", location="loc.f"),
+            make_finding(severity="low", confidence=0.55, location="loc.g"),
+        ]
+        summary = self._render(findings)
+        assert "TOP FINDINGS (showing 5 of 7)" in summary
+        numbered = [ln for ln in summary.splitlines() if re.match(r"^\d+\. \[", ln)]
+        assert len(numbered) == 5
+        # Severity-dominant order, confidence as the tie-break; the two
+        # low-severity findings fall off the cap.
+        assert [ln.split(" at ")[1] for ln in numbered] == ["loc.c", "loc.b", "loc.a", "loc.d", "loc.e"]
+
+    def test_top_findings_heading_without_the_cap(self) -> None:
+        summary = self._render([make_finding()])
+        assert "\nTOP FINDINGS\n" in summary
+
+    def test_value_previews_never_appear(self) -> None:
+        summary = self._render([make_finding(value_preview="AKIAIOSFODNN7EXAMPLE")])
+        assert "AKIAIOSFODNN7EXAMPLE" not in summary
+        # The matched pattern stays out too — but the finding is still
+        # named: where it lives and what kind it is.
+        assert r"AKIA[A-Z0-9]{16}" not in summary
+        assert "window.apiKey" in summary
+        assert "Matched pattern: AWS Access Key" in summary
+
+    def test_third_party_findings_are_marked(self) -> None:
+        summary = self._render([make_finding(location="cdn.example.com/lib.js", third_party=True)])
+        assert "(third-party domain)" in summary
+
+    def test_epss_highlight_with_fixed_version(self) -> None:
+        summary = self._render([make_finding(finding_type="cve_match", cve=make_cve())])
+        assert "EXPLOITABILITY: highest EPSS 0.68% — CVE-2024-0099 (fixed in 2.4.50)" in summary
+
+    def test_epss_highlight_omits_the_fixed_version_when_unknown(self) -> None:
+        summary = self._render([make_finding(finding_type="cve_match", cve=make_cve(fixed_version=None))])
+        assert "EXPLOITABILITY: highest EPSS 0.68% — CVE-2024-0099\n" in summary
+        assert "(fixed in" not in summary
+
+    def test_epss_highlight_picks_the_highest_score(self) -> None:
+        summary = self._render(
+            [
+                make_finding(finding_type="cve_match", cve=make_cve(epss_score=0.001)),
+                make_finding(finding_type="cve_match", cve=make_cve(cve_id="CVE-2024-7777", epss_score=0.91)),
+            ]
+        )
+        assert "91.00% — CVE-2024-7777" in summary
+        assert "CVE-2024-0099" not in summary
+
+    def test_epss_line_absent_without_cve_data(self) -> None:
+        summary = self._render([make_finding()])
+        assert "EXPLOITABILITY" not in summary
+
+    def test_coverage_notes_render_as_a_bulleted_section(self) -> None:
+        note = "CVE lookups were skipped: the local cache is empty or missing."
+        summary = self._render([], notes=[note])
+        assert "COVERAGE NOTES" in summary
+        assert f"- {note}" in summary
+
+    def test_actions_follow_the_classes_present(self) -> None:
+        summary = self._render([make_finding(finding_type="secret_value")])
+        assert "ACTIONS" in summary
+        assert "1. Rotate or revoke the exposed credentials" in summary
+        assert "Patch or upgrade" not in summary
+        assert "browser storage" not in summary
+
+    def test_actions_are_renumbered_across_classes(self) -> None:
+        summary = self._render(
+            [
+                make_finding(finding_type="cve_match"),
+                make_finding(finding_type="secret_key"),
+            ]
+        )
+        lines = summary.splitlines()
+        ai = lines.index("ACTIONS")
+        actions = [ln for ln in lines[ai:] if re.match(r"^\d+\. ", ln)]
+        assert len(actions) == 2
+        # Secrets leads the class order, so its hint is action 1.
+        assert actions[0].startswith("1. Rotate or revoke")
+        assert actions[1].startswith("2. Patch or upgrade")
+
+    def test_components_action_names_both_halves_when_mixed_ownership(self) -> None:
+        summary = self._render(
+            [
+                make_finding(finding_type="cve_match"),  # first-party
+                make_finding(finding_type="vuln_header", third_party=True),
+            ]
+        )
+        normalized = " ".join(summary.split())
+        assert "Patch or upgrade the components you control." in normalized
+        assert "the patch is the vendor's to ship" not in normalized
+
+    def test_components_action_hands_the_fix_to_the_vendor_when_all_third_party(self) -> None:
+        summary = self._render(
+            [
+                make_finding(finding_type="cve_match", severity="high", third_party=True),
+                make_finding(finding_type="vuln_header", third_party=True),
+            ]
+        )
+        normalized = " ".join(summary.split())
+        assert "The affected components are loaded from other domains" in normalized
+        assert "the patch is the vendor's to ship" in normalized
+        assert "components you control" not in normalized
+
+    def test_other_classes_keep_ownership_neutral_hints(self) -> None:
+        # A third-party secret does not change its class's hint: rotating
+        # your credential is the action wherever it was seen.
+        summary = self._render([make_finding(finding_type="secret_value", third_party=True)])
+        assert "Rotate or revoke the exposed credentials" in summary
+        assert "vendor's to ship" not in summary
+
+    def test_pointer_line_points_at_the_report_file(self) -> None:
+        summary = self._render([])
+        assert summary.rstrip().endswith("Full report: /out/2026-05-14-09-15-32-scan-report.csv")
+
+    def test_console_run_points_at_the_console_output(self) -> None:
+        summary = self._render([], report_path=None)
+        assert summary.rstrip().endswith("Full report: console output (no report file for this scan)")
+
+    def test_clean_scan_shape(self) -> None:
+        summary = self._render([make_posture_finding()])
+        assert "VERDICT: no findings" in summary
+        # The caveat wraps at 78 columns: match on whitespace-normalized text.
+        assert "A clean summary is not a clean bill of health" in " ".join(summary.split())
+        assert "COUNTS" not in summary
+        assert "TOP FINDINGS" not in summary
+        assert "ACTIONS" not in summary
+        assert "EXPLOITABILITY" not in summary
+
+    def test_every_line_fits_the_seventy_eight_column_wrap(self) -> None:
+        findings = [
+            make_finding(
+                severity="critical",
+                location="https://target.example.com/very/long/path/to/a/deeply/nested/resource.html",
+                detail="Matched pattern: a very long secret pattern description that has to wrap across lines",
+                value_preview="SUPERSECRETVWXYZ123456",
+                third_party=True,
+            ),
+            make_finding(finding_type="cve_match", severity="high", cve=make_cve()),
+            make_finding(finding_type="cookie_flags", severity="medium", location="document.cookie"),
+            make_finding(finding_type="secret_placeholder", severity="low"),
+        ]
+        summary = self._render(
+            findings,
+            url="https://an-extremely-long-target-hostname.example.internal.corp/app",
+            report_path=Path("/some/very/long/output/directory/2026-05-14-09-15-32-scan-report.html"),
+            notes=[
+                "CVE lookups were skipped: the local cache is empty or missing, so component vulnerabilities were not assessed."
+            ],
+        )
+        long_lines = [ln for ln in summary.splitlines() if len(ln) > 80]
+        assert long_lines == []
+        assert summary.endswith("\n")

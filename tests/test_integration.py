@@ -545,7 +545,7 @@ class TestReportFileOutput:
         assert "<script src" not in content.lower()
         assert "AKIA[A-Z0-9]" not in content
 
-    async def test_console_writes_no_file(
+    async def test_console_writes_summary_but_no_report_file(
         self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
     ) -> None:
         cfg = make_cfg(
@@ -556,8 +556,40 @@ class TestReportFileOutput:
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 0
-        # No report file should be created
-        assert not (tmp_path / "reports").exists() or not list((tmp_path / "reports").glob("*"))
+        # The console renders to the terminal — but every scan also writes
+        # its executive summary file: exactly one summary, no report file.
+        written = list((tmp_path / "reports").glob("*"))
+        assert [p for p in written if p.name.endswith("-scan-summary.txt")] != []
+        assert [p for p in written if "-scan-report." in p.name] == []
+        assert "Summary written" in console.export_text()
+
+    async def test_summary_written_alongside_report(
+        self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/secret.html",
+            output_format="csv",
+            output_dir=tmp_path / "reports",
+        )
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0
+        reports = list((tmp_path / "reports").glob("*-scan-report.csv"))
+        summaries = list((tmp_path / "reports").glob("*-scan-summary.txt"))
+        assert len(reports) == 1
+        assert len(summaries) == 1
+        # One scan, one timestamp stem: the two files sit side by side.
+        stem = reports[0].name.removesuffix("-scan-report.csv")
+        assert summaries[0].name == f"{stem}-scan-summary.txt"
+        summary = summaries[0].read_text(encoding="utf-8")
+        assert summary.startswith("WESS EXECUTIVE SUMMARY")
+        assert "VERDICT:" in summary
+        # The pointer line names the full report file — it wraps at 78
+        # columns and the placeholder footnote may follow it, so compare
+        # with all whitespace stripped.
+        compact = "".join(summary.split())
+        assert "".join(f"Full report: {reports[0]}".split()) in compact
+        assert "Summary written" in console.export_text()
 
     async def test_output_dir_created_if_missing(
         self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
