@@ -155,7 +155,8 @@ wess/
     ├── node/
     │   ├── dump_matcher_findings.js # Parity harness driven by test_matcher_parity.py (not a test itself)
     │   ├── load_asset.js        # Shared asset loader for the node suites: JS twin of probe_assets.py (not a test itself)
-    │   ├── secret_matcher.test.js  # Node tests for JS matcher (11 tests)
+    │   ├── probe_helpers.test.js # Node tests for the shared probe helpers (compilePattern, envelope, pushAt, blob/body readers)
+    │   ├── secret_matcher.test.js  # Node tests for JS matcher (27 tests)
     │   ├── storage_probe.test.js   # Node tests for the Web Storage probe asset
     │   ├── indexeddb_probe.test.js # Node tests for the IndexedDB probe asset
     │   ├── cache_probe.test.js # Node tests for the Cache API probe asset
@@ -176,6 +177,7 @@ wess/
     ├── test_cli_sync.py    # sync-cache CLI tests (mocked transport)
     ├── test_cve.py         # Report-facing CVE detail model tests (core/cve.py)
     ├── test_db_models.py   # CveDatabase schema, upsert, lookup, sync state
+    ├── test_locations.py   # Location grammar: host/origin parsing, third-party classification, durable-bucket prefixes
     ├── test_online.py      # Online CVE lookups (mocked HTTP): feed queries, pagination, degradation
     ├── test_sync.py        # Sync harness: parallel sources, feed settings, link parsing, version comparison
     ├── test_sync_nvd.py    # NVD feed sync (mocked HTTP)

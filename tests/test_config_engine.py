@@ -127,6 +127,25 @@ class TestEngineConfig:
         with pytest.raises(ConfigError, match="confidence_bands"):
             load_engine_config()
 
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            [0.9, 0.1],  # floor above ceiling
+            [1.5, 1.6],  # above the 0..1 scale
+            [-0.1, 0.5],  # below the 0..1 scale
+        ],
+        ids=["inverted", "above-scale", "below-scale"],
+    )
+    def test_invalid_secret_confidence_pairs_raise(self, pair: list[float], write_engine_config) -> None:
+        # gated_confidence gates the secret scanner's confidence band: an
+        # inverted or out-of-scale pair is a hard engine-config error,
+        # never a silently clamped value.
+        data = load_engine_default_data()
+        data["secrets"]["gated_confidence"] = pair
+        write_engine_config(data)
+        with pytest.raises(ConfigError, match="gated_confidence"):
+            load_engine_config()
+
     def test_band_order_in_file_is_irrelevant(self, write_engine_config) -> None:
         # YAML mappings are unordered — tooling may sort keys on a
         # round-trip — so any key order loads; matching is by floor, not

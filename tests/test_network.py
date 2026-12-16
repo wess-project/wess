@@ -65,6 +65,43 @@ async def _drive(interceptor: NetworkInterceptor, request: Any, response: Any) -
     await interceptor._on_request_finished(request)
 
 
+class TestUnpairedAndDegradedResponses:
+    """Events that arrive without their partner, and a response whose
+    headers_array raises: the interceptor records nothing rather than
+    guessing or crashing mid-capture."""
+
+    def test_response_for_unseen_request_is_ignored(self) -> None:
+        interceptor = NetworkInterceptor(make_config())
+        request = make_request("http://example.com/unseen")
+        interceptor._on_response(make_response(request))
+        assert interceptor._pending == {}
+
+    async def test_finished_request_without_stashed_pending_records_nothing(self) -> None:
+        interceptor = NetworkInterceptor(make_config())
+        request = make_request("http://example.com/unpaired")
+        # request_finished fires for a response that never passed through
+        # _on_response (an abandoned redirect pair): with no stashed pending
+        # entry the record is dropped, never half-built.
+        request.response = AsyncMock(return_value=make_response(request))
+        await interceptor._on_request_finished(request)
+        assert interceptor.records == []
+
+    def test_pop_pending_unknown_url_returns_none(self) -> None:
+        interceptor = NetworkInterceptor(make_config())
+        assert interceptor._pop_pending("http://example.com/never-seen") is None
+
+    async def test_headers_array_failure_falls_back_to_header_dict(self) -> None:
+        interceptor = NetworkInterceptor(make_config())
+        request = make_request("http://example.com/fallback")
+        response = make_response(request, headers={"content-type": "text/html", "server": "nginx"})
+        response.headers_array = AsyncMock(side_effect=Error("Response body is already consumed"))
+        await _drive(interceptor, request, response)
+        assert interceptor.records[0].response_header_list == [
+            {"name": "content-type", "value": "text/html"},
+            {"name": "server", "value": "nginx"},
+        ]
+
+
 class TestAttach:
     async def test_registers_all_three_handlers(self) -> None:
         page = MagicMock()

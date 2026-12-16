@@ -9,14 +9,14 @@ import asyncio
 import json
 import logging
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Any, override
 
 import httpx
 import pytest
 from builders import gh_advisory, nvd_page, nvd_vuln, osv_record
 from helpers import ENGINE_CONFIG
 
-from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery, _cpe_for_token
+from wess.db.online import _GITHUB_MAX_PAGES, _OSV_MAX_PAGES, OnlineCveLookup, PackageQuery, ProductQuery, _cpe_for_token
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -355,3 +355,89 @@ class TestCacheIsolation:
 
         assert len(first.cache.lookup_product("eclipse jetty")) == 1
         assert second.cache.lookup_product("eclipse jetty") == []
+
+
+class TestMalformedFeedEntries:
+    """Per-entry guards in all three feed queries: a non-dict entry costs
+    nothing silently, an entry that raises inside its mapper costs one row
+    and a warning — the rest of the page still seeds the cache."""
+
+    async def test_nvd_malformed_entries_cost_one_record(self, mock_http: MockHttp, online_logs: list[str]) -> None:
+        vulns: list[Any] = [
+            nvd_vuln("CVE-2024-0001", "eclipse", "jetty", "9.4.9"),
+            42,  # non-dict: skipped without a word
+            {"cve": {"id": "CVE-2024-0002", "descriptions": None, "configurations": ["not-a-dict"]}},
+        ]
+        page = nvd_page(vulns, total=3)
+        lookup = make_lookup(mock_http(lambda _request: httpx.Response(200, json=page)))
+        await lookup.add_products([ProductQuery("Jetty", "9.4.9")])
+        assert any("skipping malformed NVD entry" in message for message in online_logs)
+        assert [row.cve_id for row in lookup.cache.lookup_product("eclipse jetty")] == ["CVE-2024-0001"]
+
+    async def test_github_malformed_entries_cost_one_record(self, mock_http: MockHttp, online_logs: list[str]) -> None:
+        advisories: list[Any] = [
+            gh_advisory("CVE-2024-0001", "jquery", ecosystem="npm", ghsa_id="GHSA-aaaa-bbbb-cccc"),
+            {"cve_id": "CVE-2024-0002", "ghsa_id": "GHSA-2222-2222-2222", "vulnerabilities": "not-a-list"},
+            "not-a-dict",
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "github" in str(request.url):
+                return httpx.Response(200, json=advisories)
+            return httpx.Response(200, json={"vulns": []})
+
+        lookup = make_lookup(mock_http(handler))
+        await lookup.add_packages([PackageQuery("jquery", "3.3.1")])
+        assert any("skipping malformed GitHub advisory" in message for message in online_logs)
+        assert [row.cve_id for row in lookup.cache.lookup_product("npm/jquery")] == ["CVE-2024-0001"]
+
+    async def test_osv_malformed_entries_cost_one_record(self, mock_http: MockHttp, online_logs: list[str]) -> None:
+        records: list[Any] = [
+            osv_record("OSV-A", aliases=["CVE-2024-0001"], ecosystem="npm", name="jquery"),
+            42,  # non-dict: skipped without a word
+            {"id": "OSV-BAD", "affected": 42},  # non-iterable field: the mapper raises
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "/v1/query" in str(request.url):
+                return httpx.Response(200, json={"vulns": records})
+            return httpx.Response(200, json=[])
+
+        lookup = make_lookup(mock_http(handler))
+        await lookup.add_packages([PackageQuery("jquery", "3.3.1")])
+        assert any("skipping malformed OSV record" in message for message in online_logs)
+        assert [row.cve_id for row in lookup.cache.lookup_product("npm/jquery")] == ["CVE-2024-0001"]
+
+
+class TestPaginationCaps:
+    """The hard page caps: a feed that always offers a next page is cut off
+    at the cap with a warning, never looped forever."""
+
+    async def test_github_pagination_stops_at_the_cap(self, mock_http: MockHttp, online_logs: list[str]) -> None:
+        next_url = "https://api.github.com/advisories?affects=jquery&page=2"
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "github" in str(request.url):
+                calls["n"] += 1
+                return httpx.Response(200, json=[], headers={"Link": f'<{next_url}>; rel="next"'})
+            return httpx.Response(200, json={"vulns": []})
+
+        lookup = make_lookup(mock_http(handler))
+        await lookup.add_packages([PackageQuery("jquery", "3.3.1")])
+        assert calls["n"] == _GITHUB_MAX_PAGES
+        assert any("GitHub Advisory pagination hit the" in message for message in online_logs)
+
+    async def test_osv_pagination_stops_at_the_cap(self, mock_http: MockHttp, online_logs: list[str]) -> None:
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "/v1/query" in str(request.url):
+                calls["n"] += 1
+                return httpx.Response(200, json={"vulns": [], "next_page_token": "tok"})  # nosec B105
+            return httpx.Response(200, json=[])
+
+        lookup = make_lookup(mock_http(handler))
+        await lookup.add_packages([PackageQuery("jquery", "3.3.1")])
+        assert calls["n"] == _OSV_MAX_PAGES
+        assert any("OSV pagination hit the" in message for message in online_logs)

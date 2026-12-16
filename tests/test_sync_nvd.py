@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 from builders import nvd_page, nvd_vuln, nvd_vuln_multi_product
-from helpers import feed_settings, make_sync
+from helpers import ENGINE_CONFIG, feed_settings, make_sync
 
 from wess.db.models import CveDatabase
 from wess.db.sync.nvd import _extract_cpe_ranges, map_nvd_vuln
@@ -493,6 +493,30 @@ class TestNvdIncremental:
         await sync.sync("nvd")
         assert seen
         assert seen[0].url.params["startIndex"] == "0"
+        assert db.get_resume_point("nvd") is None
+
+    async def test_incremental_pages_never_checkpoint(self, db: CveDatabase, mock_http: MockHttp) -> None:
+        # A full pass checkpoints every page so a crash resumes mid-feed.
+        # An incremental pass never does: its result set is a moving
+        # last-modified window, so a stored page index would promise the
+        # wrong page on the next run.
+        db.set_sync_state("nvd", "2024-05-01T00:00:00", "2024-05-01T00:00:00")
+        page_size = ENGINE_CONFIG.cache.sync.nvd.page_size
+        total = 2 * page_size
+        calls = {"n": 0}
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                page = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=total)
+            else:
+                page = nvd_page([], total=total)
+            return httpx.Response(200, json=page)
+
+        sync = make_sync(db, mock_http(handler))
+        result = await sync.sync("nvd")
+        assert result.error is None
+        assert calls["n"] == 2  # both pages fetched
         assert db.get_resume_point("nvd") is None
 
     async def test_advances_last_modified_cursor(self, db: CveDatabase, mock_http: MockHttp) -> None:

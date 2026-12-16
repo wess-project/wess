@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ValidationError, field_validator
 
-from wess.config.defaults import ConfigError, format_violations, read_text, reset_config_caches
+from wess.config.defaults import ConfigError, default_section, format_violations, read_text, reset_config_caches
 
 
 class TestFormatViolations:
@@ -65,3 +65,18 @@ class TestReadTextCache:
         missing = tmp_path / "nope.js"
         with pytest.raises(ConfigError, match=r"Asset file not found"):
             read_text(missing, label="Asset", cached=True)
+
+
+class TestDefaultSection:
+    """default_section walks the shipped default.yaml: a missing path or a
+    non-mapping leaf is a hard ConfigError, never a silent default."""
+
+    def test_missing_section_path_raises(self) -> None:
+        with pytest.raises(ConfigError, match="missing mandatory section"):
+            default_section("no.such.section")
+
+    def test_scalar_leaf_raises(self) -> None:
+        # timeout_seconds is a top-level scalar in the shipped defaults:
+        # asking for it as a section names a mapping expectation, hard error.
+        with pytest.raises(ConfigError, match="must be a mapping"):
+            default_section("timeout_seconds")

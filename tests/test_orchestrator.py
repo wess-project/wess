@@ -21,8 +21,11 @@ from rich.console import Console
 from wess.config.loading import load_engine_config
 from wess.config.user_models import ScanConfig
 from wess.core import orchestrator
-from wess.core.orchestrator import _report_filename, _severity_summary, _write_report
+from wess.core.findings import Finding
+from wess.core.network import NetworkInterceptor
+from wess.core.orchestrator import _postprocess, _report_filename, _severity_summary, _write_report
 from wess.core.scanner.libraries import Library
+from wess.core.scanner.storage.inventory import InventoryResult
 from wess.core.scanner.vuln import _Fingerprint
 from wess.db.models import CveDatabase, CveRow
 from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
@@ -290,3 +293,27 @@ class TestWriteReport:
         blocker.write_text("not a directory")
         with pytest.raises(FileExistsError, match="File exists"):
             _write_report(blocker, "r.csv", "x", Console(record=True, file=None))
+
+
+class TestPostprocessPersistenceElevation:
+    """_postprocess runs the persistence-elevation pass when the inventory
+    says any origin holds a persistent bucket, and leaves severities alone
+    when none does."""
+
+    @staticmethod
+    def _run(make_cfg: Callable[..., ScanConfig], persisted: dict[str, bool]) -> list[Finding]:
+        config = make_cfg("https://example.com")
+        interceptor = NetworkInterceptor(ENGINE_CONFIG.network)
+        inventory = InventoryResult(findings=[], persisted=persisted, main_origin="https://example.com")
+        finding = make_finding(finding_type="storage_secret", severity="high", location="localStorage:tok")
+        return _postprocess([finding], interceptor, config, ENGINE_CONFIG, inventory)
+
+    def test_granted_persistence_elevates_the_secret(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        out = self._run(make_cfg, {"https://example.com": True})
+        assert out[0].severity == "critical"
+        assert "persistent storage" in out[0].detail
+
+    def test_denied_persistence_leaves_the_secret_alone(self, make_cfg: Callable[..., ScanConfig]) -> None:
+        out = self._run(make_cfg, {"https://example.com": False})
+        assert out[0].severity == "high"
+        assert "persistent storage" not in out[0].detail

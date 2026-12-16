@@ -172,12 +172,75 @@ test('JSON-wrapped secrets found via decoded views', () => {
     }
 });
 
+test('JSON array leaves are walked: secrets inside arrays and nested arrays are found', () => {
+    const m = buildMatcher(defaultPatterns);
+    // A JSON array root and an array nested in an array: the bounded leaf
+    // walk descends both, so the blob leaf is reached in each.
+    for (const value of [JSON.stringify([B64_BLOB, 'plain']), JSON.stringify([[{ k: B64_BLOB }]])]) {
+        const findings = m.matchRecord('data', value, 'string', 0);
+        const valueFindings = findings.filter((f) => f.matched_pattern === 'sk-[A-Za-z0-9]{32,}');
+        assert.strictEqual(valueFindings.length, 1);
+        assert.strictEqual(valueFindings[0].confidence, 0.9);
+    }
+});
+
+test('duplicate decoded views are walked once: one secret, one finding', () => {
+    const m = buildMatcher(defaultPatterns);
+    // Two identical leaves: the second decode is already seen, so the walk
+    // skips it and the secret is reported exactly once.
+    const value = JSON.stringify([ENCODED_SECRET, ENCODED_SECRET]);
+    const findings = m.matchRecord('data', value, 'string', 0);
+    const valueFindings = findings.filter((f) => f.matched_pattern === 'sk-[A-Za-z0-9]{32,}');
+    assert.strictEqual(valueFindings.length, 1);
+});
+
+test('the JSON leaf walk is bounded: a secret past the leaf cap is not surfaced', () => {
+    const m = buildMatcher(defaultPatterns);
+    const skPattern = 'sk-[A-Za-z0-9]{32,}';
+    // The blob as the first leaf: reached, decoded in round two, matched.
+    const withinCap = JSON.stringify([B64_BLOB, 'plain']);
+    assert.strictEqual(
+        m.matchRecord('data', withinCap, 'string', 0).filter((f) => f.matched_pattern === skPattern).length,
+        1
+    );
+    // The blob as leaf 71: past the 64-leaf cap the walk never reaches it.
+    const pastCap = JSON.stringify([...Array.from({ length: 70 }, (_, i) => 'f' + i), B64_BLOB]);
+    const findings = m.matchRecord('data', pastCap, 'string', 0);
+    assert.strictEqual(
+        findings.filter((f) => f.matched_pattern === skPattern).length,
+        0,
+        'the capped leaf walk must not surface a secret beyond the cap'
+    );
+});
+
 test('malformed percent escape is not decoded', () => {
     const m = buildMatcher(defaultPatterns);
     // decodeURIComponent throws all-or-nothing on a bad escape: no view,
     // no findings, no crash.
     const findings = m.matchRecord('data', 'sk-%zzZx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz', 'string', 0);
     assert.strictEqual(findings.length, 0);
+});
+
+test('a JWT-shaped candidate that does not decode to JSON is skipped; the well-formed one still fires', () => {
+    const m = buildMatcher(defaultPatterns);
+    // Both segments base64url-decode to valid text, but the header is not
+    // JSON: the candidate is skipped without killing the scan.
+    const notJson = 'aGVsbG8gd29ybGQh.eyJzdWIiOiIxIn0.c2ln'; // header decodes to 'hello world!'
+    assert.deepStrictEqual(m.analyzeJwt(notJson), []);
+    // An alg=none token riding in the same value still fires.
+    const algNone = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.';
+    const findings = m.analyzeJwt('Bearer ' + notJson + ' and ' + algNone);
+    assert.strictEqual(findings.length, 1);
+    assert.strictEqual(findings[0].matched_pattern, 'jwt_alg_none');
+    assert.strictEqual(findings[0].value_preview, algNone);
+});
+
+test('a JWT header that is not a JSON object is skipped', () => {
+    const m = buildMatcher(defaultPatterns);
+    // The header segment decodes to a JSON array: not a JWT header, and the
+    // candidate is skipped without a finding.
+    const arrHeader = Buffer.from('[1,2,3,4]').toString('base64url') + '.eyJhbGciOiJub25lIn0.';
+    assert.deepStrictEqual(m.analyzeJwt(arrHeader), []);
 });
 
 test('URL-shaped high-entropy value does not fire opaque tier', () => {

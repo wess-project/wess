@@ -1967,7 +1967,8 @@ class TestCliIntegration:
         import subprocess  # nosec B404
         import sys
 
-        result = subprocess.run(  # nosec B603 — argv is fixed: sys.executable, module, --help; no untrusted input
+        # B603: argv is fixed (sys.executable, module, --help); no untrusted input.
+        result = subprocess.run(  # nosec B603
             [sys.executable, "-m", "wess.cli.app", "--help"],
             capture_output=True,
             text=True,

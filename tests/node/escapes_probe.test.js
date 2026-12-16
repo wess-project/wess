@@ -23,10 +23,12 @@ const probe = (opts) => rawProbe({ scoring, ...opts });
 const initSrc = loadSource('escapes_init.js')
     // build_escapes_init_script() substitutes the engine recording caps into
     // the asset's placeholder tokens; the tests pin the shipped values so the
-    // instrumentation runs under the same bounds the browser would get.
-    .replace(/__MAX_ESCAPE_RECORDS__/g, '64')
-    .replace(/__MAX_ESCAPE_TEXT__/g, '4096')
-    .replace(/__MAX_ESCAPE_FORM_ENTRIES__/g, '32');
+    // instrumentation runs under the same bounds the browser would get.  Each
+    // replacement is padded to the token's width so the evaluated source keeps
+    // the file's byte offsets — coverage attribution stays exact.
+    .replace(/__MAX_ESCAPE_RECORDS__/g, '64'.padEnd('__MAX_ESCAPE_RECORDS__'.length))
+    .replace(/__MAX_ESCAPE_TEXT__/g, '4096'.padEnd('__MAX_ESCAPE_TEXT__'.length))
+    .replace(/__MAX_ESCAPE_FORM_ENTRIES__/g, '32'.padEnd('__MAX_ESCAPE_FORM_ENTRIES__'.length));
 
 // Canary values, same shapes as the Python integration fixture.
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
@@ -137,6 +139,45 @@ async function main() {
         assert.ok(payload.some((f) => f.severity === 'high' && f.value_preview === SK));
         assert.ok(payload.every((f) => f.finding_type === 'beacon_exposure'));
         assert.strictEqual(result.stats.beacons, 2);
+    });
+
+    await test('base64-encoded beacon parameter decodes to the secret', async () => {
+        runInit();
+        // The beacon carries the AKIA key base64-encoded: the matcher's
+        // base64 view decodes it (the textual check passes), and the value
+        // tier fires on the decoded leaf.
+        navigator.sendBeacon('/collect?blob=' + Buffer.from(AKIA, 'utf8').toString('base64'));
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const hits = result.findings.filter((f) => f.location === 'beacon:' + ORIGIN + '/collect?blob');
+        assert.ok(
+            hits.some((f) => f.severity === 'high' && f.value_preview === AKIA),
+            'expected the value tier to fire on the decoded AKIA leaf'
+        );
+        assert.ok(hits.every((f) => f.finding_type === 'beacon_exposure'));
+    });
+
+    await test('base64 beacon parameter of binary junk yields no finding', async () => {
+        runInit();
+        // Repeated 0x01/0x7f bytes: the base64 view decodes to valid UTF-8
+        // control characters, the textual check rejects it, and the raw
+        // value stays below the entropy threshold — nothing is reported.
+        const junk = Buffer.concat(Array.from({ length: 12 }, () => Buffer.from([0x01, 0x7f]))).toString('base64');
+        navigator.sendBeacon('/collect?blob=' + junk);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const hits = result.findings.filter((f) => f.location === 'beacon:' + ORIGIN + '/collect?blob');
+        assert.deepStrictEqual(hits, [], 'binary junk must not produce findings');
     });
 
     await test('placeholder findings keep their type through the escape rewrite', async () => {
@@ -348,6 +389,180 @@ async function main() {
         assert.strictEqual(globalThis.window.__wessEscapes, rec);
         navigator.sendBeacon('/b', 'data');
         assert.strictEqual(beaconCalls.length, 2);
+    });
+
+    await test('broadcast messages are recorded as bounded text: strings, symbols, cycles, hostile objects', async () => {
+        runInit();
+        const channel = new BroadcastChannel('session-sync');
+        // Strings are recorded as-is.
+        channel.postMessage('plain string');
+        // JSON.stringify yields undefined for symbols: the String() fallback
+        // records what the wire would carry.
+        channel.postMessage(Symbol('tok'));
+        // JSON.stringify throws on the cycle: the fallback String() gives
+        // '[object Object]' — the same text the wire would carry.
+        const circular = { note: 'x' };
+        circular.self = circular;
+        channel.postMessage(circular);
+        // String() throws too (cycle + hostile toString): the record falls
+        // back to empty text rather than breaking the instrumentation.
+        const unstringifiable = {
+            toString() {
+                throw new Error('nope');
+            },
+        };
+        unstringifiable.self = unstringifiable;
+        channel.postMessage(unstringifiable);
+        const rec = globalThis.window.__wessEscapes;
+        assert.strictEqual(rec.channels.length, 4);
+        assert.strictEqual(rec.channels[0].text, 'plain string');
+        assert.strictEqual(rec.channels[1].text, 'Symbol(tok)');
+        assert.strictEqual(rec.channels[2].text, '[object Object]');
+        assert.strictEqual(rec.channels[3].text, '');
+        // The page's own broadcasts still went out, unchanged.
+        assert.strictEqual(channelCalls.length, 4);
+    });
+
+    await test('form values that are not strings are recorded as null', async () => {
+        runInit();
+        const fd = new FormData();
+        // An engine whose entries yield a non-string value: it is recorded
+        // as null rather than coerced text.
+        fd.entries = function* () {
+            yield ['api_key', AKIA];
+            yield ['count', 42];
+        };
+        navigator.sendBeacon('/form', fd);
+        const rec = globalThis.window.__wessEscapes;
+        assert.deepStrictEqual(rec.beacons[0].entries, [
+            ['api_key', AKIA],
+            ['count', null],
+        ]);
+    });
+
+    await test('a missing or non-function API is left alone, never fatal', async () => {
+        // No navigator global at all: the sendBeacon patch has no target.
+        installGlobals();
+        Object.defineProperty(globalThis, 'navigator', {
+            value: undefined,
+            configurable: true,
+            writable: true,
+        });
+        evalScript(initSrc, 'escapes_init.js');
+        assert.ok(globalThis.window.__wessEscapes, 'the recording exists');
+        // The rest of the instrumentation still runs.
+        globalThis.window.postMessage('still here', '*');
+        assert.strictEqual(globalThis.window.__wessEscapes.postMessages.length, 1);
+
+        // navigator exists but sendBeacon is not a function: that patch is
+        // skipped, the others still apply.
+        installGlobals();
+        globalThis.navigator.sendBeacon = 'not-a-function';
+        evalScript(initSrc, 'escapes_init.js');
+        globalThis.window.postMessage('still here', '*');
+        assert.strictEqual(globalThis.window.__wessEscapes.postMessages.length, 1);
+        assert.strictEqual(beaconCalls.length, 0);
+    });
+
+    await test('a broadcast on a nameless channel records the empty name', async () => {
+        runInit();
+        // A channel-like object without a name: the record falls back to ''.
+        const nameless = Object.create(BroadcastChannel.prototype);
+        BroadcastChannel.prototype.postMessage.call(nameless, 'hello');
+        const rec = globalThis.window.__wessEscapes;
+        assert.strictEqual(rec.channels.length, 1);
+        assert.strictEqual(rec.channels[0].name, '');
+        assert.strictEqual(rec.channels[0].text, 'hello');
+        assert.strictEqual(channelCalls.length, 1);
+    });
+
+    await test('ArrayBuffer, typed-array, and plain-object beacon payloads are described', async () => {
+        runInit();
+        navigator.sendBeacon('/ab', new TextEncoder().encode(SK).buffer);
+        navigator.sendBeacon('/ta', new Uint8Array(Buffer.from(SK, 'utf8')));
+        navigator.sendBeacon('/obj', { note: 'hello' });
+        const unstringifiable = {
+            toString() {
+                throw new Error('nope');
+            },
+        };
+        navigator.sendBeacon('/evil', unstringifiable);
+        const rec = globalThis.window.__wessEscapes;
+        // Binary-ish payload types are decoded to text under the cap; the
+        // plain object records its String() conversion; the hostile one '' .
+        assert.strictEqual(rec.beacons[0].text, SK);
+        assert.strictEqual(rec.beacons[1].text, SK);
+        assert.strictEqual(rec.beacons[2].text, '[object Object]');
+        assert.strictEqual(rec.beacons[3].text, '');
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const abHit = result.findings.find(
+            (f) => f.location === 'beacon:' + ORIGIN + '/ab/payload' && f.severity === 'high'
+        );
+        assert.ok(abHit, 'the ArrayBuffer payload text must be matched');
+        const taHit = result.findings.find(
+            (f) => f.location === 'beacon:' + ORIGIN + '/ta/payload' && f.severity === 'high'
+        );
+        assert.ok(taHit, 'the typed-array payload text must be matched');
+        assert.ok(!result.findings.some((f) => f.location === 'beacon:' + ORIGIN + '/obj/payload'));
+        assert.ok(!result.findings.some((f) => f.location === 'beacon:' + ORIGIN + '/evil/payload'));
+    });
+
+    await test('a throwing recording hook never breaks the page call', async () => {
+        runInit();
+        // The hook stringifies the URL before recording: a hostile toString
+        // throws inside the hook, and the wrapper must still run the call.
+        const evilUrl = {
+            toString() {
+                throw new Error('boom');
+            },
+        };
+        navigator.sendBeacon(evilUrl, 'data');
+        assert.strictEqual(beaconCalls.length, 1);
+        assert.strictEqual(beaconCalls[0][0], evilUrl);
+        assert.strictEqual(globalThis.window.__wessEscapes.beacons.length, 0);
+    });
+
+    await test('an API on a non-configurable target stays unpatched', async () => {
+        installGlobals();
+        // Lock sendBeacon down before the instrumentation runs: patching a
+        // non-configurable property throws, and the API must stay as-is.
+        Object.defineProperty(globalThis.navigator, 'sendBeacon', {
+            value: (url, data) => {
+                beaconCalls.push([url, data]);
+                return true;
+            },
+            configurable: false,
+            writable: false,
+        });
+        evalScript(initSrc, 'escapes_init.js');
+        navigator.sendBeacon('/collect?api_key=' + AKIA);
+        const rec = globalThis.window.__wessEscapes;
+        assert.ok(rec, 'the recording exists even when a patch fails');
+        assert.strictEqual(rec.beacons.length, 0);
+        assert.strictEqual(beaconCalls.length, 1);
+    });
+
+    await test('cross-tab recording over the cap is truncated, never silently dropped', async () => {
+        runInit();
+        const channel = new BroadcastChannel('session-sync');
+        for (let i = 0; i < 70; i++) channel.postMessage({ i: i });
+        const rec = globalThis.window.__wessEscapes;
+        assert.strictEqual(rec.channels.length, 64);
+        assert.strictEqual(rec.truncated.channels, true);
+    });
+
+    await test('postMessage recording over the cap is truncated, never silently dropped', async () => {
+        runInit();
+        for (let i = 0; i < 70; i++) window.postMessage('msg-' + i, '*');
+        const rec = globalThis.window.__wessEscapes;
+        assert.strictEqual(rec.postMessages.length, 64);
+        assert.strictEqual(rec.truncated.postMessages, true);
     });
 
     console.log(`\n${passed.value} test(s) passed${failed.value ? `, ${failed.value} FAILED` : ''}`);

@@ -198,6 +198,33 @@ async function main() {
         assert.strictEqual(result.stats.features, 6);
     });
 
+    await test('a policy that throws on one feature skips it; the rest are still reported', async () => {
+        resetEnv();
+        setDocument({
+            featurePolicy: {
+                allowsFeature: (f) => {
+                    if (f === 'usb') throw new Error('boom');
+                    return f !== 'camera';
+                },
+            },
+        });
+        const result = await probe();
+        assert.deepStrictEqual(
+            result.findings.map((f) => f.location),
+            ['feature-policy:camera']
+        );
+        // The throwing feature is skipped, never counted.
+        assert.strictEqual(result.stats.features, 5);
+    });
+
+    await test('no document global: the feature half contributes nothing', async () => {
+        resetEnv();
+        setDocument(undefined);
+        const result = await probe();
+        assert.strictEqual(result.findings.length, 0);
+        assert.strictEqual(result.stats.features, 0);
+    });
+
     console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);
     if (failed) process.exitCode = 1;
 }

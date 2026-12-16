@@ -387,6 +387,16 @@ class TestParseGithubRange:
         assert _parse_github_range(">= 2.0.0, <= 2.7.5") == ("2.0.0", "2.7.5", True)
         assert _parse_github_range(">= 4.0.0, < 4.3.1") == ("4.0.0", "4.3.1", False)
 
+    def test_trailing_operator_is_ignored(self) -> None:
+        # An operator token with no version after it cannot widen the
+        # range: it is skipped, the bare version stands.
+        assert _parse_github_range("1.2.3 >=") == ("1.2.3", "1.2.3", True)
+
+    def test_unknown_token_is_ignored(self) -> None:
+        # A token that is neither a version nor an operator ("junk") is
+        # skipped rather than crashing or widening the range.
+        assert _parse_github_range("1.2.3 junk") == ("1.2.3", "1.2.3", True)
+
 
 # ---------------------------------------------------------------------------
 # Gap-closure tests (CVE-CACHE-GAP-ANALYSIS.md §6.2)

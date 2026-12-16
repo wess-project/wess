@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import httpx
 import pytest
 from builders import nvd_page
-from helpers import make_sync
+from helpers import ENGINE_CONFIG, make_sync
 
 from wess.db.models import CveDatabase
+from wess.db.sync import base
+from wess.db.sync.base import fetch_with_backoff
 
 if TYPE_CHECKING:
     from conftest import MockHttp
@@ -319,3 +322,40 @@ class TestRateLimitWaits:
         assert result.error is None
         at = datetime.fromtimestamp(reset, UTC).strftime("%H:%M")
         assert any(f"quota resets at {at} UTC — next attempt in 45.0m" in msg for msg in sync_logs)
+
+
+class TestSleepAndBudgetTail:
+    """The two ends of the backoff machinery: the real _sleep await point
+    (conftest no-ops it for every other test) and the empty-retry-budget
+    tail of fetch_with_backoff."""
+
+    async def test_real_sleep_awaits_asyncio(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The autouse fixture replaces _sleep with a no-op so retry tests
+        # never wait; undo it here to pin the real delay point's contract:
+        # zero seconds never reaches asyncio, positive seconds does.
+        monkeypatch.undo()
+        slept: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        await base._sleep(0)
+        assert slept == []
+        await base._sleep(1.5)
+        assert slept == [1.5]
+
+    async def test_empty_retry_budget_raises_without_fetching(self, mock_http: MockHttp) -> None:
+        # backoff_max_retries=-1 is only constructible via model_copy (the
+        # field is ge=0): it empties the attempt range, so the loop body
+        # never runs and the tail raises the sentinel HTTPError.
+        feed = ENGINE_CONFIG.cache.sync.model_copy(update={"backoff_max_retries": -1})
+
+        async def sink(_response: httpx.Response) -> None:
+            return None
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            raise AssertionError("an empty retry budget must not fetch")
+
+        with pytest.raises(httpx.HTTPError, match="unreachable"):
+            await fetch_with_backoff(mock_http(handler), feed, "https://nvd.nist.gov/feeds/x", sink=sink)

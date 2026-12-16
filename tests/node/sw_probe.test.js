@@ -136,6 +136,61 @@ async function main() {
         assert.strictEqual(result.stats.scripts, 1);
     });
 
+    await test('token-shaped high-entropy script fires the opaque entropy tier', async () => {
+        setServiceWorker([registration(SCOPE)]);
+        // The 62-char alphabet used once each: token-shaped, Shannon
+        // H = log2(62) ≈ 5.95 — past the 4.0 threshold and the 5.5 strong
+        // margin, so the opaque tier carries its ceiling confidence.  Code
+        // prose stays quiet (not token-shaped); this is the tier's target.
+        setFetch(scriptFetch('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'));
+        const result = await probe(SW_ARGS);
+        const hit = result.findings.find((f) => f.matched_pattern === 'entropy_opaque');
+        assert.ok(hit, 'expected the opaque entropy tier to fire on the token-shaped script');
+        assert.strictEqual(hit.severity, 'medium');
+        assert.strictEqual(hit.location, 'sw:' + SW_URL);
+        assert.strictEqual(hit.confidence, 0.6);
+    });
+
+    await test('base64 script of binary junk decodes to nothing reportable', async () => {
+        setServiceWorker([registration(SCOPE)]);
+        // Repeated 0x01/0x7f bytes: valid base64, valid UTF-8 (control
+        // chars), so the decode reaches the textual check — which rejects
+        // it.  Low entropy keeps the opaque tier quiet: the script yields
+        // no findings at all, only the registration stands.
+        const junk = Buffer.concat(Array.from({ length: 12 }, () => Buffer.from([0x01, 0x7f]))).toString('base64');
+        setFetch(scriptFetch(junk));
+        const result = await probe(SW_ARGS);
+        assert.strictEqual(result.findings.length, 1, 'only the registration finding');
+        assert.strictEqual(result.stats.scripts, 1);
+    });
+
+    await test('medium-entropy token-shaped script carries the floor confidence', async () => {
+        setServiceWorker([registration(SCOPE)]);
+        // 20 distinct chars twice each: H = log2(20) ≈ 4.32 — past the
+        // 4.0 threshold but under the 5.5 strong margin, so the opaque
+        // tier buckets at its floor.
+        setFetch(scriptFetch('ABCDEFGHIJKLMNOPQRST'.repeat(2)));
+        const result = await probe(SW_ARGS);
+        const hit = result.findings.find((f) => f.matched_pattern === 'entropy_opaque');
+        assert.ok(hit, 'expected the opaque entropy tier to fire');
+        assert.strictEqual(hit.confidence, 0.4);
+    });
+
+    await test('base64-wrapped secret in a worker script is found after decoding', async () => {
+        setServiceWorker([registration(SCOPE)]);
+        // The script text is base64 for `const API_KEY = "<AKIA>";`: the
+        // decoded view is textual, and the value tier fires on the AKIA
+        // leaf inside it — obfuscation by encoding does not hide it.
+        const wrapped = Buffer.from('const API_KEY = "' + AKIA + '";', 'utf8').toString('base64');
+        setFetch(scriptFetch(wrapped));
+        const result = await probe(SW_ARGS);
+        const hit = result.findings.find(
+            (f) => f.location === 'sw:' + SW_URL && f.value_preview && f.value_preview.includes(AKIA)
+        );
+        assert.ok(hit, 'expected the value tier to fire on the decoded AKIA leaf');
+        assert.strictEqual(result.stats.scripts, 1);
+    });
+
     await test('clean script contributes no script findings', async () => {
         setServiceWorker([registration(SCOPE)]);
         setFetch(scriptFetch('self.addEventListener("fetch", () => {});'));

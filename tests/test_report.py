@@ -770,6 +770,9 @@ class TestErrorPaths:
         assert _cvss_severity(6.99) == "medium"
         assert _cvss_severity(4.0) == "medium"
         assert _cvss_severity(3.99) == "low"
+        # A score below every floor (a malformed feed value) falls through
+        # to the lowest band rather than vanishing or crashing the cell.
+        assert _cvss_severity(-0.5) == "low"
 
     def test_reference_label_invalid_url_returns_identifier(self) -> None:
         # urlsplit raises ValueError on an unmatched bracket; the label

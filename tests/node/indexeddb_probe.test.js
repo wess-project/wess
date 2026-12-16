@@ -162,6 +162,21 @@ async function main() {
         assert.strictEqual(hit.severity, 'high');
     });
 
+    await test('JSON string record value: the matcher walks its leaves', async () => {
+        // To the walker a stored JSON string is one string leaf, but the
+        // matcher's jsonViews parses it and collects the inner leaves —
+        // the secret hides one level inside the value.
+        setIndexedDB({
+            appdb: { prefs: [{ key: 'u1', value: '{"theme":"dark","note":"' + DECODED_SECRET + '"}' }] },
+        });
+        const result = await probe({ maxRecordsPerStore: 256, maxBlobBytes: 8192, maxDepth: 2, patterns });
+        const hit = result.findings.find(
+            (f) => f.location === 'indexeddb:appdb/prefs/u1' && f.matched_pattern === 'sk-[A-Za-z0-9]{32,}'
+        );
+        assert.ok(hit, 'expected the value tier to fire on a leaf of the JSON string value');
+        assert.strictEqual(hit.severity, 'high');
+    });
+
     await test('credential-shaped record key: key tier fires', async () => {
         setIndexedDB({ appdb: { sessions: [{ key: 'api_key', value: 'clean' }] } });
         const result = await probe({ maxRecordsPerStore: 256, maxBlobBytes: 8192, maxDepth: 2, patterns });
@@ -278,6 +293,79 @@ async function main() {
         const result = await probe({ maxRecordsPerStore: 256, maxBlobBytes: 8192, maxDepth: 2, patterns });
         assert.strictEqual(result.stats['appdb/sessions'], 2);
         assert.strictEqual(result.stats['appdb/meta'], 1);
+        assert.deepStrictEqual(result.truncated, {});
+    });
+
+    await test('open error: the failing database is skipped, the next one is still walked', async () => {
+        globalThis.indexedDB = {
+            databases: async () => [
+                { name: 'badb', version: 1 },
+                { name: 'goodb', version: 1 },
+            ],
+            open(name) {
+                const req = { result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+                setTimeout(() => {
+                    if (name === 'badb') {
+                        // The engine's open-failure path: onerror with the
+                        // DOMException on req.error.
+                        req.error = new Error('SecurityError');
+                        if (req.onerror) req.onerror();
+                        return;
+                    }
+                    req.result = {
+                        objectStoreNames: ['tokens'],
+                        transaction() {
+                            return { objectStore: () => fakeStore([{ key: 'raw', value: DECODED_SECRET }]) };
+                        },
+                        close() {},
+                    };
+                    if (req.onsuccess) req.onsuccess();
+                }, 0);
+                return req;
+            },
+        };
+        const result = await probe({ maxRecordsPerStore: 256, maxBlobBytes: 8192, maxDepth: 2, patterns });
+        const hit = result.findings.find(
+            (f) => f.location === 'indexeddb:goodb/tokens/raw' && f.matched_pattern === 'sk-[A-Za-z0-9]{32,}'
+        );
+        assert.ok(hit, 'the healthy database after the failing one must still be walked');
+        assert.strictEqual(result.stats['badb/tokens'], undefined);
+    });
+
+    await test('cursor error: the store contributes zero records, the probe stays alive', async () => {
+        globalThis.indexedDB = {
+            databases: async () => [{ name: 'appdb', version: 1 }],
+            open() {
+                const req = { result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+                setTimeout(() => {
+                    req.result = {
+                        objectStoreNames: ['broken'],
+                        transaction() {
+                            return {
+                                objectStore() {
+                                    return {
+                                        openCursor() {
+                                            const cursorReq = { result: null, onsuccess: null, onerror: null };
+                                            setTimeout(() => {
+                                                cursorReq.error = new Error('AbortError');
+                                                if (cursorReq.onerror) cursorReq.onerror();
+                                            }, 0);
+                                            return cursorReq;
+                                        },
+                                    };
+                                },
+                            };
+                        },
+                        close() {},
+                    };
+                    if (req.onsuccess) req.onsuccess();
+                }, 0);
+                return req;
+            },
+        };
+        const result = await probe({ maxRecordsPerStore: 256, maxBlobBytes: 8192, maxDepth: 2, patterns });
+        assert.deepStrictEqual(result.findings, []);
+        assert.strictEqual(result.stats['appdb/broken'], 0);
         assert.deepStrictEqual(result.truncated, {});
     });
 
