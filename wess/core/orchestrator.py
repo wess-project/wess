@@ -34,12 +34,14 @@ post-process (a fold inherits the flag), filters last — and
 
 Exit codes:
     0 = scan completed
-    2 = error (bad config, unreachable host, timeout)
+    1 = gate violation (--fail-on: a reported finding at or above the level)
+    2 = error (bad config, unreachable host, timeout, or a gated --offline
+        scan whose CVE cache cannot supply data)
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,11 +53,13 @@ from rich.markup import escape
 
 from wess.config.engine_models import AppConfig, EngineConfig
 from wess.config.user_models import ScanConfig, StorageConfig
+from wess.config.vocabulary import FAIL_ON_OFF
 from wess.core.browser import BrowserController
 from wess.core.findings import (
     Finding,
     drop_below_severity,
     drop_low_confidence,
+    severity_rank,
     sort_findings,
 )
 from wess.core.network import NetworkInterceptor
@@ -180,6 +184,39 @@ def _summary_notes(config: ScanConfig, cve_db: CveDatabase | None) -> list[str]:
             f"vulnerabilities were not assessed. Populate the cache with: {SYNC_CACHE_STEPS}"
         )
     return notes
+
+
+def _hollow_gate_refusal(config: ScanConfig, db_path: Path) -> str | None:
+    """Why a gated offline scan must refuse to run — ``None`` when it may proceed.
+
+    A ``--fail-on`` gate counts CVE findings among its violations, so an
+    offline scan whose cache cannot supply CVE data would gate on a report
+    that never looked: the cache file is missing or unusable, or it holds
+    zero rows.  An ungated scan keeps the lenient pre-sync behaviour (the
+    console warning plus the summary's coverage note), and an online scan
+    queries the live feeds — neither is ever refused.
+    """
+    if config.cli.scan.fail_on == FAIL_ON_OFF or not config.cli.scan.offline:
+        return None
+    cve_db = open_cve_db(db_path)
+    if cve_db is None:
+        return "is missing or unusable"
+    if cve_db.count_cves() == 0:
+        return "is empty"
+    return None
+
+
+def _gate_violations(findings: Sequence[Finding], fail_on: str) -> list[Finding]:
+    """The *findings* that fail a ``--fail-on`` gate: the ones at or above *fail_on*.
+
+    The gate counts the reported set — *findings* is the context's post-filter
+    list, exactly what the report shows.  Demoted placeholder values never
+    gate: the vendor-documented dummies the summary footnotes are not
+    actionable, and failing a build over them would train operators to ignore
+    the gate.
+    """
+    threshold = severity_rank(fail_on)
+    return [f for f in findings if f.finding_type != "secret_placeholder" and severity_rank(f.severity) <= threshold]
 
 
 class _SurfaceStage(NamedTuple):
@@ -574,6 +611,14 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     keeps findings at or above that severity level; the scale is fixed in
     code, so an invalid level fails config validation instead.
 
+    ``config.cli.scan.fail_on`` gates the exit code: set to a severity
+    level, the scan exits 1 when the reported findings — the post-filter
+    set, posture observations and demoted placeholder values excluded —
+    include one at or above that level; ``none`` (the default) disables the
+    gate.  A gated ``--offline`` scan refuses to start against a CVE cache
+    that cannot supply data (exit 2): a gate that cannot see component
+    vulnerabilities would pass on a scan that never looked.
+
     ``engine.risk_mapping`` supplies every finding's ``risk`` text; it is
     validated with the engine config before the scan starts, so no
     scanner reads a file while the scan runs.
@@ -587,6 +632,8 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
     engine = app_config.engine
     url = config.target_url
     output_format = config.cli.scan.output_format
+    fail_on = config.cli.scan.fail_on
+    gating = fail_on != FAIL_ON_OFF
     # Resolve the report filter's band before any scan work: a label the
     # engine's confidence_bands table does not define fails fast (exit 2)
     # instead of after the browser has run.
@@ -596,6 +643,20 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
         console.print(f"[bold red]error:[/bold red] unknown confidence band {band!r}; engine bands: {', '.join(bands)}")
         return 2
     min_confidence = bands[band]
+
+    # The hollow-gate guard: a gated --offline scan whose CVE cache cannot
+    # supply data would gate on a report that never looked at component
+    # vulnerabilities.  Refuse before the browser starts; the message carries
+    # the same populate-the-cache step the offline warning prints.
+    refusal = _hollow_gate_refusal(config, engine.cache.db_path)
+    if refusal is not None:
+        console.print(
+            f"\n[bold red]✗ gate refused:[/bold red] --fail-on {fail_on} needs CVE data, but the offline cache "
+            f"{refusal} ({engine.cache.db_path}).\n"
+            "To populate the cache run the following, then re-run the scan:\n"
+            f"  {SYNC_CACHE_STEPS}"
+        )
+        return 2
 
     console.print(f"[bold]Wess[/bold] scanning [cyan]{url}[/cyan]")
     console.print(
@@ -716,6 +777,19 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             _write_report(config.output_dir, _summary_filename(timestamp), summary, console, label="Summary written")
 
             console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(ctx.findings)}")
+
+            # The CI gate: the reported set decides the exit code.  Posture
+            # observations live in their own context list and never gate;
+            # demoted placeholder values never gate either (_gate_violations).
+            if gating:
+                violations = _gate_violations(ctx.findings, fail_on)
+                if violations:
+                    console.print(
+                        f"\n[bold red]✗ Gate failed:[/bold red] {len(violations)} finding(s) at or above "
+                        f"[bold]{fail_on}[/bold] — exit 1."
+                    )
+                    return 1
+                console.print(f"[green]✓ Gate passed:[/green] no finding(s) at or above {fail_on}.")
             return 0
     except Exception as e:
         # Phase + exception type + escaped message: enough context to route

@@ -92,6 +92,7 @@ cli:
     output_format: console  # one of: console, csv, json, html
     min_confidence: low  # confidence band to keep and above (engine confidence_bands label)
     min_severity: info  # severity level to keep and above; info keeps every finding
+    fail_on: none  # severity level that fails the scan (exit 1) when a reported finding is at or above it; none disables the gate
     offline: false  # true: resolve CVEs from the local cache (wess sync-cache); false (default): query the live feeds
   sync_cache:
     source: all  # CVE feeds: nvd, github-advisory, osv, all

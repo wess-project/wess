@@ -18,18 +18,24 @@ import pytest
 from helpers import ENGINE_CONFIG, make_console, make_finding
 from rich.console import Console
 
+from wess.config.engine_models import AppConfig
 from wess.config.loading import load_engine_config
 from wess.config.user_models import ScanConfig
 from wess.core import orchestrator
 from wess.core.findings import Finding
 from wess.core.network import NetworkInterceptor
 from wess.core.orchestrator import (
+    SYNC_CACHE_STEPS,
+    _gate_violations,
+    _hollow_gate_refusal,
     _postprocess,
     _report_filename,
     _severity_summary,
+    _Stage,
     _summary_filename,
     _summary_notes,
     _write_report,
+    run_scan,
 )
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.storage.inventory import InventoryResult
@@ -364,6 +370,186 @@ class TestSummaryNotes:
     def test_online_scan_has_no_note_even_without_a_db(self, make_cfg: Callable[..., ScanConfig]) -> None:
         config = make_cfg("https://example.com")
         assert _summary_notes(config, None) == []
+
+
+class TestHollowGateRefusal:
+    """The gate guard: a gated offline scan refuses a cache that cannot supply
+    CVE data; every other combination proceeds."""
+
+    def test_gated_offline_missing_cache_refuses(self, make_cfg: Callable[..., ScanConfig], tmp_path: Path) -> None:
+        config = make_cfg("https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high"})
+        assert _hollow_gate_refusal(config, tmp_path / "cve_cache.db") == "is missing or unusable"
+
+    def test_gated_offline_empty_cache_refuses(self, make_cfg: Callable[..., ScanConfig], tmp_path: Path) -> None:
+        database = CveDatabase(tmp_path / "cve_cache.db")  # schema only: zero CVE rows
+        try:
+            config = make_cfg("https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high"})
+            assert _hollow_gate_refusal(config, tmp_path / "cve_cache.db") == "is empty"
+        finally:
+            database.close()
+
+    def test_gated_offline_populated_cache_proceeds(self, make_cfg: Callable[..., ScanConfig], tmp_path: Path) -> None:
+        database = CveDatabase(tmp_path / "cve_cache.db")
+        database.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd")])
+        try:
+            config = make_cfg("https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high"})
+            assert _hollow_gate_refusal(config, tmp_path / "cve_cache.db") is None
+        finally:
+            database.close()
+
+    def test_ungated_offline_hollow_cache_proceeds(self, make_cfg: Callable[..., ScanConfig], tmp_path: Path) -> None:
+        # No gate: the lenient pre-sync behaviour stands — a console warning
+        # and the summary's coverage note, never a refusal.
+        config = make_cfg("https://example.com", **{"cli.scan.offline": True})
+        assert _hollow_gate_refusal(config, tmp_path / "cve_cache.db") is None
+
+    def test_gated_online_hollow_cache_proceeds(self, make_cfg: Callable[..., ScanConfig], tmp_path: Path) -> None:
+        # Online scans query the live feeds; the local cache is irrelevant.
+        config = make_cfg("https://example.com", **{"cli.scan.fail_on": "high"})
+        assert _hollow_gate_refusal(config, tmp_path / "cve_cache.db") is None
+
+
+class TestGateViolations:
+    """The --fail-on gate counts the reported set: at or above the level,
+    demoted placeholder values excluded."""
+
+    def test_counts_findings_at_or_above_fail_on(self) -> None:
+        findings = [
+            make_finding(severity="critical"),
+            make_finding(severity="high"),
+            make_finding(severity="medium"),
+            make_finding(severity="info"),
+        ]
+        assert [f.severity for f in _gate_violations(findings, "high")] == ["critical", "high"]
+        assert [f.severity for f in _gate_violations(findings, "critical")] == ["critical"]
+        assert len(_gate_violations(findings, "info")) == 4
+
+    def test_placeholder_findings_never_gate(self) -> None:
+        findings = [
+            make_finding(finding_type="secret_placeholder", severity="info", confidence=0.3),
+            make_finding(severity="high"),
+        ]
+        assert [f.severity for f in _gate_violations(findings, "info")] == ["high"]
+
+
+class TestRunScanGateWiring:
+    """run_scan's gate and guard wiring — the exit codes and console lines CI reads.
+
+    The browser, the interceptor and the stage pipeline are patched out and
+    a fake stage injects findings, so these tests pin what ``run_scan``
+    itself does around the pipeline: the guard's fail-fast before the
+    browser starts, the gate after the report and summary are written, and
+    the code each verdict returns.
+    """
+
+    @staticmethod
+    def _patch_runtime(monkeypatch: pytest.MonkeyPatch, severities: tuple[str, ...]) -> MagicMock:
+        """Patch out browser, interceptor and stages; a fake stage injects *severities*."""
+        browser = MagicMock(return_value=AsyncMock())
+        monkeypatch.setattr(orchestrator, "BrowserController", browser)
+        monkeypatch.setattr(orchestrator, "NetworkInterceptor", MagicMock())
+
+        async def _inject(ctx: Any) -> None:
+            ctx.findings.extend(make_finding(severity=s) for s in severities)
+
+        monkeypatch.setattr(orchestrator, "STAGES", (_Stage("inject", _inject),))
+        return browser
+
+    async def test_violation_exits_1_after_the_gate_line(
+        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._patch_runtime(monkeypatch, ("high", "medium"))
+        config = make_cfg("https://example.com", **{"cli.scan.fail_on": "high", "output_dir": str(tmp_path)})
+        console = make_console()
+        code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), console)
+        assert code == 1
+        out = console.export_text()
+        assert "Gate failed: 1 finding(s) at or above high" in out
+        assert "Scan complete" in out  # the verdict follows the completed scan
+        assert "Summary written" in out  # the artifacts survive a failed gate
+
+    async def test_clean_set_exits_0_with_the_pass_line(
+        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._patch_runtime(monkeypatch, ("medium", "info"))
+        config = make_cfg("https://example.com", **{"cli.scan.fail_on": "high", "output_dir": str(tmp_path)})
+        console = make_console()
+        code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), console)
+        assert code == 0
+        assert "Gate passed: no finding(s) at or above high" in console.export_text()
+
+    async def test_gate_off_prints_no_gate_line(
+        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        self._patch_runtime(monkeypatch, ("high",))
+        config = make_cfg("https://example.com", **{"output_dir": str(tmp_path)})  # fail_on: none default
+        console = make_console()
+        code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), console)
+        assert code == 0
+        assert "Gate" not in console.export_text()
+
+    async def test_gated_offline_hollow_cache_refuses_before_the_browser(
+        self,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        write_engine_config: Callable[..., Path],
+    ) -> None:
+        browser = self._patch_runtime(monkeypatch, ("high",))
+        write_engine_config(db_path=tmp_path / "nope.db")
+        config = make_cfg(
+            "https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high", "output_dir": str(tmp_path)}
+        )
+        console = make_console()
+        code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
+        assert code == 2
+        out = console.export_text()
+        assert "gate refused" in out
+        assert SYNC_CACHE_STEPS in out  # the printed fix is the sync step
+        browser.assert_not_called()  # fail-fast: the browser never starts
+
+    async def test_gated_offline_populated_cache_reaches_the_gate(
+        self,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        write_engine_config: Callable[..., Path],
+    ) -> None:
+        browser = self._patch_runtime(monkeypatch, ("high",))
+        db_path = tmp_path / "cve_cache.db"
+        database = CveDatabase(db_path)
+        database.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd")])
+        write_engine_config(db_path=db_path)
+        config = make_cfg(
+            "https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high", "output_dir": str(tmp_path)}
+        )
+        console = make_console()
+        try:
+            code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
+        finally:
+            database.close()
+        assert code == 1  # a usable cache: the scan runs and the gate fails on the high
+        out = console.export_text()
+        assert "gate refused" not in out
+        browser.assert_called_once()
+
+    async def test_ungated_offline_hollow_cache_is_not_refused(
+        self,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        write_engine_config: Callable[..., Path],
+    ) -> None:
+        browser = self._patch_runtime(monkeypatch, ())
+        write_engine_config(db_path=tmp_path / "nope.db")
+        config = make_cfg("https://example.com", **{"cli.scan.offline": True, "output_dir": str(tmp_path)})
+        console = make_console()
+        code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
+        assert code == 0
+        out = console.export_text()
+        assert "gate refused" not in out
+        assert "warning:" in out  # the lenient pre-sync warning stands, ungated
+        browser.assert_called_once()
 
 
 class TestPostprocessPersistenceElevation:

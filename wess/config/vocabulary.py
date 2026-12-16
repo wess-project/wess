@@ -25,6 +25,15 @@ OUTPUT_FORMATS = ("console", "csv", "json", "html")
 #: ``cli.scan`` model can enforce ``--min-severity`` like every other knob.
 SEVERITY_LEVELS = ("critical", "high", "medium", "low", "info")
 
+#: The ``cli.scan.fail_on`` value that disables the CI gate: the scan never
+#: exits 1 for findings, however severe.
+FAIL_ON_OFF = "none"
+
+#: Accepted ``cli.scan.fail_on`` values: the off sentinel plus the canonical
+#: severity scale — a gated scan exits 1 on a reported finding at or above
+#: the named level.
+FAIL_ON_CHOICES = (FAIL_ON_OFF, *SEVERITY_LEVELS)
+
 #: Accepted ``sync-cache --source`` values: which CVE feeds to pull.
 CVE_SOURCES = ("nvd", "github-advisory", "osv", "all")
 

@@ -443,12 +443,14 @@ Scan complete — 1 high, 1 medium
 | `--output-format FORMAT` | Output format: `console` (default), `csv`, `json`, or `html` |
 | `--min-confidence BAND` | Keep findings at or above this confidence band — an engine `confidence_bands` label (`high`, `medium`, `low`; default: `low` — keep everything) |
 | `--min-severity LEVEL` | Keep findings at or above this severity level — `critical`, `high`, `medium`, `low` or `info` (default: `info` — keep everything) |
-| `--offline` | CVE lookups from the local cache DB only — by default the scan queries NVD, GitHub Advisory and OSV live (per-query capped; feed failures degrade to no CVE findings). An empty or missing cache warns on the console with the `wess sync-cache` steps to populate it, whatever the output format is |
+| `--fail-on LEVEL` | Fail the scan (exit 1) when the reported findings include one at or above this severity level — `critical`, `high`, `medium`, `low` or `info`; `none` (default) disables the gate. A gated `--offline` scan refuses a missing or empty CVE cache (exit 2) |
+| `--offline` | CVE lookups from the local cache DB only — by default the scan queries NVD, GitHub Advisory and OSV live (per-query capped; feed failures degrade to no CVE findings). An empty or missing cache warns on the console with the `wess sync-cache` steps to populate it, whatever the output format is; a `--fail-on`-gated scan refuses instead (exit 2) |
 | `-v` / `-vv` | Increase log verbosity (INFO / DEBUG) |
 
 Every default above lives in `wess/config/default.yaml` — `cli.scan.output_format`
 for `--output-format`, `cli.scan.min_confidence` for `--min-confidence`,
 `cli.scan.min_severity` for `--min-severity`,
+`cli.scan.fail_on` for `--fail-on`,
 `cli.scan.offline` for `--offline`,
 `walker.max_depth` for `--max-depth`,
 `storage.enabled` / `storage.surfaces` for the storage flags, and the
@@ -458,6 +460,29 @@ Only `-v` is per-run: it appears in no config file. A flag that is not
 given lets the config file win, so
 `wess scan --config my.yaml https://example.com` uses `my.yaml`'s timeout even
 though `--timeout` has a value in `--help`.
+
+### Exit codes and CI gating
+
+`wess scan` exits **0** when the scan completed and the gate (if any) passed,
+**1** when `--fail-on` (config `cli.scan.fail_on`) names a severity level and
+the reported findings include one at or above it, and **2** on a tooling error
+— bad config, unreachable target, an internal failure, or a gated `--offline`
+scan whose CVE cache is missing or empty: the gate would otherwise pass on a
+scan that never looked at component vulnerabilities.
+
+The gate counts the *reported* set — the findings `--min-confidence` and
+`--min-severity` leave in the report. Posture observations carry no severity
+and never gate; demoted `secret_placeholder` values (vendor-documented
+dummies) never gate either — the same lift-out the executive summary's verdict
+makes. To gate below your reporting threshold, keep `min_severity` at or below
+`fail_on`.
+
+A gating CI step, with the cache restored from the pipeline's cache store:
+
+```bash
+wess sync-cache --source all   # incremental when the resume checkpoint survived
+wess scan "$TARGET_URL" --offline --fail-on high --output-format json
+```
 
 ### Output formats
 

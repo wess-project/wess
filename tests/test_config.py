@@ -407,6 +407,11 @@ class TestCliSettings:
         with pytest.raises(ConfigError, match=r"cli\.scan\.min_severity"):
             load_config(None, bad)
 
+    def test_fail_on_must_be_known(self) -> None:
+        bad = {"target_url": "https://example.com", "cli": {"scan": {"fail_on": "bogus"}}}
+        with pytest.raises(ConfigError, match=r"cli\.scan\.fail_on"):
+            load_config(None, bad)
+
     def test_sync_source_must_be_known(self) -> None:
         bad = {"target_url": "https://example.com", "cli": {"sync_cache": {"source": "bogus"}}}
         with pytest.raises(ConfigError, match=r"cli\.sync_cache\.source"):

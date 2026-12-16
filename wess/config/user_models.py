@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from wess.config.defaults import ConfigError, default_section_model
-from wess.config.vocabulary import CVE_SOURCES, OUTPUT_FORMATS, SEVERITY_LEVELS, STORAGE_SURFACES
+from wess.config.vocabulary import CVE_SOURCES, FAIL_ON_CHOICES, OUTPUT_FORMATS, SEVERITY_LEVELS, STORAGE_SURFACES
 
 
 class SectionModel(BaseModel):
@@ -144,6 +144,11 @@ class CliScanSettings(SectionModel):
     min_confidence: str
     min_severity: str
 
+    #: The CI gate: ``none`` (the default) disables it; a severity level
+    #: makes the scan exit 1 when the reported findings include one at or
+    #: above that level.  Flag: ``scan --fail-on``.
+    fail_on: str
+
     #: ``true`` resolves CVE findings from the local cache populated by
     #: ``wess sync-cache``; ``false`` (the default) queries the live feeds
     #: (NVD, GitHub Advisory, OSV) for every fingerprinted product and
@@ -174,6 +179,13 @@ class CliScanSettings(SectionModel):
     def _validate_min_severity(cls, value: str) -> str:
         if value not in SEVERITY_LEVELS:
             raise ValueError(f"must be one of {', '.join(SEVERITY_LEVELS)}, got: {value!r}")
+        return value
+
+    @field_validator("fail_on")
+    @classmethod
+    def _validate_fail_on(cls, value: str) -> str:
+        if value not in FAIL_ON_CHOICES:
+            raise ValueError(f"must be one of {', '.join(FAIL_ON_CHOICES)}, got: {value!r}")
         return value
 
 

@@ -13,7 +13,9 @@ Every option below declares the single configuration key it overrides in its
 them all; an option the user does not give leaves the key to ``--config`` or
 to ``wess/config/default.yaml``.  Only ``--verbose`` stays per-run.
 
-Exit codes: 0 = ok, 2 = error (bad config, unreachable target, internal).
+Exit codes: 0 = ok, 1 = gate violation (a reported finding at or above --fail-on),
+2 = error (bad config, unreachable target, internal, or a gated --offline scan
+whose CVE cache cannot supply data).
 """
 
 from __future__ import annotations
@@ -233,6 +235,18 @@ def scan(
             ),
         ),
         ConfigKey("cli.scan.offline"),
+    ] = None,
+    fail_on: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on",
+            help=(
+                "Fail the scan (exit 1) when the reported findings include one at or above this severity "
+                "level — one of critical, high, medium, low, info; 'none' (default) disables the gate. "
+                "A gated --offline scan refuses a missing or empty CVE cache (exit 2)."
+            ),
+        ),
+        ConfigKey("cli.scan.fail_on"),
     ] = None,
     verbose: VerboseOption = 0,
 ) -> None:
