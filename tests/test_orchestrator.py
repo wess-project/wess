@@ -7,14 +7,17 @@ pins the pure helper behavior and the stage registry in isolation.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from builders import osv_record
 from helpers import ENGINE_CONFIG, make_console, make_finding
 from rich.console import Console
 
@@ -42,6 +45,9 @@ from wess.core.scanner.storage.inventory import InventoryResult
 from wess.core.scanner.vuln import _Fingerprint
 from wess.db.models import CveDatabase, CveRow
 from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
+
+if TYPE_CHECKING:
+    from conftest import MockHttp
 
 
 class TestStageRegistry:
@@ -574,3 +580,134 @@ class TestPostprocessPersistenceElevation:
         out = self._run(make_cfg, {"https://example.com": False})
         assert out[0].severity == "high"
         assert "persistent storage" not in out[0].detail
+
+
+class TestLibraryCveWiring:
+    """The ``libraries`` stage's end-to-end CVE contract, in both modes.
+
+    Online, the inventoried packages are queried against the live feeds
+    and the rows seed the throwaway in-memory cache the matcher reads;
+    offline, the synced file cache backs the same pass.
+    :class:`TestLibrariesStage` pins the stage's call contract against a
+    mocked matcher and ``test_vuln.py`` the matcher's range rules; these
+    tests run the real stage, the real lookup (over a mocked transport)
+    and the real matcher, so a break in the wiring — the wrong cache
+    handed to the matcher, a feed query that never runs, a match that
+    never reaches the report — fails here in whichever mode it lands.
+    """
+
+    _LIB = Library(name="jquery", version="3.3.1", source_url="https://code.jquery.com/jquery-3.3.1.min.js")
+
+    def _patch_runtime(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Browser, interceptor and pipeline down to the real libraries stage."""
+        monkeypatch.setattr(orchestrator, "BrowserController", MagicMock(return_value=AsyncMock()))
+        monkeypatch.setattr(orchestrator, "NetworkInterceptor", MagicMock())
+        monkeypatch.setattr(orchestrator, "STAGES", (_Stage("libraries", orchestrator._stage_libraries),))
+        monkeypatch.setattr(orchestrator, "evaluate_library_probe", AsyncMock(return_value=[]))
+        monkeypatch.setattr(orchestrator, "identify_libraries", MagicMock(return_value=[self._LIB]))
+
+    @staticmethod
+    def _report(tmp_path: Path) -> dict[str, Any]:
+        (report,) = list(tmp_path.glob("*-scan-report.json"))
+        data: dict[str, Any] = json.loads(report.read_text())
+        return data
+
+    async def test_online_scan_matches_libraries_against_the_live_feeds(
+        self,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        mock_http: MockHttp,
+    ) -> None:
+        rec = osv_record(
+            "OSV-2024-0001",
+            aliases=["CVE-2019-11358"],
+            ecosystem="npm",
+            name="jquery",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.4.0"}]}],
+        )
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if "osv" in str(request.url):
+                return httpx.Response(200, json={"vulns": [rec]})
+            return httpx.Response(200, json=[])  # GitHub: no advisories
+
+        mock_http(handler)  # the client run_scan builds routes through the mock transport
+        self._patch_runtime(monkeypatch)
+        config = make_cfg("https://example.com", "json", **{"output_dir": str(tmp_path)})
+
+        code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), make_console())
+
+        assert code == 0
+        # Both package feeds were queried for the inventoried package — and
+        # only those: the NVD products pass is not part of this stage.
+        osv = next(r for r in requests if "osv" in str(r.url))
+        assert json.loads(osv.content) == {"package": {"name": "jquery", "ecosystem": "npm"}, "version": "3.3.1"}
+        github = next(r for r in requests if "github" in str(r.url))
+        assert github.url.params["affects"] == "jquery"
+        assert github.url.params["ecosystem"] == "npm"
+        assert not any("nvd" in str(r.url) for r in requests)
+        # The match the feeds returned reached the report...
+        data = self._report(tmp_path)
+        matches = [f for f in data["findings"] if f["finding_type"] == "cve_match"]
+        assert len(matches) == 1
+        finding = matches[0]
+        assert finding["location"] == self._LIB.source_url
+        assert finding["detail"].startswith("jquery@3.3.1 is affected by CVE-2019-11358")
+        assert finding["cve"]["cve_id"] == "CVE-2019-11358"
+        # ...alongside the inventory entry it was made against.
+        assert len(data["libraries"]) == 1
+        lib = data["libraries"][0]
+        assert (lib["name"], lib["version"], lib["source_url"]) == ("jquery", "3.3.1", self._LIB.source_url)
+
+    async def test_offline_scan_matches_libraries_against_the_synced_cache(
+        self,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        write_engine_config: Callable[..., Path],
+        mock_http: MockHttp,
+    ) -> None:
+        db_path = tmp_path / "cve_cache.db"
+        database = CveDatabase(db_path)
+        database.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2019-11358",
+                    "npm/jquery",
+                    "",
+                    "3.4.0",
+                    6.1,
+                    "XSS via htmlPrefilter",
+                    "2020-04-29",
+                    "osv",
+                    ecosystem="npm",
+                    package_name="jquery",
+                    severity_label="MODERATE",
+                )
+            ]
+        )
+        write_engine_config(db_path=db_path)
+        # A feed query in offline mode is the bug this test exists to catch.
+        mock_http(lambda _request: pytest.fail("offline scan queried a CVE feed"))
+        self._patch_runtime(monkeypatch)
+        config = make_cfg("https://example.com", "json", **{"cli.scan.offline": True, "output_dir": str(tmp_path)})
+        console = make_console()
+        try:
+            code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
+        finally:
+            database.close()
+
+        assert code == 0
+        data = self._report(tmp_path)
+        matches = [f for f in data["findings"] if f["finding_type"] == "cve_match"]
+        assert len(matches) == 1
+        finding = matches[0]
+        assert finding["location"] == self._LIB.source_url
+        assert finding["detail"] == "jquery@3.3.1 is affected by CVE-2019-11358 | CVSS 6.1 | MODERATE | XSS via htmlPrefilter"
+        assert finding["cve"]["cve_id"] == "CVE-2019-11358"
+        assert len(data["libraries"]) == 1
+        lib = data["libraries"][0]
+        assert (lib["name"], lib["version"], lib["source_url"]) == ("jquery", "3.3.1", self._LIB.source_url)

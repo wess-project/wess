@@ -1465,16 +1465,17 @@ class TestFindingRanking:
         data = json.loads(files[0].read_text())
         # The exact ranked sequence for the deterministic fixture page: the
         # JSON array carries the same (severity, confidence) order the console
-        # prints, numeric scores included (only the console labels bands).
+        # prints, confidence as its band label (ranking still compares the
+        # numeric scores — the labels only shape what the report shows).
         assert [(f["severity"], f["confidence"], f["finding_type"], f["location"]) for f in data["findings"]] == [
-            ("high", 0.9, "secret_value", "apiKey"),
-            ("high", 0.9, "secret_value", "encodedSecret"),
-            ("high", 0.6, "secret_value", "encodedSecret"),
-            ("medium", 0.5, "secret_key", "apiKey"),
-            ("medium", 0.5, "secret_key", "config.aws_secret"),
-            ("medium", 0.5, "secret_key", "encodedSecret"),
-            ("info", 0.8, "vuln_header", f"{fixture_server.base_url}/secret.html"),
-            ("info", 0.3, "secret_placeholder", "config.aws_secret"),
+            ("high", "high", "secret_value", "apiKey"),
+            ("high", "high", "secret_value", "encodedSecret"),
+            ("high", "medium", "secret_value", "encodedSecret"),
+            ("medium", "medium", "secret_key", "apiKey"),
+            ("medium", "medium", "secret_key", "config.aws_secret"),
+            ("medium", "medium", "secret_key", "encodedSecret"),
+            ("info", "high", "vuln_header", f"{fixture_server.base_url}/secret.html"),
+            ("info", "low", "secret_placeholder", "config.aws_secret"),
         ]
         # Page-context findings are never third-party.
         assert all(f["third_party"] is False for f in data["findings"])

@@ -39,7 +39,7 @@ class TestDefaults:
         assert cfg.timeout_seconds == 30
         assert cfg.headless is True
         assert cfg.output_dir == Path("./reports")
-        assert cfg.user_agent == "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
+        assert cfg.user_agent == "Wess-Audit-Tool/0.1"
         assert cfg.walker.max_depth == 8
         assert cfg.walker.max_properties_per_level == 500
         assert cfg.walker.skip_prototypes is True

@@ -4,26 +4,40 @@
 # target's commands directly — each recipe below is its complete command
 # list (e.g. test-python is `uv run pytest -q -n auto`).
 
-.PHONY: test coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js clean audit setup install dead-code serve-example docker test-packaging
+.PHONY: test test-coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js format-fix clean audit setup setup-runtime setup-dev install dead-code serve-example docker test-packaging quality-gates
 
 CURRENT_DIR := $(CURDIR)
 
 test: test-python test-js
 
-coverage: test-python-coverage test-js-coverage
+test-coverage: test-python-coverage test-js-coverage
 
 lint: lint-python lint-js
 
 format: format-python format-js
 
-setup:
-	@echo "\n==== Running setup\n"
+setup: setup-runtime setup-dev
+
+install: install-runtime install-dev
+
+quality-gates: lint format dead-code audit test-coverage
+
+setup-runtime:
+	@echo "\n==== Running setup-runtime\n"
+	curl -LsSf https://astral.sh/uv/install.sh | sh
+	uv run playwright install chromium
+	
+setup-dev:
+	@echo "\n==== Running setup-dev\n"
 	docker pull ghcr.io/gitleaks/gitleaks:latest
 	docker pull ghcr.io/google/osv-scanner:latest
 
-install:
-	@echo "\n==== Running install\n"
+install-runtime:
+	@echo "\n==== Running install-runtime\n"
 	uv sync
+
+install-dev:
+	@echo "\n==== Running install-dev\n"
 	npm install
 
 dead-code:
@@ -36,18 +50,7 @@ test-python:
 
 test-js:
 	@echo "\n==== Running javascript tests\n"
-	node tests/node/secret_matcher.test.js
-	node tests/node/probe_helpers.test.js
-	node tests/node/storage_probe.test.js
-	node tests/node/indexeddb_probe.test.js
-	node tests/node/cache_probe.test.js
-	node tests/node/opfs_probe.test.js
-	node tests/node/sw_probe.test.js
-	node tests/node/token_analysis.test.js
-	node tests/node/posture_probe.test.js
-	node tests/node/quota_probe.test.js
-	node tests/node/escapes_probe.test.js
-	node tests/node/walker.test.js
+	for f in tests/node/*.test.js; do node "$$f"; done
 
 test-python-coverage:
 	@echo "\n==== Running python coverage\n"
@@ -74,14 +77,18 @@ lint-python:
 lint-js:
 	@echo "\n=== Linting javascript code\n"
 	npx eslint wess/core/ tests/node/
-	npx prettier --check wess/core/ tests/node/
 
 format-python:
-	@echo "\n=== Formatting python code\n"
-	uv run ruff format .
+	@echo "\n=== Checking python formatting\n"
+	uv run ruff format --check .
 
 format-js:
-	@echo "\n=== Formatting javascript code\n"
+	@echo "\n=== Checking javascript formatting\n"
+	npx prettier --check wess/core/ tests/node/
+
+format-fix:
+	@echo "\n=== Fixing formatting (python + javascript)\n"
+	uv run ruff format .
 	npx prettier --write wess/core/ tests/node/
 
 clean:
@@ -106,10 +113,5 @@ serve-example:
 	@echo "\n==== Serving the wess example page ====\n"
 	@echo "  examples/ is served at http://localhost:8000"
 	@echo "  Scan it with:  uv run wess scan http://localhost:8000"
-	@echo "  Optional (enables the cve_match demo, one-time):"
-	@echo "    uv run python examples/seed_cve_cache.py"
-	@echo "  Afterwards, re-sync the CVE cache from scratch:"
-	@echo "    uv run wess sync-cache --source all --fresh"
 	@echo ""
 	uv run python examples/serve.py
-

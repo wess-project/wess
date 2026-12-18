@@ -8,7 +8,7 @@ target_url: ""            # required; usually passed as the scan <url> argument
 timeout_seconds: 30       # must be > 0
 headless: true
 output_dir: ./reports
-user_agent: "Wess-Audit-Tool/0.1 (+https://github.com/example/wess)"
+user_agent: "Wess-Audit-Tool/0.1"
 viewport_width: 1920        # browser viewport width in px — the rendering half of the browser identity
 viewport_height: 1080       # browser viewport height in px
 

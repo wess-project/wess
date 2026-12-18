@@ -262,31 +262,35 @@ class TestRenderConsole:
 
 class TestRenderCsv:
     def test_header_and_row(self) -> None:
-        text = render_csv([make_finding()])
+        text = render_csv([make_finding()], bands=BANDS)
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)
         assert len(rows) == 1
         assert rows[0]["finding_type"] == "secret_value"
         assert rows[0]["severity"] == "high"
-        assert rows[0]["confidence"] == "0.9"
+        assert rows[0]["confidence"] == "high"
         assert rows[0]["location"] == "window.apiKey"
         assert rows[0]["value_preview"] == "AKIAIOSFODNN7EXAMPLE"
         assert rows[0]["risk"] == "A live secret value was exposed in the page's JS object graph."
 
+    def test_confidence_renders_as_a_band_label(self) -> None:
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding(confidence=0.6)], bands=BANDS))))
+        assert rows[0]["confidence"] == "medium"
+
     def test_multiple_findings(self) -> None:
-        text = render_csv([make_finding(), make_finding(finding_type="secret_key", severity="medium")])
+        text = render_csv([make_finding(), make_finding(finding_type="secret_key", severity="medium")], bands=BANDS)
         rows = list(csv.DictReader(io.StringIO(text)))
         assert len(rows) == 2
         assert rows[1]["finding_type"] == "secret_key"
 
     def test_empty(self) -> None:
-        text = render_csv([])
+        text = render_csv([], bands=BANDS)
         reader = csv.DictReader(io.StringIO(text))
         assert list(reader) == []
 
     def test_special_characters_escaped(self) -> None:
         f = make_finding(detail='He said "hello", ok?')
-        text = render_csv([f])
+        text = render_csv([f], bands=BANDS)
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)
         assert rows[0]["detail"] == 'He said "hello", ok?'
@@ -298,38 +302,38 @@ class TestRenderCsv:
                 "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
             )
         )
-        rows = list(csv.DictReader(io.StringIO(render_csv([f]))))
+        rows = list(csv.DictReader(io.StringIO(render_csv([f], bands=BANDS))))
         assert rows[0]["references"] == (
             "https://nvd.nist.gov/vuln/detail/CVE-2024-0001; https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
         )
 
     def test_references_empty_when_absent(self) -> None:
-        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()]))))
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()], bands=BANDS))))
         assert rows[0]["references"] == ""
 
     def test_third_party_column(self) -> None:
-        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding(third_party=True)]))))
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding(third_party=True)], bands=BANDS))))
         assert rows[0]["third_party"] == "true"
 
     def test_third_party_column_false_by_default(self) -> None:
-        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()]))))
+        rows = list(csv.DictReader(io.StringIO(render_csv([make_finding()], bands=BANDS))))
         assert rows[0]["third_party"] == "false"
 
     def test_matched_pattern_excluded(self) -> None:
-        text = render_csv([make_finding()])
+        text = render_csv([make_finding()], bands=BANDS)
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)
         assert "matched_pattern" not in rows[0]
 
     def test_source_excluded(self) -> None:
-        text = render_csv([make_finding()])
+        text = render_csv([make_finding()], bands=BANDS)
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)
         assert "source" not in rows[0]
 
     def test_cve_columns_populated(self) -> None:
         f = make_finding(finding_type="cve_match", cve=make_cve())
-        row = next(iter(csv.DictReader(io.StringIO(render_csv([f])))))
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([f], bands=BANDS)))))
         assert row["cve_id"] == "CVE-2024-0099"
         assert row["ghsa_id"] == "GHSA-aaaa-bbbb-cccc"
         assert row["cve_source"] == "nvd+github-advisory"
@@ -352,7 +356,7 @@ class TestRenderCsv:
         assert row["cve_description"] == "mod_xss overflow"
 
     def test_cve_columns_empty_without_detail(self) -> None:
-        row = next(iter(csv.DictReader(io.StringIO(render_csv([make_finding()])))))
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([make_finding()], bands=BANDS)))))
         assert "cve" not in row
         for column in ("cve_id", "cve_source", "affected_range", "cvss_score", "epss_percentile", "cve_description"):
             assert row[column] == ""
@@ -360,13 +364,13 @@ class TestRenderCsv:
     def test_cve_columns_empty_scalars(self) -> None:
         cve = make_cve(cvss_score=None, epss_score=None, epss_percentile=None, ghsa_id=None, vendor=None)
         f = make_finding(finding_type="cve_match", cve=cve)
-        row = next(iter(csv.DictReader(io.StringIO(render_csv([f])))))
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([f], bands=BANDS)))))
         for column in ("cvss_score", "epss_score", "epss_percentile", "ghsa_id", "vendor"):
             assert row[column] == ""
 
     def test_posture_section_labeled(self) -> None:
         posture = make_posture_finding()
-        lines = render_csv([make_finding(), posture]).splitlines()
+        lines = render_csv([make_finding(), posture], bands=BANDS).splitlines()
         assert lines[0].startswith("finding_type,")
         assert lines[1].startswith("secret_value,")
         # Blank line, label row, slim header, posture rows.
@@ -376,12 +380,12 @@ class TestRenderCsv:
         assert lines[5].startswith("permission_posture,permission:camera")
 
     def test_no_posture_section_without_posture_findings(self) -> None:
-        text = render_csv([make_finding()])
+        text = render_csv([make_finding()], bands=BANDS)
         assert "Posture Findings" not in text
         assert len(text.splitlines()) == 2
 
     def test_libraries_section_labeled(self) -> None:
-        lines = render_csv([make_finding()], libraries=[make_library()]).splitlines()
+        lines = render_csv([make_finding()], libraries=[make_library()], bands=BANDS).splitlines()
         # Blank line, label row, slim header, library rows — after the findings.
         assert lines[2] == ""
         assert lines[3] == "JavaScript Libraries"
@@ -389,27 +393,31 @@ class TestRenderCsv:
         assert lines[5].startswith("jquery,3.6.0,https://cdnjs.cloudflare.com")
 
     def test_no_libraries_section_without_libraries(self) -> None:
-        text = render_csv([make_finding()])
+        text = render_csv([make_finding()], bands=BANDS)
         assert "JavaScript Libraries" not in text
         assert len(text.splitlines()) == 2
 
 
 class TestRenderJson:
     def test_structure(self) -> None:
-        data = json.loads(render_json([make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding()], bands=BANDS))["findings"]
         assert isinstance(data, list)
         assert len(data) == 1
         assert data[0]["finding_type"] == "secret_value"
         assert data[0]["severity"] == "high"
-        assert data[0]["confidence"] == 0.9
+        assert data[0]["confidence"] == "high"
         assert data[0]["location"] == "window.apiKey"
         assert data[0]["risk"] == "A live secret value was exposed in the page's JS object graph."
 
+    def test_confidence_renders_as_a_band_label(self) -> None:
+        data = json.loads(render_json([make_finding(confidence=0.6)], bands=BANDS))["findings"]
+        assert data[0]["confidence"] == "medium"
+
     def test_empty(self) -> None:
-        assert json.loads(render_json([])) == {"findings": [], "postureFindings": [], "libraries": []}
+        assert json.loads(render_json([], bands=BANDS)) == {"findings": [], "postureFindings": [], "libraries": []}
 
     def test_all_fields_present(self) -> None:
-        data = json.loads(render_json([make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding()], bands=BANDS))["findings"]
         expected_keys = {
             "finding_type",
             "severity",
@@ -426,33 +434,33 @@ class TestRenderJson:
 
     def test_references_array(self) -> None:
         f = make_finding(references=("https://nvd.nist.gov/vuln/detail/CVE-2024-0001",))
-        data = json.loads(render_json([f]))["findings"]
+        data = json.loads(render_json([f], bands=BANDS))["findings"]
         assert data[0]["references"] == ["https://nvd.nist.gov/vuln/detail/CVE-2024-0001"]
 
     def test_references_empty_array_when_absent(self) -> None:
-        data = json.loads(render_json([make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding()], bands=BANDS))["findings"]
         assert data[0]["references"] == []
 
     def test_matched_pattern_excluded(self) -> None:
-        data = json.loads(render_json([make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding()], bands=BANDS))["findings"]
         assert "matched_pattern" not in data[0]
 
     def test_source_excluded(self) -> None:
-        data = json.loads(render_json([make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding()], bands=BANDS))["findings"]
         assert "source" not in data[0]
 
     def test_third_party_boolean(self) -> None:
-        data = json.loads(render_json([make_finding(third_party=True), make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding(third_party=True), make_finding()], bands=BANDS))["findings"]
         assert data[0]["third_party"] is True
         assert data[1]["third_party"] is False
 
     def test_cve_null_without_detail(self) -> None:
-        data = json.loads(render_json([make_finding()]))["findings"]
+        data = json.loads(render_json([make_finding()], bands=BANDS))["findings"]
         assert data[0]["cve"] is None
 
     def test_cve_nested_object(self) -> None:
         f = make_finding(finding_type="cve_match", cve=make_cve(ghsa_id=None, epss_score=None))
-        cve = json.loads(render_json([f]))["findings"][0]["cve"]
+        cve = json.loads(render_json([f], bands=BANDS))["findings"][0]["cve"]
         assert cve["cve_id"] == "CVE-2024-0099"
         assert cve["product"] == "Apache HTTP Server"
         assert cve["source"] == "nvd+github-advisory"
@@ -473,11 +481,11 @@ class TestRenderJson:
         assert cve["package_name"] == "apache/httpd"
 
     def test_top_level_keys(self) -> None:
-        assert set(json.loads(render_json([make_finding()])).keys()) == {"findings", "postureFindings", "libraries"}
+        assert set(json.loads(render_json([make_finding()], bands=BANDS)).keys()) == {"findings", "postureFindings", "libraries"}
 
     def test_posture_findings_separated(self) -> None:
         posture = make_posture_finding()
-        data = json.loads(render_json([make_finding(), posture]))
+        data = json.loads(render_json([make_finding(), posture], bands=BANDS))
         assert [f["finding_type"] for f in data["findings"]] == ["secret_value"]
         assert [f["finding_type"] for f in data["postureFindings"]] == ["permission_posture"]
         # Slim model: posture objects carry exactly the three model fields.
@@ -485,11 +493,11 @@ class TestRenderJson:
 
     def test_libraries_array(self) -> None:
         lib = make_library()
-        data = json.loads(render_json([make_finding()], libraries=[lib]))
+        data = json.loads(render_json([make_finding()], libraries=[lib], bands=BANDS))
         assert data["libraries"] == [{"name": "jquery", "version": "3.6.0", "source_url": lib.source_url}]
 
     def test_libraries_empty_array_without_libraries(self) -> None:
-        data = json.loads(render_json([make_finding()]))
+        data = json.loads(render_json([make_finding()], bands=BANDS))
         assert data["libraries"] == []
 
 
@@ -708,12 +716,12 @@ class TestOsvProvenance:
         assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in text
 
     def test_csv_shows_cve_source_and_osv_reference(self) -> None:
-        row = next(iter(csv.DictReader(io.StringIO(render_csv([self.make_osv_finding()])))))
+        row = next(iter(csv.DictReader(io.StringIO(render_csv([self.make_osv_finding()], bands=BANDS)))))
         assert row["cve_source"] == "nvd+osv"
         assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in row["references"]
 
     def test_json_shows_cve_source_and_osv_reference(self) -> None:
-        data = json.loads(render_json([self.make_osv_finding()]))["findings"][0]
+        data = json.loads(render_json([self.make_osv_finding()], bands=BANDS))["findings"][0]
         assert data["cve"]["source"] == "nvd+osv"
         assert "https://osv.dev/vulnerability/PYSEC-2024-0099" in data["references"]
 

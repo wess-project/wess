@@ -13,9 +13,10 @@ The JS library inventory (:class:`~wess.core.scanner.libraries.Library`)
 is reported alongside the findings as a separate ``libraries`` set in
 every format — an inventory, not a finding set.
 
-The human-facing renderers (console, HTML) show each finding's confidence
-score as a band label from the engine's ``confidence_bands`` table; the
-machine formats (CSV, JSON) carry the numeric score.
+Every format shows each finding's confidence as a band label from the
+engine's ``confidence_bands`` table — the CSV and JSON renderers report
+the label in place of the numeric score; ranking and ``--min-confidence``
+still compare scores.
 
 The executive summary (:func:`render_summary`) is the plain-text brief
 written beside every report on every scan, whatever the selected format:
@@ -313,8 +314,11 @@ def _cve_csv_row(cve: CveDetail | None) -> dict[str, object]:
     }
 
 
-def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Library] = ()) -> str:
+def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Library] = (), *, bands: Mapping[str, float]) -> str:
     """Render findings as a CSV string (header + one row per finding, excludes matched_pattern).
+
+    ``confidence`` is a band label (e.g. ``high``) from the engine's
+    ``confidence_bands`` table — not the numeric score.
 
     ``references`` is a ``; ``-joined list of source URLs (empty when the
     finding has none).  ``third_party`` is ``true``/``false``.  ``cve_match``
@@ -336,6 +340,7 @@ def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Lib
         row: dict[str, object] = {k: v for k, v in asdict(f).items() if k in _CSV_FIELDS}
         row["references"] = "; ".join(f.references)
         row["third_party"] = "true" if f.third_party else "false"
+        row["confidence"] = confidence_label(f.confidence, bands)
         row.update(_cve_csv_row(f.cve))
         writer.writerow(row)
     if posture:
@@ -361,8 +366,13 @@ def render_csv(findings: list[Finding | PostureFinding], libraries: Sequence[Lib
 _JSON_EXCLUDED_FIELDS = {"matched_pattern", "source"}
 
 
-def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Library] = ()) -> str:
+def render_json(
+    findings: list[Finding | PostureFinding], libraries: Sequence[Library] = (), *, bands: Mapping[str, float]
+) -> str:
     """Render findings as pretty-printed JSON (excludes matched_pattern, source).
+
+    ``confidence`` is a band label (e.g. ``high``) from the engine's
+    ``confidence_bands`` table — not the numeric score.
 
     The top level is an object with three arrays: ``findings`` (the regular
     findings), ``postureFindings`` (the posture observations, reported
@@ -382,7 +392,13 @@ def render_json(findings: list[Finding | PostureFinding], libraries: Sequence[Li
     rest, posture = _split_posture(findings)
 
     def serialize(items: list[Finding] | list[PostureFinding]) -> list[dict[str, object]]:
-        return [{k: v for k, v in asdict(f).items() if k not in _JSON_EXCLUDED_FIELDS} for f in items]
+        rows: list[dict[str, object]] = []
+        for f in items:
+            row = {k: v for k, v in asdict(f).items() if k not in _JSON_EXCLUDED_FIELDS}
+            if isinstance(f, Finding):
+                row["confidence"] = confidence_label(f.confidence, bands)
+            rows.append(row)
+        return rows
 
     data = {
         "findings": serialize(rest),
@@ -982,16 +998,17 @@ def render_report(
     alongside the findings in every format, never mixed into them.
 
     ``bands`` is the engine's confidence band table (label -> floor,
-    matched highest-floor-first): the console and HTML renderers show each finding's
-    score as its band label; the CSV and JSON renderers keep the number.
+    matched highest-floor-first): every renderer shows each finding's
+    confidence as its band label — the CSV and JSON ``confidence`` field
+    carries the label, not the number.
     """
     if output_format == "console":
         render_console(findings, console, libraries, bands=bands)
         return None
     if output_format == "csv":
-        return render_csv(findings, libraries)
+        return render_csv(findings, libraries, bands=bands)
     if output_format == "json":
-        return render_json(findings, libraries)
+        return render_json(findings, libraries, bands=bands)
     if output_format == "html":
         return render_html(findings, url, libraries, bands=bands)
     raise ValueError(f"unknown output format: {output_format!r}; known formats: {', '.join(OUTPUT_FORMATS)}")
