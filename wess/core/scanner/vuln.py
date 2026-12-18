@@ -9,13 +9,15 @@ list:
    is parsed with the product/version extraction regexes. A parsed
    product+version yields one ``vuln_header`` finding describing what was
    detected.
-2. **CVE lookup** - each fingerprinted product is resolved to a canonical
-   product string via :meth:`CveDatabase.resolve_product` and looked up
-   with :meth:`CveDatabase.lookup_cves`. Matching CVEs yield ``cve_match``
-   findings (severity from the CVE's ``severity_label`` normalised onto the
-   canonical scale, falling back to the CVSS score). Versions adjacent to the
-   vulnerable range (±1 patch) yield a lower-confidence ``info`` finding
-   instead.
+2. **CVE lookup** - each fingerprinted product is resolved to the ordered
+   candidate product strings it can stand for via
+   :meth:`CveDatabase.resolve_candidates` and looked up with
+   :meth:`CveDatabase.lookup_cves` across all of them; rows sharing a CVE
+   id merge into one finding. Matching CVEs yield ``cve_match`` findings
+   (severity from the CVE's ``severity_label`` normalised onto the
+   canonical scale, falling back to the CVSS score). Versions adjacent to
+   the vulnerable range (±1 patch) yield a lower-confidence ``info``
+   finding instead.
 3. **Suspicious paths** - every request URL path is matched against the
    configured ``suspicious_paths`` regex list; a hit yields a
    ``vuln_path`` finding.
@@ -200,6 +202,70 @@ def _is_adjacent(row: CveRow, version: str) -> bool:
     return near(row.version_min) or near(row.version_max)
 
 
+#: Canonical feed order for accumulated ``source`` values — the order
+#: :meth:`CveDatabase.upsert_cves` accumulates them in, too.
+_SOURCE_ORDER = ("nvd", "github-advisory", "osv")
+
+
+def _accumulate_sources(*sources: str) -> str:
+    """The union of several rows' ``source`` tokens, in canonical feed order.
+
+    Unknown tokens (none of the three feeds produce any today) keep their
+    encounter order at the end rather than being dropped.
+    """
+    tokens: dict[str, None] = {}
+    for source in sources:
+        for token in source.split("+"):
+            tokens.setdefault(token, None)
+    ordered = [token for token in _SOURCE_ORDER if token in tokens]
+    ordered.extend(token for token in tokens if token not in _SOURCE_ORDER)
+    return "+".join(ordered)
+
+
+def _merge_cve_row(first: CveRow, second: CveRow) -> CveRow:
+    """Merge two rows of one CVE, the higher-CVSS row representing.
+
+    The representative's product identity and severity label drive the
+    finding (mixing labels across feeds would break label/score
+    coherence); ``source`` accumulates in canonical feed order, the
+    reference URLs union in encounter order, and the feed-specific
+    enrichment fields (GHSA id, CWE, fixed version, CVSS vector, EPSS)
+    fall back to whichever row cached them.
+    """
+    best, other = (second, first) if (second.cvss_score or 0.0) > (first.cvss_score or 0.0) else (first, second)
+    return replace(
+        best,
+        source=_accumulate_sources(first.source, second.source),
+        references=tuple(dict.fromkeys((*first.references, *second.references))),
+        ghsa_id=best.ghsa_id or other.ghsa_id,
+        cwe_id=best.cwe_id or other.cwe_id,
+        cwe_name=best.cwe_name or other.cwe_name,
+        fixed_version=best.fixed_version or other.fixed_version,
+        cvss_vector=best.cvss_vector or other.cvss_vector,
+        epss_score=best.epss_score if best.epss_score is not None else other.epss_score,
+        epss_percentile=best.epss_percentile if best.epss_percentile is not None else other.epss_percentile,
+    )
+
+
+def _merge_cve_rows(rows: Sequence[CveRow]) -> list[CveRow]:
+    """One row per ``cve_id``, in first-seen order.
+
+    The same CVE can reach one token through several candidate products
+    (an NVD ``"vendor product"`` row and a registry ``"ecosystem/name"``
+    row of the same advisory, say): the cache's ``(cve_id, product)``
+    upsert merge cannot dedup across those product spellings, so the
+    matcher collapses them here — one finding per CVE, not one per feed.
+    """
+    merged: dict[str, CveRow] = {}
+    for row in rows:
+        first = merged.get(row.cve_id)
+        if first is None:
+            merged[row.cve_id] = row
+        else:
+            merged[row.cve_id] = _merge_cve_row(first, row)
+    return list(merged.values())
+
+
 class VulnMatcher:
     """Runs the vulnerability checks over captured network records."""
 
@@ -307,17 +373,26 @@ class VulnMatcher:
     def _cve_findings(self, record: NetworkRecord, fp: _Fingerprint) -> list[Finding]:
         if self._db is None:
             return []
-        product = self._db.resolve_product(fp.product)
-        if product is None:
+        candidates = self._db.resolve_candidates(fp.product)
+        if not candidates:
             return []
-        try:
-            rows = self._db.lookup_cves(product, fp.version)
-        except sqlite3.Error as e:  # corrupt/locked DB: degrade to no CVE findings
-            log.warning("CVE lookup failed for %s/%s: %s", fp.product, fp.version, e)
-            return []
+        rows: list[CveRow] = []
+        lookup_failed = False
+        for product in candidates:
+            try:
+                rows.extend(self._db.lookup_cves(product, fp.version))
+            except sqlite3.Error as e:  # corrupt/locked DB: degrade to no CVE findings
+                lookup_failed = True
+                log.warning("CVE lookup failed for %s/%s: %s", fp.product, fp.version, e)
         if not rows:
-            # No exact match: check for adjacent-version (±1 patch) hits.
-            return self._adjacent_findings(record, fp, product)
+            if lookup_failed:
+                # The exact-match queries failed and no candidate answered:
+                # the adjacent pass would query the same untrustworthy
+                # table — degrade to the header finding alone.
+                return []
+            # No exact match in any candidate: check for adjacent-version (±1 patch) hits.
+            return self._adjacent_findings(record, fp, candidates)
+        rows = _merge_cve_rows(rows)
         rows.sort(key=lambda r: (severity_rank(_severity_for(r)), -(r.cvss_score or 0)))
         return [
             Finding(
@@ -327,23 +402,25 @@ class VulnMatcher:
                 location=record.url,
                 detail=f"{fp.product}/{fp.version} is affected by {_cve_brief(row)}",
                 value_preview=fp.header_value[: self._preview_limit],
-                matched_pattern=product,
+                matched_pattern=row.product,
                 source="network",
                 risk=self._risk_mapping.describe("cve_match"),
                 references=_cve_references(row),
-                cve=CveDetail.from_row(row, product),
+                cve=CveDetail.from_row(row, row.product),
             )
             for row in rows
         ]
 
-    def _adjacent_findings(self, record: NetworkRecord, fp: _Fingerprint, product: str) -> list[Finding]:
+    def _adjacent_findings(self, record: NetworkRecord, fp: _Fingerprint, candidates: Sequence[str]) -> list[Finding]:
         if self._db is None:
             return []
-        try:
-            rows = self._db.lookup_product(product)
-        except sqlite3.Error as e:
-            log.warning("CVE product lookup failed for %s: %s", product, e)
-            return []
+        rows: list[CveRow] = []
+        for product in candidates:
+            try:
+                rows.extend(self._db.lookup_product(product))
+            except sqlite3.Error as e:
+                log.warning("CVE product lookup failed for %s: %s", product, e)
+        adjacent = [row for row in rows if _is_adjacent(row, fp.version)]
         return [
             Finding(
                 finding_type="cve_match",
@@ -355,14 +432,13 @@ class VulnMatcher:
                     f"{_cve_brief(row)} (±1 patch); verify manually"
                 ),
                 value_preview=fp.header_value[: self._preview_limit],
-                matched_pattern=product,
+                matched_pattern=row.product,
                 source="network",
                 risk=self._risk_mapping.describe("cve_match"),
                 references=_cve_references(row),
-                cve=CveDetail.from_row(row, product),
+                cve=CveDetail.from_row(row, row.product),
             )
-            for row in rows
-            if _is_adjacent(row, fp.version)
+            for row in _merge_cve_rows(adjacent)
         ]
 
     # -- JS library CVE matching ----------------------------------------------

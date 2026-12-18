@@ -2,14 +2,17 @@
 
 ``wess scan`` resolves CVEs online by default: every fingerprinted
 product and inventoried library is queried against the live feeds —
-NVD for server products (``virtualMatchString``), OSV and GitHub
-Advisory for npm packages — and the returned rows seed a throwaway
-in-memory :class:`~wess.db.models.CveDatabase`.  The vulnerability
-matcher then reads that cache exactly like the synced file cache:
-same ``resolve_product`` / ``lookup_cves`` / ``lookup_product``
-semantics, same range rules, same :meth:`~wess.db.models.CveDatabase.upsert_cves`
-merge on ``(cve_id, product)`` collisions.  ``wess scan --offline``
-restores the synced ``~/.wess/cve_cache.db`` lookups.
+server products query all three feeds (NVD ``virtualMatchString``, an
+unversioned GitHub ``affects`` query, and an OSV name+version query
+spanning every ecosystem, filtered to package registries), packages
+query OSV and GitHub Advisory for npm — and the returned rows seed a
+throwaway in-memory :class:`~wess.db.models.CveDatabase`.  The
+vulnerability matcher then reads that cache exactly like the synced
+file cache: same ``resolve_candidates`` / ``lookup_cves`` /
+``lookup_product`` semantics, same range rules, same
+:meth:`~wess.db.models.CveDatabase.upsert_cves` merge on
+``(cve_id, product)`` collisions.  ``wess scan --offline`` restores
+the synced ``~/.wess/cve_cache.db`` lookups.
 
 This is the query-side counterpart of :mod:`wess.db.sync` (which
 downloads whole feeds into the persistent cache): same endpoints,
@@ -24,12 +27,13 @@ NVD allows 5 requests per rolling 30 s unauthenticated (50 with an API
 key); the queries for distinct tokens run concurrently and the shared
 backoff schedule absorbs the bursts.  GitHub serves 60 requests per
 hour unauthenticated; one unversioned ``affects`` query per distinct
-package keeps a scan well inside it.
+product token or package keeps a scan well inside it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -37,7 +41,7 @@ from typing import Any
 import httpx
 
 from wess.config.engine_models import SyncFeedSettings
-from wess.db.aliases import curated_server_token_products
+from wess.db.aliases import REGISTRY_ECOSYSTEMS, curated_server_token_products
 from wess.db.models import CveDatabase, CveRow
 from wess.db.sync.base import _json_and_link, _json_body, fetch_with_backoff
 from wess.db.sync.github import map_github_advisory
@@ -63,10 +67,10 @@ _OSV_MAX_PAGES = 50
 class ProductQuery:
     """One header-fingerprinted product to resolve online.
 
-    *token* is the raw header product token (``Jetty``); the NVD query
-    is built from it alone — the version carries no query component
-    (NVD rejects wildcard CPE versions) and only scopes the range check
-    the seeded cache performs.
+    *token* is the raw header product token (``Jetty``).  The NVD query
+    is built from it alone (NVD rejects wildcard CPE versions); *version*
+    scopes the OSV cross-ecosystem query and the range check the seeded
+    cache performs.
     """
 
     token: str
@@ -91,7 +95,7 @@ def _cpe_for_token(token: str) -> str | None:
     """The NVD ``virtualMatchString`` CPE for a header token, or ``None``.
 
     Mirrors the offline resolution chain as far as it goes without a
-    cache to query behind it (:func:`wess.db.aliases.resolve_token`):
+    cache to query behind it (:mod:`wess.db.aliases`):
     the curated token pair first, then a multi-word token split vendor /
     product on the first word (``Adobe ColdFusion`` → ``adobe:coldfusion``;
     further words join with the CPE underscore convention), then the
@@ -113,6 +117,33 @@ def _cpe_for_token(token: str) -> str | None:
     if not vendor or not product:
         return None
     return f"cpe:2.3:a:{vendor}:{product}"
+
+
+def _normalized_name(name: str) -> str:
+    """Case- and separator-normalised package name (PEP 503-ish).
+
+    ``Django``, ``django`` and ``DJANGO`` normalise to ``django``;
+    ``django-rest-framework`` to ``django-rest-framework`` — registries
+    treat ``-``, ``_`` and ``.`` as one separator class, so advisory
+    package names spelling the token differently still answer it.
+    """
+    return re.sub(r"[-_.]+", "-", name.lower())
+
+
+def _product_row_matches(row: CveRow, token: str) -> bool:
+    """Whether a product-feed row belongs to *token*'s registry package.
+
+    Registry ecosystem — distro rows are dropped, their advisories key
+    on distro package versions (RPM EVR, epoch, backport suffixes) no
+    header ever carries — and a package name matching the token up to
+    case and separators, so a ``pip/Django`` advisory answers a
+    ``django`` header token.  Rows for other packages of a multi-package
+    advisory fail the name half and are dropped too: they are unreachable
+    from this token.
+    """
+    if row.ecosystem not in REGISTRY_ECOSYSTEMS:
+        return False
+    return _normalized_name(row.package_name or "") == _normalized_name(token)
 
 
 class OnlineCveLookup:
@@ -160,15 +191,27 @@ class OnlineCveLookup:
     # -- entry points ---------------------------------------------------------
 
     async def add_products(self, queries: Sequence[ProductQuery]) -> None:
-        """Query NVD for the fingerprinted products and upsert the rows.
+        """Query the three feeds for the fingerprinted products and upsert the rows.
 
-        One ``virtualMatchString`` request per distinct CPE — the query
-        carries no version component (NVD rejects wildcards), so two
-        records fingerprinting the same product cost one request; the
-        version scopes the range check the seeded cache performs.
+        Per distinct token: one NVD ``virtualMatchString`` request (the
+        query carries no version component — NVD rejects wildcards — so
+        two records fingerprinting the same product cost one request)
+        and one unversioned GitHub ``affects`` request spanning every
+        ecosystem; per ``(token, version)`` pair: one OSV
+        ``/v1/query`` request spanning every ecosystem.  The GitHub and
+        OSV product rows are filtered to upstream package registries
+        (:data:`~wess.db.aliases.REGISTRY_ECOSYSTEMS`) and to the token's
+        own package name (:func:`_product_row_matches`); the version
+        scopes the range check the seeded cache performs.
         """
         cpes = {cpe for cpe in (_cpe_for_token(q.token) for q in queries) if cpe is not None}
-        results = await asyncio.gather(*(self._bounded(self._nvd_rows(cpe), f"NVD {cpe}") for cpe in sorted(cpes)))
+        tokens = list(dict.fromkeys(q.token for q in queries))
+        pairs = list(dict.fromkeys((q.token, q.version) for q in queries if q.version))
+        results = await asyncio.gather(
+            *(self._bounded(self._nvd_rows(cpe), f"NVD {cpe}") for cpe in sorted(cpes)),
+            *(self._bounded(self._product_github_rows(token), f"GitHub Advisory {token}") for token in tokens),
+            *(self._bounded(self._osv_cross_rows(token, version), f"OSV {token}@{version}") for token, version in pairs),
+        )
         rows = [row for result in results for row in result]
         if rows:
             self._cache.upsert_cves(rows)
@@ -249,20 +292,31 @@ class OnlineCveLookup:
                 log.warning("skipping malformed NVD entry", exc_info=True)
         return rows
 
-    async def _github_rows(self, name: str) -> list[CveRow]:
-        """GitHub Advisory query for one package: every advisory affecting it.
+    async def _product_github_rows(self, token: str) -> list[CveRow]:
+        """GitHub ``affects`` query for one product token, registry rows only.
 
-        The ``affects`` filter takes the bare package name and the
-        ecosystem; pagination follows the ``Link`` header's ``rel="next"``
-        (the same cursor the sync uses) up to a safety cap.
+        The unversioned query spans every ecosystem GitHub serves; the
+        rows are filtered by :func:`_product_row_matches` before they
+        reach the cache.
+        """
+        rows = await self._github_rows(token, ecosystem=None)
+        return [row for row in rows if _product_row_matches(row, token)]
+
+    async def _github_rows(self, name: str, ecosystem: str | None = "npm") -> list[CveRow]:
+        """GitHub Advisory query for one package or product token.
+
+        The ``affects`` filter takes the bare package name; *ecosystem*
+        scopes the query (``npm`` for library packages) or is omitted for
+        product tokens, whose package name is then matched across every
+        ecosystem GitHub serves.  Pagination follows the ``Link`` header's
+        ``rel="next"`` (the same cursor the sync uses) up to a safety cap.
         """
         rows: list[CveRow] = []
         url = self._feed.github.base_url
-        params: dict[str, str | int] | None = {
-            "affects": name,
-            "ecosystem": "npm",
-            "per_page": self._feed.github.page_size,
-        }
+        first_params: dict[str, str | int] = {"affects": name, "per_page": self._feed.github.page_size}
+        if ecosystem is not None:
+            first_params["ecosystem"] = ecosystem
+        params: dict[str, str | int] | None = first_params
         for _ in range(_GITHUB_MAX_PAGES):
             body, link = await fetch_with_backoff(self._client, self._feed, url, params=params, sink=_json_and_link)
             if not isinstance(body, list):
@@ -306,10 +360,46 @@ class OnlineCveLookup:
                     rows.extend(map_osv_vuln(rec, self._max_references, self._osv_details_cap))
                 except Exception:
                     log.warning("skipping malformed OSV record", exc_info=True)
-            token = data.get("next_page_token")
-            if not token:
+            page_token = data.get("next_page_token")
+            if not page_token:
                 break
-            body = {**body, "page_token": token}
+            body = {**body, "page_token": page_token}
         else:
             log.warning("OSV pagination hit the %d-page cap for %s@%s", _OSV_MAX_PAGES, name, version)
         return rows
+
+    async def _osv_cross_rows(self, token: str, version: str) -> list[CveRow]:
+        """OSV cross-ecosystem query for one server-product token and version.
+
+        ``POST /v1/query`` with the package name but no ecosystem: the
+        endpoint range-matches the version against the advisories of
+        every ecosystem carrying that name (the documented shape pairs
+        the name with an ecosystem; the unscoped form works today, and a
+        rejection degrades to no rows like any other feed failure).  The
+        result spans distro advisories as well as package-registry ones,
+        so the rows are filtered by :func:`_product_row_matches` before
+        they reach the cache.  Follows ``next_page_token`` up to a safety
+        cap, like :meth:`_osv_rows`.
+        """
+        rows: list[CveRow] = []
+        body: dict[str, Any] = {"package": {"name": token}, "version": version}
+        url = f"{self._feed.osv.api_base_url}/v1/query"
+        for _ in range(_OSV_MAX_PAGES):
+            data = await fetch_with_backoff(self._client, self._feed, url, method="POST", json_body=body, sink=_json_body)
+            if not isinstance(data, dict):
+                log.warning("OSV returned non-object JSON for %s@%s; no rows", token, version)
+                break
+            for rec in data.get("vulns") or []:
+                if not isinstance(rec, dict):
+                    continue
+                try:
+                    rows.extend(map_osv_vuln(rec, self._max_references, self._osv_details_cap))
+                except Exception:
+                    log.warning("skipping malformed OSV record", exc_info=True)
+            page_token = data.get("next_page_token")
+            if not page_token:
+                break
+            body = {**body, "page_token": page_token}
+        else:
+            log.warning("OSV pagination hit the %d-page cap for %s@%s", _OSV_MAX_PAGES, token, version)
+        return [row for row in rows if _product_row_matches(row, token)]

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, override
 
 import httpx
@@ -24,6 +24,30 @@ if TYPE_CHECKING:
 NVD_BASE = ENGINE_CONFIG.cache.sync.nvd.base_url
 GITHUB_BASE = ENGINE_CONFIG.cache.sync.github.base_url
 OSV_API = ENGINE_CONFIG.cache.sync.osv.api_base_url
+NVD_HOST = httpx.URL(NVD_BASE).host
+GITHUB_HOST = httpx.URL(GITHUB_BASE).host
+OSV_HOST = httpx.URL(OSV_API).host
+
+
+def make_router(
+    nvd: Any, github: Any = None, osv: Any = None, *, seen: list[httpx.Request] | None = None
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Serve the *nvd* / *github* / *osv* payloads by feed host (empty feeds
+    by default); *seen* collects every request the handler serves."""
+    github_payload: Any = [] if github is None else github
+    osv_payload: Any = {"vulns": []} if osv is None else osv
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        host = httpx.URL(request.url).host
+        if host == NVD_HOST:
+            return httpx.Response(200, json=nvd)
+        if host == GITHUB_HOST:
+            return httpx.Response(200, json=github_payload)
+        return httpx.Response(200, json=osv_payload)
+
+    return handler
 
 
 def make_lookup(client: httpx.AsyncClient, *, api_key: str = "", query_timeout: float = 30.0) -> OnlineCveLookup:
@@ -87,16 +111,13 @@ class TestNvdQuery:
     async def test_request_shape_and_seeded_cache(self, mock_http: MockHttp) -> None:
         page = nvd_page([nvd_vuln("CVE-2024-0001", "eclipse", "jetty", "9.4.9", 9.8, "RCE")], total=1)
         requests: list[httpx.Request] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            return httpx.Response(200, json=page)
-
-        lookup = make_lookup(mock_http(handler))
+        lookup = make_lookup(mock_http(make_router(page, seen=requests)))
         await lookup.add_products([ProductQuery("Jetty", "9.4.9")])
 
-        assert len(requests) == 1
-        request = requests[0]
+        # All three product feeds are queried — one request each for the
+        # single distinct token.
+        assert len(requests) == 3
+        request = next(r for r in requests if httpx.URL(r.url).host == NVD_HOST)
         assert request.method == "GET"
         assert str(request.url).startswith(NVD_BASE)
         assert request.url.params["virtualMatchString"] == "cpe:2.3:a:eclipse:jetty"
@@ -107,51 +128,166 @@ class TestNvdQuery:
         # like the synced file cache: curated pair → product string,
         # in-range hit, out-of-range miss.
         cache = lookup.cache
-        assert cache.resolve_product("Jetty") == "eclipse jetty"
+        assert cache.resolve_candidates("Jetty") == ["eclipse jetty"]
         assert len(cache.lookup_cves("eclipse jetty", "9.4.9")) == 1
         assert cache.lookup_cves("eclipse jetty", "10.0.0") == []
 
     async def test_api_key_sent_as_header(self, mock_http: MockHttp) -> None:
         requests: list[httpx.Request] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            return httpx.Response(200, json=nvd_page([], total=0))
-
-        lookup = make_lookup(mock_http(handler), api_key="KEY-123")
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), seen=requests)), api_key="KEY-123")
         await lookup.add_products([ProductQuery("Jetty", "9.4.9")])
-        assert requests[0].headers["apiKey"] == "KEY-123"
+        request = next(r for r in requests if httpx.URL(r.url).host == NVD_HOST)
+        assert request.headers["apiKey"] == "KEY-123"
 
     async def test_distinct_tokens_query_once_each(self, mock_http: MockHttp) -> None:
         """The CPE carries no version: two versions of one product (and a
-        case variant) cost a single request; a second product adds one."""
+        case variant) cost a single NVD request; a second product adds one.
+        (GitHub and OSV query per distinct token / (token, version) pair —
+        their shapes are asserted in :class:`TestProductFeeds`.)"""
         requests: list[httpx.Request] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            return httpx.Response(200, json=nvd_page([], total=0))
-
-        lookup = make_lookup(mock_http(handler))
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), seen=requests)))
         await lookup.add_products(
             [ProductQuery("Jetty", "9.4.9"), ProductQuery("jetty", "12.0.9"), ProductQuery("Apache", "2.4.49")]
         )
-        assert sorted(r.url.params["virtualMatchString"] for r in requests) == [
+        nvd_requests = [r for r in requests if httpx.URL(r.url).host == NVD_HOST]
+        assert sorted(r.url.params["virtualMatchString"] for r in nvd_requests) == [
             "cpe:2.3:a:apache:http_server",
             "cpe:2.3:a:eclipse:jetty",
         ]
 
     async def test_truncated_page_warns(self, mock_http: MockHttp, online_logs: list[str]) -> None:
         page = nvd_page([nvd_vuln("CVE-2024-0001", "eclipse", "jetty", "9.4.9")], total=5000)
-        lookup = make_lookup(mock_http(lambda _request: httpx.Response(200, json=page)))
+        lookup = make_lookup(mock_http(make_router(page)))
         await lookup.add_products([ProductQuery("Jetty", "9.4.9")])
         assert any("single-page query cap" in message for message in online_logs)
         assert len(lookup.cache.lookup_product("eclipse jetty")) == 1
 
     async def test_non_object_body_warns_and_yields_nothing(self, mock_http: MockHttp, online_logs: list[str]) -> None:
-        lookup = make_lookup(mock_http(lambda _request: httpx.Response(200, json=[])))
+        lookup = make_lookup(mock_http(make_router([])))
         await lookup.add_products([ProductQuery("Jetty", "9.4.9")])
         assert any("non-object JSON" in message for message in online_logs)
         assert lookup.cache.lookup_product("eclipse jetty") == []
+
+
+class TestProductFeeds:
+    """Server products query all three feeds: the NVD CPE lookup, an
+    unversioned GitHub ``affects`` query, and the OSV cross-ecosystem
+    name+version query — the latter two filtered client-side to the
+    token's own registry package (distro advisories key on package
+    versions no header carries)."""
+
+    async def test_github_product_query_shape_and_seed(self, mock_http: MockHttp) -> None:
+        adv = gh_advisory("CVE-2020-11022", "Django", ecosystem="pip", range_str="< 4.2")
+        requests: list[httpx.Request] = []
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), github=[adv], seen=requests)))
+        await lookup.add_products([ProductQuery("django", "4.1.1")])
+
+        request = next(r for r in requests if httpx.URL(r.url).host == GITHUB_HOST)
+        assert request.method == "GET"
+        assert request.url.params["affects"] == "django"
+        assert "ecosystem" not in request.url.params  # product tokens span every ecosystem
+
+        cache = lookup.cache
+        # The pip → PyPI vocabulary normalisation the sync mappers use,
+        # and the row is reachable from the header token.
+        assert cache.resolve_candidates("django") == ["PyPI/Django"]
+        assert len(cache.lookup_cves("PyPI/Django", "4.1.1")) == 1
+        assert cache.lookup_cves("PyPI/Django", "4.2.0") == []
+
+    async def test_osv_cross_query_shape_and_registry_filter(self, mock_http: MockHttp) -> None:
+        rec = osv_record(
+            "OSV-2024-0001",
+            aliases=["CVE-2024-0001"],
+            ecosystem="PyPI",
+            name="django",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "4.2"}]}],
+        )
+        distro = osv_record(
+            "OSV-2024-0002",
+            aliases=["CVE-2024-0002"],
+            ecosystem="AlmaLinux:8",
+            name="django",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:4.2-1.module"}]}],
+        )
+        requests: list[httpx.Request] = []
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), osv={"vulns": [rec, distro]}, seen=requests)))
+        await lookup.add_products([ProductQuery("django", "4.1.1")])
+
+        request = next(r for r in requests if httpx.URL(r.url).host == OSV_HOST)
+        assert request.method == "POST"
+        assert str(request.url) == f"{OSV_API}/v1/query"
+        # The cross-ecosystem query carries the name but no ecosystem.
+        assert json.loads(request.content) == {"package": {"name": "django"}, "version": "4.1.1"}
+
+        cache = lookup.cache
+        # The registry row seeds and resolves; the distro row is dropped
+        # client-side before it ever reaches the cache.
+        assert cache.resolve_candidates("django") == ["PyPI/django"]
+        assert len(cache.lookup_cves("PyPI/django", "4.1.1")) == 1
+        assert cache.lookup_product("AlmaLinux:8/django") == []
+
+    async def test_osv_cross_query_drops_other_packages_entries(self, mock_http: MockHttp) -> None:
+        rec = osv_record("OSV-1", aliases=["CVE-2024-0003"], ecosystem="PyPI", name="django")
+        rec["affected"].append(
+            {
+                "package": {"name": "django-rest-framework", "ecosystem": "PyPI"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.14.0"}]}],
+            }
+        )
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), osv={"vulns": [rec]})))
+        await lookup.add_products([ProductQuery("django", "4.1.1")])
+
+        cache = lookup.cache
+        # The record's second affected entry is another package — unreachable
+        # from the ``django`` token, so it never seeds.
+        assert [row.cve_id for row in cache.lookup_product("PyPI/django")] == ["CVE-2024-0003"]
+        assert cache.lookup_product("PyPI/django-rest-framework") == []
+
+    async def test_osv_cross_query_rejection_degrades_to_no_rows(self, mock_http: MockHttp, online_logs: list[str]) -> None:
+        router = make_router(nvd_page([], total=0))
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if httpx.URL(request.url).host == OSV_HOST:
+                return httpx.Response(400, json={"code": 3, "message": "invalid query"})
+            return router(request)
+
+        lookup = make_lookup(mock_http(handler))
+        await lookup.add_products([ProductQuery("django", "4.1.1")])
+
+        # The unscoped query form is not documented to work; a rejection
+        # costs that query's rows with a warning, never the scan.
+        assert lookup.cache.count_cves() == 0
+        assert any("query failed" in message for message in online_logs)
+
+    async def test_product_without_version_skips_the_osv_query(self, mock_http: MockHttp) -> None:
+        requests: list[httpx.Request] = []
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), seen=requests)))
+        await lookup.add_products([ProductQuery("django", "")])
+
+        # The OSV query needs a version (the API rejects the shape
+        # without one); the other two feeds still run.
+        hosts = {httpx.URL(r.url).host for r in requests}
+        assert OSV_HOST not in hosts
+        assert {NVD_HOST, GITHUB_HOST} <= hosts
+
+    async def test_same_cve_from_github_and_osv_merges_for_products(self, mock_http: MockHttp) -> None:
+        """Both product feeds key the advisory by ``PyPI/django``; the
+        seeded cache's upsert merge accumulates the sources."""
+        rec = osv_record(
+            "OSV-1",
+            aliases=["CVE-2020-11023"],
+            ecosystem="PyPI",
+            name="django",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.5.0"}]}],
+        )
+        adv = gh_advisory("CVE-2020-11023", "django", ecosystem="pip", range_str="< 3.5.0", severity="medium")
+        lookup = make_lookup(mock_http(make_router(nvd_page([], total=0), github=[adv], osv={"vulns": [rec]})))
+        await lookup.add_products([ProductQuery("django", "3.4.0")])
+
+        rows = lookup.cache.lookup_product("PyPI/django")
+        assert len(rows) == 1
+        assert rows[0].cve_id == "CVE-2020-11023"
+        assert rows[0].source == "github-advisory+osv"
 
 
 class TestOsvQuery:
@@ -320,7 +456,9 @@ class TestDegradation:
 
         assert lookup.cache.lookup_product("eclipse jetty") == []
         assert lookup.cache.lookup_product("npm/jquery") == []
-        assert sum("query failed" in message for message in online_logs) == 3  # 1 NVD + OSV + GitHub
+        # 3 product-feed queries (NVD + GitHub + OSV) + 2 package-feed
+        # queries (OSV + GitHub), all refused.
+        assert sum("query failed" in message for message in online_logs) == 5
 
     async def test_timeout_degrades_to_no_rows(self, mock_http: MockHttp, online_logs: list[str]) -> None:
         async def slow_handler(_request: httpx.Request) -> httpx.Response:

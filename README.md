@@ -175,17 +175,18 @@ Example output
 ```
 WESS EXECUTIVE SUMMARY
 Target: http://localhost:8000
-Scan:   2026-12-16 16:31 UTC
+Scan:   2026-12-18 16:32 UTC
 
-VERDICT: 42 finding(s) — 21 high, 21 medium
+VERDICT: 54 finding(s) — 21 high, 31 medium, 2 info
 
 COUNTS
             Secrets  Components  Browser  Other  Total
 high             16           1        4      0     21
-medium            2           4       15      0     21
-Total            18           5       19      0     42
+medium            8           7       16      0     31
+info              0           1        1      0      2
+Total            24           9       21      0     54
 
-TOP FINDINGS (showing 5 of 42)
+TOP FINDINGS (showing 5 of 54)
 1. [HIGH] secret_value at localStorage.apiKey
    Value matches known secret format (confidence high)
 2. [HIGH] secret_value at sessionStorage.session_ref
@@ -193,11 +194,12 @@ TOP FINDINGS (showing 5 of 42)
 3. [HIGH] secret_value at appSettings.deployBlob
    Value matches known secret format (confidence high)
 4. [HIGH] cve_match at http://localhost:8000/
-   Jetty/12.0.9 is affected by CVE-2025-1948 | CVSS 7.5 | HIGH | CWE-400 | In
-   Eclipse Jetty versions 12.0.0 to 12.0.16 included, an HTTP/2 client can
-   specify a very large value for the HTTP/2 set (confidence high)
-5. [HIGH] storage_secret at localStorage:late_ref
-   Value matches known secret format (also reported at: localStorage:late_ref)
+   gunicorn/19.4.5 is affected by CVE-2018-1000164 | CVSS 7.5 | HIGH | CWE-93
+   Improper Neutralization of CRLF Sequences | fixed in 19.5.0 | EPSS 2.4% |
+   gunicorn version 19.4.5 contains a CWE-113: Improper Neutralization of CRLF
+   Sequences in HTTP Headers vulnerability in " (confidence high)
+5. [HIGH] storage_secret at localStorage:apiKey
+   Value matches known secret format (also reported at: localStorage:apiKey)
    (confidence high)
 
 EXPLOITABILITY: highest EPSS 99.22% — CVE-2020-11022 (fixed in 3.5.0)
@@ -211,7 +213,10 @@ ACTIONS
    full report.
 3. Review the target's browser storage, service worker and postMessage usage.
 
-Full report: reports/2026-12-16-16-31-14-scan-report.html
+Full report: reports/2026-12-18-16-32-53-scan-report.html
+
+Note: 1 placeholder/example value(s) detected and excluded from the counts
+above — demoted, not actionable (see the full report.)
 ```
 
 ### `wess sync-cache`

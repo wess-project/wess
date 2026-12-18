@@ -6,12 +6,12 @@ ranges) is represented completely.  Product identity is normalised:
 NVD rows carry the CPE ``vendor``/``product_name`` (product string
 ``"vendor product_name"``), GitHub and OSV rows carry ``ecosystem``/
 ``package_name`` (product string ``"ecosystem/name"``), and
-:meth:`CveDatabase.resolve_product` maps a header token (e.g. ``Apache``)
-to the canonical product string with a targeted query per token against
-the ``idx_alias_*`` expression indexes (results memoised for the life of
-the connection).  A bare
-vendor token is only mapped when unambiguous (flagship product or the
-vendor's single product); ambiguous vendors such as ``apache`` resolve
+:meth:`CveDatabase.resolve_candidates` maps a header token (e.g.
+``Apache``) to every canonical product string it can stand for with a
+handful of targeted queries per token against the ``idx_alias_*``
+expression indexes (results memoised for the life of the connection).  A
+bare vendor token is only mapped when unambiguous (flagship product or
+the vendor's single product); ambiguous vendors such as ``apache`` resolve
 through curated server-header tokens instead of an arbitrary product.
 Rows carry their feed provenance in ``source`` (``nvd``,
 ``github-advisory``, ``osv``, or a ``+``-joined accumulation of the
@@ -30,6 +30,10 @@ Version-range convention (applied in :meth:`CveDatabase.lookup_cves`):
 Version comparison uses :mod:`packaging`'s ``Version`` when the string
 parses (so ``1.0 == 1.0.0`` and ``1.2.3-beta < 1.2.3``); unparseable
 strings (CPE wildcards, Go pseudo-versions) fall back to a digit tuple.
+A bound whose parsed form is incomparable with the target (a digit tuple
+against a ``Version``, e.g. an RPM EVR bound against an upstream header
+version) cannot establish membership: such rows are skipped, never
+matched.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
-from wess.db.aliases import resolve_token
+from wess.db.aliases import resolve_candidates
 from wess.utils.logging import get_logger
 
 log = get_logger("db")
@@ -76,7 +80,7 @@ CREATE TABLE IF NOT EXISTS server_cves (
 );
 CREATE INDEX IF NOT EXISTS idx_cve_product ON server_cves(product);
 CREATE INDEX IF NOT EXISTS idx_cve_vendor ON server_cves(vendor, product_name);
--- Header-token alias lookups (CveDatabase.resolve_product) key on the
+-- Header-token alias lookups (CveDatabase.resolve_candidates) key on the
 -- lowercased vendor/product_name/package_name, which the plain indexes
 -- above cannot serve; without these the only way to build the alias
 -- mapping is a full-table DISTINCT scan (seconds on a full NVD cache).
@@ -182,6 +186,17 @@ def _parse_version(version: str) -> Any:
         return tuple(parts)
 
 
+def _comparable(left: Any, right: Any) -> bool:
+    """Whether two :func:`_parse_version` results can be ordered.
+
+    ``Version`` and the digit-tuple fallback order only against their own
+    kind; mixing them (an RPM EVR bound against an upstream header
+    version) raises ``TypeError``.  Callers treat incomparable operands as
+    "range membership unestablished" and skip the row.
+    """
+    return type(left) is type(right)
+
+
 class CveDatabase:
     """Thin wrapper around the ``server_cves`` SQLite table."""
 
@@ -207,32 +222,31 @@ class CveDatabase:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        self._alias_cache: dict[str, str | None] = {}
+        self._alias_cache: dict[str, list[str]] = {}
 
     # -- alias resolution ------------------------------------------------------
 
-    def resolve_product(self, header_token: str) -> str | None:
-        """Map a header token (e.g. ``Apache``) to a canonical product string.
+    def resolve_candidates(self, header_token: str) -> list[str]:
+        """Every canonical product string a header token (e.g. ``Apache``) can stand for.
 
-        Returns ``None`` when the token is unknown.  Case-insensitive
-        within ASCII: the comparison uses SQL ``lower()`` (see the
-        ``idx_alias_*`` indexes), which folds ASCII only, while NVD CPE
-        vendors/products and GitHub ecosystem/package identifiers are
-        ASCII.
+        Empty when the token is unknown.  Case-insensitive within ASCII:
+        the comparison uses SQL ``lower()`` (see the ``idx_alias_*``
+        indexes), which folds ASCII only, while NVD CPE vendors/products
+        and GitHub ecosystem/package identifiers are ASCII.
 
-        A token is resolved by a handful of indexed queries and the answer
-        memoised for the life of the connection, so opening a cache with
-        near a million rows costs nothing until a fingerprint header is
-        actually matched.  Candidates are tried in the precedence order
-        documented in :mod:`wess.db.aliases`: the curated server-token
-        pair, then the ``"vendor product_name"`` pair, then the GitHub
-        package name, then the bare vendor.
+        A token is resolved by a handful of indexed queries and the
+        ordered candidate list memoised for the life of the connection, so
+        opening a cache with near a million rows costs nothing until a
+        fingerprint header is actually matched.  The candidates and their
+        precedence order are documented in :mod:`wess.db.aliases`: the
+        curated server-token pair, the multi-word splits, the registry
+        package rows, then the bare vendor's flagship.
         """
         token = header_token.lower()
         if not token:
-            return None
+            return []
         if token not in self._alias_cache:
-            self._alias_cache[token] = resolve_token(self._conn, token)
+            self._alias_cache[token] = resolve_candidates(self._conn, token)
         return self._alias_cache[token]
 
     # -- upsert ----------------------------------------------------------------
@@ -370,13 +384,19 @@ class CveDatabase:
             vmax_raw = row["version_max"] or ""
             if vmin_raw and vmax_raw and vmin_raw == vmax_raw:
                 # Exact match: only the stored version is affected.
-                if target is not None and target != _parse_version(vmin_raw):
-                    continue
+                if target is not None:
+                    bound = _parse_version(vmin_raw)
+                    if not _comparable(target, bound) or target != bound:
+                        continue
             else:
-                if vmin_raw and target is not None and target < _parse_version(vmin_raw):
-                    continue
+                if vmin_raw and target is not None:
+                    vmin = _parse_version(vmin_raw)
+                    if not _comparable(target, vmin) or target < vmin:
+                        continue
                 if vmax_raw and target is not None:
                     vmax = _parse_version(vmax_raw)
+                    if not _comparable(target, vmax):
+                        continue
                     if row["version_max_inclusive"]:
                         if target > vmax:
                             continue

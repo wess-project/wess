@@ -503,6 +503,131 @@ class TestCveLookup:
         assert len(cve_findings) == 1
         assert cve_findings[0].severity == "critical"  # 9.5 >= 9.0
 
+    async def test_same_cve_from_two_candidates_yields_one_finding(self, db: CveDatabase) -> None:
+        # The same CVE cached under both product spellings the curated
+        # "Jetty" token resolves to (the vendor pair and a registry
+        # package row): one finding, the higher-CVSS row representing,
+        # sources accumulated.  9.5.0 sits above the fixture's jetty
+        # range (9.0.0..9.4.53) so only the two seeded rows match.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-7777",
+                    "PyPI/jetty",
+                    "",
+                    "10.0",
+                    7.5,
+                    "OSV-flavoured row",
+                    "2024-01-01",
+                    "osv",
+                    ecosystem="PyPI",
+                    package_name="jetty",
+                    severity_label="high",
+                ),
+                CveRow(
+                    "CVE-2024-7777",
+                    "eclipse jetty",
+                    "",
+                    "10.0",
+                    9.8,
+                    "NVD row",
+                    "2024-01-01",
+                    "nvd",
+                    vendor="eclipse",
+                    product_name="jetty",
+                ),
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+        findings = matcher.match([make_record(response_headers={"Server": "Jetty/9.5.0"})])
+        cve_findings = [f for f in findings if f.finding_type == "cve_match"]
+        assert len(cve_findings) == 1
+        f = cve_findings[0]
+        assert "CVE-2024-7777" in f.detail
+        assert f.cve is not None
+        assert f.cve.source == "nvd+osv"
+        assert f.cve.cvss_score == 9.8
+        assert f.cve.product == "eclipse jetty"
+        assert f.matched_pattern == "eclipse jetty"
+        assert f.references == ("https://nvd.nist.gov/vuln/detail/CVE-2024-7777",)
+
+    async def test_exact_match_in_one_candidate_beats_adjacent_in_another(self, db: CveDatabase) -> None:
+        # Two registry packages answer the token; the exact hit in the
+        # second candidate suppresses the adjacent-version pass entirely.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-8888",
+                    "PyPI/foo",
+                    "1.0.0",
+                    "1.0.2",
+                    7.5,
+                    "range row",
+                    "2024-01-01",
+                    "osv",
+                    ecosystem="PyPI",
+                    package_name="foo",
+                ),
+                CveRow(
+                    "CVE-2024-9999",
+                    "npm/foo",
+                    "1.0.3",
+                    "1.0.3",
+                    5.0,
+                    "exact row",
+                    "2024-01-01",
+                    "github-advisory",
+                    ecosystem="npm",
+                    package_name="foo",
+                ),
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+        findings = matcher.match([make_record(response_headers={"Server": "foo/1.0.3"})])
+        cve_findings = [f for f in findings if f.finding_type == "cve_match"]
+        assert len(cve_findings) == 1
+        assert "CVE-2024-9999" in cve_findings[0].detail
+        assert cve_findings[0].severity != "info"
+
+    async def test_adjacent_hits_merge_across_candidates(self, db: CveDatabase) -> None:
+        # The same CVE adjacent in both candidate packages: one info
+        # finding, sources accumulated across the merge.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-8889",
+                    "PyPI/bar",
+                    "1.0.0",
+                    "1.0.2",
+                    7.5,
+                    "row",
+                    "2024-01-01",
+                    "osv",
+                    ecosystem="PyPI",
+                    package_name="bar",
+                ),
+                CveRow(
+                    "CVE-2024-8889",
+                    "npm/bar",
+                    "1.0.0",
+                    "1.0.2",
+                    7.5,
+                    "row",
+                    "2024-01-01",
+                    "github-advisory",
+                    ecosystem="npm",
+                    package_name="bar",
+                ),
+            ]
+        )
+        matcher = make_matcher(make_config(), db=db)
+        findings = matcher.match([make_record(response_headers={"Server": "bar/1.0.3"})])
+        cve_findings = [f for f in findings if f.finding_type == "cve_match"]
+        assert len(cve_findings) == 1
+        assert cve_findings[0].severity == "info"
+        assert cve_findings[0].cve is not None
+        assert cve_findings[0].cve.source == "github-advisory+osv"
+
 
 class TestCvssBands:
     """The CVSS-score fallback bands: an unrecognised or missing label ranks by score."""
@@ -1159,10 +1284,11 @@ class TestGapPaths:
 
     async def test_lookup_error_degrades_to_header_only(self, db: CveDatabase) -> None:
         # A lookup error on the exact-match query degrades to the header
-        # finding; the CVE finding is skipped.
+        # finding; the CVE finding — and the adjacent pass over the same
+        # untrustworthy table — are skipped.
         class _RejectingDB:
-            def resolve_product(self, token: str) -> str | None:
-                return db.resolve_product(token)
+            def resolve_candidates(self, token: str) -> list[str]:
+                return db.resolve_candidates(token)
 
             def lookup_cves(self, product: str, version: str) -> list[CveRow]:
                 raise sqlite3.DatabaseError(f"database disk image is malformed at {product}/{version}")
@@ -1182,8 +1308,8 @@ class TestGapPaths:
     async def test_adjacent_lookup_error_returns_no_cve_findings(self, db: CveDatabase) -> None:
         # No exact rows, then the adjacent-path lookup fails: no CVE finding.
         class _AdjacencyBrokenDB:
-            def resolve_product(self, token: str) -> str | None:
-                return db.resolve_product(token)
+            def resolve_candidates(self, token: str) -> list[str]:
+                return db.resolve_candidates(token)
 
             def lookup_cves(self, _product: str, _version: str) -> list[CveRow]:
                 return []
@@ -1217,4 +1343,4 @@ class TestGapPaths:
         fp = fingerprint_header("Apache/2.4.49")
         assert fp is not None
         record = make_record_base(url="http://example.com/")
-        assert matcher._adjacent_findings(record, fp, "Apache HTTP Server") == []
+        assert matcher._adjacent_findings(record, fp, ["Apache HTTP Server"]) == []

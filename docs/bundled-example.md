@@ -27,11 +27,11 @@ Excerpt of a real scan (trimmed):
 Wess scanning http://localhost:8000
   ✓ Page loaded: wess example — every risk_mapping finding type
 
-52 finding(s)
+55 finding(s)
   HIGH     secret_value at appSettings.deployBlob (confidence high)
   HIGH     cve_match at http://localhost:8000/ (confidence high)
-      Jetty/12.0.9 is affected by CVE-2025-1948 | CVSS 7.5 | HIGH | CWE-400 | ...
-      value: Jetty(12.0.9)
+      gunicorn/19.4.5 is affected by CVE-2018-1000164 | CVSS 7.5 | HIGH | CWE-93 Improper Neutralization of CRLF Sequences | fixed in 19.5.0 | ...
+      value: gunicorn/19.4.5
   HIGH     storage_secret at localStorage:frame_ref@http://127.0.0.1:8000 (confidence high) (third-party domain)
       Value matches known secret format
   HIGH     storage_secret at indexeddb:exampledb/kv/demo_blob (confidence high)
@@ -58,5 +58,5 @@ Posture Findings (6)
 JavaScript Libraries (1)
   jquery 3.3.1  http://localhost:8000/static/js/jquery-3.3.1.js
 
-Scan complete — 21 high, 28 medium, 3 info
+Scan complete — 21 high, 31 medium, 3 info
 ```

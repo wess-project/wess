@@ -6,9 +6,12 @@ The example page is designed to trigger one finding type per
 ``risk_mapping`` entry in ``wess/config/engine/risk_mapping.yaml``.  This server adds
 the response-side traits the page cannot produce itself:
 
-- every response advertises ``Server: Jetty(12.0.9)`` — the
-  ``vuln_header`` fingerprint (and the ``cve_match`` vehicle when the CVE
-  cache holds CVE-2025-1948, see ``seed_cve_cache.py``);
+- every response advertises ``Server: gunicorn/19.4.5`` — the
+  ``vuln_header`` fingerprint, and the ``cve_match`` vehicle: gunicorn is
+  one of the few server products that is also a registry package, so the
+  banner matches advisories from all three CVE sources (NVD, GitHub
+  Advisory, OSV) — four findings at this version, one merged across all
+  three (``seed_cve_cache.py`` seeds the offline cache);
 - ``/wp-admin`` answers 200 on a suspicious path — the ``vuln_path``
   finding;
 - the index response sets a ``SameSite``-less cookie plus long-lived,
@@ -31,7 +34,7 @@ from pathlib import Path
 EXAMPLES_DIR = Path(__file__).resolve().parent
 
 #: The banner every response advertises (see the module docstring).
-SERVER_HEADER = "Jetty(12.0.9)"
+SERVER_HEADER = "gunicorn/19.4.5"
 
 _ADMIN_BODY = b"<html><head><title>wp-admin</title></head><body>admin</body></html>"
 

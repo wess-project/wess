@@ -297,6 +297,54 @@ class TestLookup:
         assert len(db.lookup_cves("apache httpd", "2.4.48")) == 1
         assert len(db.lookup_cves("tomcat", "9.0.49")) == 1
 
+    def test_incomparable_bounds_skip_the_row(self, db: CveDatabase) -> None:
+        # An RPM EVR bound (digit-tuple fallback) against an upstream
+        # header version (packaging Version) is incomparable: range
+        # membership cannot be established, so the row is skipped — not
+        # crashed on, not matched (the AlmaLinux/nginx shape).
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-6001",
+                    "AlmaLinux:8/nginx",
+                    "",
+                    "1:1.18.0-3.module_el8.5.0+36",
+                    7.5,
+                    "desc",
+                    "2024-01-01",
+                    "osv",
+                    ecosystem="AlmaLinux:8",
+                    package_name="nginx",
+                )
+            ]
+        )
+        assert db.lookup_cves("AlmaLinux:8/nginx", "1.25.0") == []
+
+    def test_same_kind_bounds_still_compare(self, db: CveDatabase) -> None:
+        # The Jetty shape: letter-suffixed versions fall back to the
+        # digit tuple on both sides — comparable, exact match works.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-6002",
+                    "eclipse jetty",
+                    "9.4.9.v20180320",
+                    "9.4.9.v20180320",
+                    5.0,
+                    "desc",
+                    "2024-01-01",
+                    "nvd",
+                    vendor="eclipse",
+                    product_name="jetty",
+                )
+            ]
+        )
+        assert len(db.lookup_cves("eclipse jetty", "9.4.9.v20180320")) == 1
+        assert db.lookup_cves("eclipse jetty", "9.4.9.v20180321") == []
+        # And Version bounds still range-check normally alongside.
+        db.upsert_cves([CveRow("CVE-2024-6003", "eclipse jetty", "9.0.0", "9.4.9", 5.0, "d", "2024-01-01", "nvd")])
+        assert len(db.lookup_cves("eclipse jetty", "9.4.8")) == 1
+
 
 class TestAliasResolution:
     def test_resolve_vendor(self, db: CveDatabase) -> None:
@@ -317,10 +365,10 @@ class TestAliasResolution:
             ]
         )
         # Vendor token resolves to the canonical product string.
-        assert db.resolve_product("Apache") == "apache httpd"
-        assert db.resolve_product("APACHE") == "apache httpd"
-        # Unknown token returns None.
-        assert db.resolve_product("nonexistent") is None
+        assert db.resolve_candidates("Apache") == ["apache httpd"]
+        assert db.resolve_candidates("APACHE") == ["apache httpd"]
+        # Unknown token resolves to nothing.
+        assert db.resolve_candidates("nonexistent") == []
 
     def test_resolve_vendor_product_pair(self, db: CveDatabase) -> None:
         db.upsert_cves(
@@ -339,8 +387,8 @@ class TestAliasResolution:
                 )
             ]
         )
-        assert db.resolve_product("apache httpd") == "apache httpd"
-        assert db.resolve_product("Apache HTTPD") == "apache httpd"
+        assert db.resolve_candidates("apache httpd") == ["apache httpd"]
+        assert db.resolve_candidates("Apache HTTPD") == ["apache httpd"]
 
     def test_resolve_github_package(self, db: CveDatabase) -> None:
         db.upsert_cves(
@@ -360,11 +408,67 @@ class TestAliasResolution:
             ]
         )
         # Package name resolves to the canonical product string.
-        assert db.resolve_product("express") == "npm/express"
-        assert db.resolve_product("EXPRESS") == "npm/express"
+        assert db.resolve_candidates("express") == ["npm/express"]
+        assert db.resolve_candidates("EXPRESS") == ["npm/express"]
+
+    def test_package_row_and_vendor_pair_are_all_candidates(self, db: CveDatabase) -> None:
+        # The gunicorn shape: the NVD flagship pair and the registry
+        # package row both answer the token — neither shadows the other.
+        db.upsert_cves(
+            [
+                self._row("CVE-2024-0001", "gunicorn gunicorn", "gunicorn", "gunicorn"),
+                CveRow(
+                    "CVE-2024-0002",
+                    "PyPI/gunicorn",
+                    "",
+                    "23.0.0",
+                    7.5,
+                    "desc",
+                    "2024-01-01",
+                    "osv",
+                    ecosystem="PyPI",
+                    package_name="gunicorn",
+                ),
+            ]
+        )
+        # Registry package rows come first (registry precedence), the
+        # vendor flagship after; both are searched.
+        assert db.resolve_candidates("gunicorn") == ["PyPI/gunicorn", "gunicorn gunicorn"]
+
+    def test_distro_package_rows_are_not_candidates(self, db: CveDatabase) -> None:
+        # A distro row sharing the token's package name (``php`` on
+        # AlmaLinux) is keyed on distro package versions no header
+        # carries — never a candidate, even with no registry row present.
+        db.upsert_cves(
+            [
+                CveRow(
+                    "CVE-2024-0001",
+                    "AlmaLinux:8/php",
+                    "",
+                    "1:8.1.14-1.module_el8.5.0+36",
+                    7.5,
+                    "desc",
+                    "2024-01-01",
+                    "osv",
+                    ecosystem="AlmaLinux:8",
+                    package_name="php",
+                )
+            ]
+        )
+        assert db.resolve_candidates("php") == []
+
+    def test_candidates_memoised_until_the_next_upsert(self, db: CveDatabase) -> None:
+        db.upsert_cves([self._row("CVE-2024-0001", "acme widget", "acme", "widget")])
+        assert db.resolve_candidates("acme") == ["acme widget"]
+        # A direct table mutation bypasses the memo …
+        db._conn.execute("DELETE FROM server_cves WHERE cve_id = 'CVE-2024-0001'")
+        assert db.resolve_candidates("acme") == ["acme widget"]
+        # … until an upsert clears it and the resolver sees the empty table.
+        db.upsert_cves([self._row("CVE-2024-0002", "other", "othervendor", "other")])
+        assert db.resolve_candidates("acme") == []
 
     def test_alias_updated_after_upsert(self, db: CveDatabase) -> None:
-        assert db.resolve_product("newproduct") is None
+        assert db.resolve_candidates("newproduct") == []
         db.upsert_cves(
             [
                 CveRow(
@@ -381,7 +485,7 @@ class TestAliasResolution:
                 )
             ]
         )
-        assert db.resolve_product("newvendor") == "newproduct"
+        assert db.resolve_candidates("newvendor") == ["newproduct"]
 
     @staticmethod
     def _row(cve_id: str, product: str, vendor: str, product_name: str) -> CveRow:
@@ -407,9 +511,9 @@ class TestAliasResolution:
                 self._row("CVE-2024-0002", "acme gadget", "acme", "gadget"),
             ]
         )
-        assert db.resolve_product("acme") is None
-        assert db.resolve_product("acme widget") == "acme widget"
-        assert db.resolve_product("acme gadget") == "acme gadget"
+        assert db.resolve_candidates("acme") == []
+        assert db.resolve_candidates("acme widget") == ["acme widget"]
+        assert db.resolve_candidates("acme gadget") == ["acme gadget"]
 
     def test_flagship_product_wins_vendor_token(self, db: CveDatabase) -> None:
         # product_name == vendor identifies the vendor's flagship; it
@@ -420,7 +524,7 @@ class TestAliasResolution:
                 self._row("CVE-2024-0002", "foo foo", "foo", "foo"),
             ]
         )
-        assert db.resolve_product("foo") == "foo foo"
+        assert db.resolve_candidates("foo") == ["foo foo"]
 
     def test_curated_server_token_aliases(self, db: CveDatabase) -> None:
         # Header tokens whose bare CPE vendor would resolve to the wrong
@@ -435,12 +539,12 @@ class TestAliasResolution:
                 self._row("CVE-2024-0006", "microsoft sharepoint_server", "microsoft", "sharepoint_server"),
             ]
         )
-        assert db.resolve_product("Jetty") == "eclipse jetty"
-        assert db.resolve_product("Microsoft-OWA") == "microsoft exchange_server"
-        assert db.resolve_product("Microsoft-SharePoint") == "microsoft sharepoint_server"
-        assert db.resolve_product("Apache-Coyote") == "apache tomcat"
-        assert db.resolve_product("Liferay-Portal") == "liferay liferay_portal"
-        assert db.resolve_product("Resin") == "caucho_technology resin"
+        assert db.resolve_candidates("Jetty") == ["eclipse jetty"]
+        assert db.resolve_candidates("Microsoft-OWA") == ["microsoft exchange_server"]
+        assert db.resolve_candidates("Microsoft-SharePoint") == ["microsoft sharepoint_server"]
+        assert db.resolve_candidates("Apache-Coyote") == ["apache tomcat"]
+        assert db.resolve_candidates("Liferay-Portal") == ["liferay liferay_portal"]
+        assert db.resolve_candidates("Resin") == ["caucho_technology resin"]
 
     def test_curated_apache_vendor_token(self, db: CveDatabase) -> None:
         # A "Server: Apache/2.4.x" header means HTTP Server, even when
@@ -451,12 +555,12 @@ class TestAliasResolution:
                 self._row("CVE-2024-0002", "apache http_server", "apache", "http_server"),
             ]
         )
-        assert db.resolve_product("Apache") == "apache http_server"
-        assert db.resolve_product("apache roller") == "apache roller"
+        assert db.resolve_candidates("Apache") == ["apache http_server"]
+        assert db.resolve_candidates("apache roller") == ["apache roller"]
 
     def test_resolve_queries_never_scan_the_table(self, db: CveDatabase) -> None:
         # Regression guard for the v0.1 acceptance #2/#5 time budget: every
-        # query resolve_product issues must be a seek on an alias index.
+        # query resolve_candidates issues must be a seek on an alias index.
         # Building the alias mapping by scanning server_cves instead costs
         # seconds per cache open once the cache holds a full NVD import.
         db.upsert_cves(
@@ -480,7 +584,7 @@ class TestAliasResolution:
         db._conn.set_trace_callback(traced.append)
         try:
             for token in ("Apache", "apache http_server", "express", "unheard-of"):
-                db.resolve_product(token)
+                db.resolve_candidates(token)
         finally:
             db._conn.set_trace_callback(None)
         selects = [sql for sql in traced if sql.lstrip().upper().startswith("SELECT")]
@@ -703,20 +807,20 @@ class TestInvalidVersionFallback:
 
 
 class TestAliasBranches:
-    """resolve_product alias-resolution edges."""
+    """resolve_candidates alias-resolution edges."""
 
-    def test_empty_token_returns_none(self, db: CveDatabase) -> None:
-        assert db.resolve_product("") is None
+    def test_empty_token_returns_nothing(self, db: CveDatabase) -> None:
+        assert db.resolve_candidates("") == []
 
     def test_multi_word_token_with_empty_part_continues(self, db: CveDatabase) -> None:
         # A leading space splits to an empty vendor segment; the loop must
-        # skip it (not query the pair) and fall through to None.
-        assert db.resolve_product(" apache") is None
+        # skip it (not query the pair) and fall through to nothing.
+        assert db.resolve_candidates(" apache") == []
 
     def test_multi_word_token_no_pair_match_continues(self, db: CveDatabase) -> None:
         # Three words, no matching curated/pair/package/vendor: the loop
-        # runs every split and returns None.
-        assert db.resolve_product("foo bar baz") is None
+        # runs every split and returns nothing.
+        assert db.resolve_candidates("foo bar baz") == []
 
 
 class TestWalMode:
