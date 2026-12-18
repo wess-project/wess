@@ -271,7 +271,7 @@ class TestHeaderFingerprinting:
         assert header_findings[0].confidence == 0.8
         assert header_findings[0].source == "network"
         assert "Apache/2.4.49" in header_findings[0].detail
-        assert header_findings[0].value_preview == "Apache/2.4.49 (Ubuntu)"
+        assert header_findings[0].value_preview == "Apache/2.4.49 (Ubuntu)"[: load_engine_config().secrets.preview_limit]
 
     async def test_dedupes_identical_fingerprint_across_records(self, db: CveDatabase) -> None:
         matcher = make_matcher(make_config(), db=db)

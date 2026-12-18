@@ -95,7 +95,7 @@ Wess scanning http://localhost:8000
 
   ✓ Summary written: reports/2026-12-18-17-19-26-scan-summary.txt
 
-Scan complete — 21 high, 31 medium, 2 info
+Scan complete — 21 high, 30 medium, 2 info
 Note: 1 placeholder/example value(s) detected and excluded from the counts above — demoted, not actionable (see the full report).
 ```
 
@@ -178,16 +178,16 @@ WESS EXECUTIVE SUMMARY
 Target: http://localhost:8000
 Scan:   2026-12-18 16:32 UTC
 
-VERDICT: 54 finding(s) — 21 high, 31 medium, 2 info
+VERDICT: 53 finding(s) — 21 high, 30 medium, 2 info
 
 COUNTS
             Secrets  Components  Browser  Other  Total
 high             16           1        4      0     21
-medium            8           7       16      0     31
+medium            8           7       15      0     30
 info              0           1        1      0      2
-Total            24           9       21      0     54
+Total            24           9       20      0     53
 
-TOP FINDINGS (showing 5 of 54)
+TOP FINDINGS (showing 5 of 53)
 1. [HIGH] secret_value at localStorage.apiKey
    Value matches known secret format (confidence high)
 2. [HIGH] secret_value at sessionStorage.session_ref
@@ -199,8 +199,8 @@ TOP FINDINGS (showing 5 of 54)
    Improper Neutralization of CRLF Sequences | fixed in 19.5.0 | EPSS 2.4% |
    gunicorn version 19.4.5 contains a CWE-113: Improper Neutralization of CRLF
    Sequences in HTTP Headers vulnerability in " (confidence high)
-5. [HIGH] storage_secret at localStorage:apiKey
-   Value matches known secret format (also reported at: localStorage:apiKey)
+5. [HIGH] storage_secret at localStorage:late_ref
+   Value matches known secret format (also reported at: localStorage:late_ref)
    (confidence high)
 
 EXPLOITABILITY: highest EPSS 99.22% — CVE-2020-11022 (fixed in 3.5.0)

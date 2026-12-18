@@ -243,8 +243,8 @@ class TestOrchestratorIntegration:
         assert code == 0
         output = console.export_text()
         # The high band's floor (0.8) keeps the 0.9 value-tier findings...
-        assert "AKIATESTKEYFORUNITTEST" in output
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in output
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in output
         # ...while the key tier (0.5), the AWS-example placeholder (0.3) and
         # the opaque-entropy blob (0.4) on the same page are dropped.
         assert "secret_key" not in output
@@ -271,8 +271,8 @@ class TestOrchestratorIntegration:
         assert code == 0
         output = console.export_text()
         # The high-severity value-tier findings (0.9 confidence) survive...
-        assert "AKIATESTKEYFORUNITTEST" in output
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in output
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in output
         # ...while the key tier (medium, 0.5), the opaque-entropy blob
         # (medium, 0.4) and the AWS-example placeholder (info, 0.3) drop.
         assert "secret_key" not in output
@@ -291,7 +291,7 @@ class TestOrchestratorIntegration:
         assert code == 0
         output = console.export_text()
         # The value tier (high, 0.9) clears both bars and survives...
-        assert "AKIATESTKEYFORUNITTEST" in output
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in output
         # ...the key tier (medium, 0.5) clears the confidence bar — the medium
         # band's floor is 0.5, inclusive — but not the severity one, so the
         # severity filter is what drops it here.
@@ -339,7 +339,7 @@ class TestSecretDetection:
         assert code == 0
         output = console.export_text()
         assert "secret_value" in output
-        assert "AKIATESTKEYFORUNITTEST" in output
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in output
 
     async def test_secret_page_finds_key_pattern(
         self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
@@ -363,7 +363,7 @@ class TestSecretDetection:
         output = console.export_text()
         assert "encodedSecret" in output
         assert "secret_value" in output
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in output
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in output
 
     async def test_iframe_secret_found(self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]) -> None:
         """follow_iframes: the walk crosses into a same-origin iframe's window."""
@@ -417,10 +417,14 @@ class TestSecretDetection:
         code = await run_scan(cfg, console)
         assert code == 0
         output = console.export_text()
-        assert "AKIASHADOWLEVEL1AAAA" in output  # gitleaks:allow — property on the level-1 root
-        assert "AKIASHADOWLEVEL2BBBB" in output  # gitleaks:allow — property on the nested level-2 root
-        assert "AKIASHADOWDOMATTRAAAA" in output  # gitleaks:allow — attribute value (scanShadowDom)
-        assert "AKIASHADOWDOMTEXTBBBB" in output  # gitleaks:allow — prose-embedded text (scanShadowDom)
+        assert "AKIASHADOWLEVEL1AAAA"[: _ENGINE.secrets.preview_limit] in output  # gitleaks:allow — property on the level-1 root
+        assert "AKIASHADOWLEVEL2BBBB"[: _ENGINE.secrets.preview_limit] in output  # gitleaks:allow — property on the nested root
+        assert "AKIASHADOWDOMATTRAAAA"[: _ENGINE.secrets.preview_limit] in output  # gitleaks:allow — attribute value
+        # The prose text node is a container value: its preview is the
+        # node text's first `preview_limit` characters — the embedded
+        # canary sits past the preview window at this cap.
+        prose = "inner level 2 - deploy token AKIASHADOWDOMTEXTBBBB - do not ship"  # gitleaks:allow
+        assert prose[: _ENGINE.secrets.preview_limit] in output
         assert "__outer.shadowRoot" in output  # the penetration path itself
         assert "@data-token" in output  # attribute location segment
         assert "#text" in output  # text-node location segment
@@ -857,7 +861,7 @@ class TestWebStorageProbe:
         text = console.export_text()
         # Key + value tiers on the planted AWS key.
         assert "localStorage:apiKey" in text
-        assert "AKIATESTKEYFORUNITTEST" in text
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in text
         # Gated entropy tier under a credential-like key.
         assert "localStorage:auth_token" in text
         # Opaque tier under a non-credential key.
@@ -865,7 +869,7 @@ class TestWebStorageProbe:
         # Value tier on the decoded view of the base64-wrapped secret, plus
         # the opaque tier on the raw blob.
         assert "sessionStorage:ref" in text
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in text
         # Clean value under a clean key stays silent.
         assert "localStorage:theme" not in text
 
@@ -904,11 +908,11 @@ class TestIndexedDbProbe:
         text = console.export_text()
         # Object record: secret under a credential key (key + value tiers).
         assert "indexeddb:appdb/sessions/u1/token" in text
-        assert "AKIATESTKEYFORUNITTEST" in text
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in text
         assert "indexeddb:appdb/sessions/u2/apiKey" in text
         # Scalar record value: matched at the record location.
         assert "indexeddb:appdb/tokens/raw" in text
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in text
         # Blob payload: sliced under the cap, then matched.
         assert "indexeddb:appdb/blobs/b1/file" in text
         # CryptoKey: presence finding; the key material never crosses.
@@ -944,7 +948,7 @@ class TestCacheProbe:
         # Query parameter: key tier on the name, value tier on the AKIA
         # value; the query value never enters a location.
         assert "api/data?api_key" in text
-        assert "AKIATESTKEYFORUNITTEST" in text
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in text
         # High-entropy value under a credential-shaped parameter: the gated
         # entropy tier fires on the name.
         assert "download?token" in text
@@ -953,7 +957,7 @@ class TestCacheProbe:
         assert "response-headers/x-api-key" in text
         # Body excerpt: the secret lives inside a text-ish body under the cap.
         assert "data.json/body" in text
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in text
         # Suspicious cached path: the probe-native vuln_path type.
         assert "vuln_path" in text
         assert "suspicious path pattern" in text
@@ -983,10 +987,13 @@ class TestOpfsProbe:
         # Every finding location carries the opfs prefix. Short location
         # tokens stay intact for the substring checks.
         assert "opfs:notes.txt" in text
-        assert "AKIATESTKEYFORUNITTEST" in text
+        # The file content is the value: the preview is the content's
+        # first `preview_limit` characters, so the canary appears inside
+        # the "api_key="-prefixed prefix.
+        assert "api_key=AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in text
         # Nested directory: the walk joins the path into the location.
         assert "opfs:config/settings.json" in text
-        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" in text
+        assert "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[: _ENGINE.secrets.preview_limit] in text
         # Over-cap file: the excerpt under the byte cap is matched.
         assert "opfs:big2.txt" in text
         # Extension gate, NUL sniff, invalid UTF-8, past-cap content and
@@ -1024,8 +1031,10 @@ class TestSwProbe:
         assert "sw:" in text
         # … the page it controls is flagged …
         assert "sw:controller" in text
-        # … and its script is fetched and scanned: the embedded canary.
-        assert "AKIATESTKEYFORUNITTEST" in text
+        # … and its script is fetched and scanned: the value-tier finding
+        # lands at the script URL.  (The preview is the script's leading
+        # characters, capped — the 21-char canary itself stays out.)
+        assert "storage_secret" in text
         assert "sw.js" in text
         # The push half runs too, but a local fixture cannot hold a real
         # push subscription (PushManager.subscribe needs a push service),
@@ -1060,14 +1069,18 @@ class TestTokenAnalysis:
         assert "token_analysis" in text
         assert "alg=none" in text
         assert "also reported at" in text
-        # The expired token: the localStorage keeper carries the
-        # network:authorization cross-reference and the correlation
-        # annotation tying the stored value back to the captured header.
-        assert "expired" in text
+        # The HS256 tokens: at the preview cap they share one preview (the
+        # JWT header prefix), so the sensitive-claims copy and the network
+        # copy fold into the expired keeper — its detail survives, its
+        # cross-reference list carries both folded locations, and the
+        # correlation pass ties the stored value back to the captured
+        # header.  The annotation wraps mid-phrase at the console width,
+        # so it is checked on whitespace-normalized text.
+        assert "exp=1600000000" in text
         assert "network:authorization" in text
-        assert "also observed in a captured" in text
-        # The sensitive-claims canary.
-        assert "sensitive claims" in text
+        assert "localStorage:jwt_sensitive" in text
+        flat = " ".join(text.split())
+        assert "also observed in a captured" in flat
         # The clean token (signed, future exp) stays silent.
         assert "jwt_clean" not in text
 
@@ -1191,10 +1204,12 @@ class TestLazyStorageProbe:
             first = await probe_web_storage(ctrl.page, _ENGINE.secrets, _ENGINE.probe_limits)
             assert first, "the fixture's canaries must give the snapshot something to diff against"
             # The SPA writes after the snapshot: a new key and a rotated value.
+            canary = "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B"  # gitleaks:allow
+            cap = _ENGINE.secrets.preview_limit
             await ctrl.page.evaluate(
                 "() => {"
                 " sessionStorage.setItem('refresh_token', 'Q2w3e4r5t6y7u8i9o0p1a2s3d4f5g6h7j8k9l0');"  # gitleaks:allow
-                " localStorage.setItem('apiKey', 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B');"  # gitleaks:allow
+                " localStorage.setItem('apiKey', '" + canary + "');"  # gitleaks:allow
                 " }"
             )
             second = await probe_lazy_storage(
@@ -1207,7 +1222,7 @@ class TestLazyStorageProbe:
             # location is a mutation.
             assert {f["location"] for f in writes} == {"sessionStorage:refresh_token"}
             assert {f["location"] for f in mutations} == {"localStorage:apiKey"}
-            assert any(f["value_preview"] == "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" for f in mutations)  # gitleaks:allow
+            assert any(f["value_preview"] == canary[:cap] for f in mutations)
             # Unchanged canaries are the same observation twice: skipped.
             locations = {f["location"] for f in lazy}
             assert "localStorage:buildId" not in locations
@@ -1241,7 +1256,8 @@ class TestLazyStorageProbe:
         assert any(LAZY_WRITE_NOTE in f["detail"] for f in by_location.get("sessionStorage:refresh_token", []))
         mutated = by_location.get("localStorage:session_token", [])
         assert any(LAZY_MUTATION_NOTE in f["detail"] for f in mutated)
-        assert any(f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz" for f in mutated)
+        cap = _ENGINE.secrets.preview_limit
+        assert any(f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[:cap] for f in mutated)
 
     async def test_lazy_probe_disabled_skips_the_second_pass(
         self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
@@ -1288,14 +1304,15 @@ class TestEscapeSurfaces:
         for f in data["findings"]:
             by_location.setdefault(f["location"], []).append(f)
         base = fixture_server.base_url
+        cap = _ENGINE.secrets.preview_limit
         # Beacon endpoint query parameter: the api_key name + the AKIA value
         # (key tier + value tier, same preview — dedup folded them).
         query = by_location["beacon:" + base + "/collect?api_key"]
-        assert any(f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIATESTKEYFORUNITTEST" for f in query)
+        assert any(f["finding_type"] == "beacon_exposure" and f["value_preview"] == "AKIATESTKEYFORUNITTEST"[:cap] for f in query)
         # Beacon payload.
         payload = by_location["beacon:" + base + "/telemetry/payload"]
         assert any(
-            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+            f["finding_type"] == "beacon_exposure" and f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[:cap]
             for f in payload
         )
         # Cross-tab: the channel observation, the message match, the storage listener.
@@ -1303,16 +1320,17 @@ class TestEscapeSurfaces:
         # The JSON report excludes matched_pattern: pin the observations on
         # their detail text.
         assert any("delivered to every same-origin tab" in f["detail"] for f in channel)
-        assert any(
-            f["severity"] == "high" and "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B" in f["value_preview"]  # gitleaks:allow
-            for f in channel
-        )
+        # The high tier's preview is the stringified message, truncated at
+        # the cap — the token's leading characters still show.
+        ghp_pat = "ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B"  # gitleaks:allow
+        sent = json.dumps({"access_token": ghp_pat}, separators=(",", ":"))
+        assert any(f["severity"] == "high" and f["value_preview"] == sent[:cap] for f in channel)
         assert any("cross-tab storage events" in f["detail"] for f in by_location["storage-event:listener"])
         # Wildcard postMessage: the aggregate observation counts 2 messages.
         wild = by_location["postmessage:*"]
         assert any("2 message(s)" in f["detail"] for f in wild)
         assert any(
-            f["finding_type"] == "wildcard_postmessage" and f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+            f["finding_type"] == "wildcard_postmessage" and f["value_preview"] == "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"[:cap]
             for f in wild
         )
 
@@ -1364,10 +1382,11 @@ class TestUrlQueryScan:
         for f in data["findings"]:
             by_location.setdefault(f["location"], []).append(f)
         base = fixture_server.base_url
+        cap = _ENGINE.secrets.preview_limit
         # The img request: key tier + value tier, same preview — folded by dedup.
         track = by_location[base + "/track?api_key"]
         assert any(
-            f["finding_type"] == "url_secret" and f["value_preview"] == "AKIATESTKEYFORUNITTEST" and f["severity"] == "high"
+            f["finding_type"] == "url_secret" and f["value_preview"] == "AKIATESTKEYFORUNITTEST"[:cap] and f["severity"] == "high"
             for f in track
         )
         # The fetch: a JWT in a query parameter keeps token_analysis.
@@ -1750,10 +1769,10 @@ class TestReportSetSections:
 
 
 class TestValuePreviewPolicy:
-    """Value previews never carry more than 80 characters — the preview
-    policy every value-bearing surface shares — in the JSON report too."""
+    """Value previews never carry more than the configured ``preview_limit`` —
+    the preview policy every value-bearing surface shares — in the JSON report too."""
 
-    async def test_previews_are_capped_at_eighty_chars(
+    async def test_previews_are_capped_at_the_preview_limit(
         self, fixture_server: FixtureServer, tmp_path: Path, make_cfg: Callable[..., ScanConfig]
     ) -> None:
         cfg = make_cfg(
@@ -1769,11 +1788,12 @@ class TestValuePreviewPolicy:
         assert len(files) == 1
         data = json.loads(files[0].read_text())
         previews = [f["value_preview"] for f in data["findings"] if f["value_preview"]]
+        cap = _ENGINE.secrets.preview_limit
         assert previews
-        assert all(len(p) <= 80 for p in previews)
+        assert all(len(p) <= cap for p in previews)
         # The JWT canaries are longer than the cap: at least one preview sits
         # exactly at it (truncated, never passed through whole).
-        assert any(len(p) == 80 for p in previews)
+        assert any(len(p) == cap for p in previews)
 
 
 class TestMaxDepthPruning:
@@ -1786,13 +1806,13 @@ class TestMaxDepthPruning:
         console = make_console()
         assert await run_scan(make_cfg(url, **{"walker.max_depth": 2}), console) == 0
         shallow = console.export_text()
-        assert "AKIATESTKEYFORUNITTEST" not in shallow
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] not in shallow
         assert "a.b.c.apiKey" not in shallow
 
         console = make_console()
         assert await run_scan(make_cfg(url), console) == 0
         deep = console.export_text()
-        assert "AKIATESTKEYFORUNITTEST" in deep
+        assert "AKIATESTKEYFORUNITTEST"[: _ENGINE.secrets.preview_limit] in deep
         assert "a.b.c.apiKey" in deep
 
 

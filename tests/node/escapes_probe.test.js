@@ -45,7 +45,7 @@ const patterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 
 const ORIGIN = 'https://app.example';
@@ -136,7 +136,7 @@ async function main() {
         // Value tier (sk- shape) + opaque tier (token-shaped, high entropy)
         // — the matcher's two tiers on one value, both the escape type;
         // Python-side dedup folds same-type-same-preview groups.
-        assert.ok(payload.some((f) => f.severity === 'high' && f.value_preview === SK));
+        assert.ok(payload.some((f) => f.severity === 'high' && f.value_preview === SK.slice(0, 20)));
         assert.ok(payload.every((f) => f.finding_type === 'beacon_exposure'));
         assert.strictEqual(result.stats.beacons, 2);
     });
@@ -234,9 +234,9 @@ async function main() {
         const hit = result.findings.find((f) => f.location === 'beacon:' + ORIGIN + '/q/payload');
         assert.ok(hit);
         assert.strictEqual(hit.finding_type, 'beacon_exposure');
-        // The preview is the recorded text — the serialized pair — not the
-        // extracted token (the matcher previews the view it matched in).
-        assert.strictEqual(hit.value_preview, 'api_key=' + AKIA);
+        // The preview is the recorded text — the serialized pair, capped —
+        // not the extracted token (the matcher previews the view it matched in).
+        assert.strictEqual(hit.value_preview, ('api_key=' + AKIA).slice(0, 20));
     });
 
     await test('Blob payload is read as a slice under the cap', async () => {
@@ -253,7 +253,7 @@ async function main() {
             (f) => f.location === 'beacon:' + ORIGIN + '/blob/payload' && f.finding_type === 'beacon_exposure'
         );
         assert.ok(hit);
-        assert.strictEqual(hit.value_preview, SK);
+        assert.strictEqual(hit.value_preview, SK.slice(0, 20));
         // Under the byte cap the slice is too short to match.
         const capped = await probe({
             maxBlobBytes: 4,
@@ -285,11 +285,13 @@ async function main() {
         assert.strictEqual(obs.finding_type, 'cross_tab_leak');
         assert.strictEqual(obs.location, 'broadcast:session-sync');
         assert.ok(obs.detail.includes('1 message(s)'));
-        // The high tier is the value match; its preview is the recorded
-        // message text (the stringified object), which carries the token.
+        // The high tier is the value match on the message's token; its
+        // preview is the recorded message text (the stringified object),
+        // truncated at the cap.
         const match = result.findings.find((f) => f.finding_type === 'cross_tab_leak' && f.severity === 'high');
         assert.ok(match);
-        assert.ok(match.value_preview.includes(GHP));
+        assert.ok(match.matched_pattern.includes('ghp_'));
+        assert.strictEqual(match.value_preview.length, patterns.previewLimit);
         const listener = result.findings.find((f) => f.matched_pattern === 'storage_listener');
         assert.ok(listener);
         assert.strictEqual(listener.location, 'storage-event:listener');
@@ -316,7 +318,9 @@ async function main() {
         assert.ok(obs);
         assert.ok(obs.detail.includes('2 message(s)'));
         assert.ok(!obs.detail.includes('at least'));
-        const match = result.findings.find((f) => f.finding_type === 'wildcard_postmessage' && f.value_preview === SK);
+        const match = result.findings.find(
+            (f) => f.finding_type === 'wildcard_postmessage' && f.value_preview === SK.slice(0, 20)
+        );
         assert.ok(match);
         assert.strictEqual(match.location, 'postmessage:*');
         assert.strictEqual(result.stats.postMessages, 2);

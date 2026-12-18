@@ -38,7 +38,7 @@ Findings consist of the properties below.
 | **Confidence** | Confidence about the finding's severity. Internally calculated with a score between 0 and 1. Reported with a label (`high` ≥ 0.8, `medium` ≥ 0.5, `low` below). |
 | **Location** | Where the finding was seen. See the [finding locations](#finding-locations) table below. |
 | **Detail** | Human-readable sentence of what was observed and what matters about it. |
-| **Value preview** (optional) | Truncated preview of the value (≤ 80 chars). |
+| **Value preview** (optional) | Truncated preview of the value (≤ 20 chars). |
 | **Risk** | One-line risk description attached to the finding type, telling you why it matters. |
 
 Note: Posture findings are an exception to the above shape. They are observations with no severity, confidence, or value preview.
@@ -87,9 +87,9 @@ Every string, number and boolean value that appears is run through the secret ma
 2. **Key-name tier** — the *key* itself matches a credential-bearing pattern (e.g. `password`, `token`, `secret`, `auth`): `secret_key`, medium severity, 0.5 confidence. No value needs to match as the key name alone is considered to be a signal.
 3. **Placeholder guard** — a value (or a decoded view of it) that exactly matches a vendor-documented dummy (e.g. the AWS example keys from AWS's own documentation) is demoted to `secret_placeholder`, info severity, 0.3 confidence. This is kept visible for review.
 4. **Value-format tier** — `secret_value`, high severity, 0.9 confidence: the raw value or one of its decoded views (percent-decoding, base64 decoding, nested JSON-leaf extraction — up to 12 views × 3 decode rounds, 64 leaves at depth ≤ 3) matches a known secret format (`-----BEGIN ... PRIVATE KEY-----`, `sk-…`, `ghp_…`, `AKIA…`, `aws_access_key_id:…`, etc.).
-5. **Entropy tiers** — values at or above the entropy threshold (4.0, minimum length 16) are flagged as `secret_value`. Under a credential-bearing key (gated), high severity with confidence up to 0.8; an opaque token-shaped value under any other key (opaque), medium severity with confidence up to 0.6. Confidence scales with the measured entropy in two coarse buckets around `threshold + strong_margin` (1.5).
+5. **Entropy tiers** — values at or above the entropy threshold (4.0, minimum length 16) are flagged as `secret_value`. Under a credential-bearing key (gated), high severity with confidence up to 0.8; an opaque token-shaped value under any other key (opaque), medium severity with confidence up to 0.6. Confidence tracks the value's measured entropy: as the evidence strengthens, it can increase.
 
-**Privacy:** Every preview is capped at 80 characters. Can be modified by changing `preview_limit` in [secrets.yaml](../wess/config/engine/secrets.yaml)
+**Privacy:** Every preview is capped at 20 characters. Can be modified by changing `preview_limit` in [secrets.yaml](../wess/config/engine/secrets.yaml)
 
 **Configuration parameters relevant to this stage:** `walker.max_depth` (8), `walker.max_properties_per_level` (500), `walker.follow_iframes` (true), `walker.follow_shadow_dom` (true). See [config.md](config.md#walker-walkerconfig).
 

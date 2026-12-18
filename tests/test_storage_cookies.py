@@ -98,7 +98,7 @@ class TestAuditCookiesSecrets:
         assert [f["matched_pattern"] for f in findings if f["finding_type"] == "cookie_flags"] == ["missing_httponly"]
         secret = secrets[1]
         assert secret["location"] == "cookie:auth_token"
-        assert secret["value_preview"] == HIGH_ENTROPY
+        assert secret["value_preview"] == HIGH_ENTROPY[: make_secrets().preview_limit]
         assert secret["source"] == "storage"
 
     def test_opaque_cookie_reported(self) -> None:
@@ -109,7 +109,7 @@ class TestAuditCookiesSecrets:
             ("storage_secret", "medium", 0.4, "entropy_opaque")
         ]
         assert findings[0]["location"] == "cookie:session_id"
-        assert findings[0]["value_preview"] == HIGH_ENTROPY
+        assert findings[0]["value_preview"] == HIGH_ENTROPY[: make_secrets().preview_limit]
 
     def test_placeholder_cookie_keeps_the_placeholder_type(self) -> None:
         # The key tier rewrites to storage_secret; the demoted placeholder
@@ -134,7 +134,7 @@ class TestAuditCookiesSecrets:
             ("high", 0.9, "sk-[A-Za-z0-9]{32,}"),
             ("medium", 0.4, "entropy_opaque"),
         ]
-        assert findings[0]["value_preview"] == ENCODED_SECRET
+        assert findings[0]["value_preview"] == ENCODED_SECRET[: make_secrets().preview_limit]
         assert findings[0]["location"] == "cookie:session_ref"
 
     def test_known_format_value(self) -> None:

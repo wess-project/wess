@@ -22,7 +22,7 @@ const defaultPatterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 
 let passed = 0;
@@ -147,7 +147,7 @@ test('base64-encoded secret found via decoded view', () => {
     assert.strictEqual(valueFindings.length, 1);
     assert.strictEqual(valueFindings[0].severity, 'high');
     assert.strictEqual(valueFindings[0].confidence, 0.9);
-    assert.strictEqual(valueFindings[0].value_preview, ENCODED_SECRET);
+    assert.strictEqual(valueFindings[0].value_preview, ENCODED_SECRET.slice(0, 20));
     // The raw blob is itself opaque high entropy: a second, medium finding.
     assert.ok(findings.some((f) => f.matched_pattern === 'entropy_opaque'));
 });
@@ -232,7 +232,7 @@ test('a JWT-shaped candidate that does not decode to JSON is skipped; the well-f
     const findings = m.analyzeJwt('Bearer ' + notJson + ' and ' + algNone);
     assert.strictEqual(findings.length, 1);
     assert.strictEqual(findings[0].matched_pattern, 'jwt_alg_none');
-    assert.strictEqual(findings[0].value_preview, algNone);
+    assert.strictEqual(findings[0].value_preview, algNone.slice(0, 20));
 });
 
 test('a JWT header that is not a JSON object is skipped', () => {
@@ -287,7 +287,7 @@ test('(?i) prefix is translated to case-insensitive flag', () => {
         entropyStrongMargin: 1.5,
         gatedConfidence: [0.6, 0.8],
         opaqueConfidence: [0.4, 0.6],
-        previewLimit: 80,
+        previewLimit: 20,
     });
     const findings = m.matchRecord('password', 'x', 'string', 0);
     assert.ok(findings.some((f) => f.finding_type === 'secret_key'));
@@ -304,21 +304,21 @@ test('invalid pattern is skipped without crashing', () => {
         entropyStrongMargin: 1.5,
         gatedConfidence: [0.6, 0.8],
         opaqueConfidence: [0.4, 0.6],
-        previewLimit: 80,
+        previewLimit: 20,
     });
     // Should not throw; no key findings
     const findings = m.matchRecord('password', 'x', 'string', 0);
     assert.strictEqual(findings.length, 0);
 });
 
-test('value_preview is truncated to 80 chars', () => {
+test('value_preview is truncated to 20 chars', () => {
     const m = buildMatcher(defaultPatterns);
     const longValue = 'AKIAIOSFODNN7EXAMPLE' + 'x'.repeat(100);
     const findings = m.matchRecord('foo', longValue, 'string', 0);
     const valueFindings = findings.filter((f) => f.finding_type === 'secret_value');
     assert.ok(valueFindings.length >= 1);
     for (const f of valueFindings) {
-        assert.ok(f.value_preview.length <= 80);
+        assert.ok(f.value_preview.length <= 20);
     }
 });
 

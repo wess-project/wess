@@ -18,7 +18,7 @@ const patterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 const matcher = buildMatcher(patterns);
 const exclusionMatcher = buildMatcher({ ...patterns, exclusions: ['fixture-exclude'] });
@@ -59,7 +59,7 @@ test('alg=none token: high severity, 0.9 confidence, jwt_alg_none', () => {
     assert.strictEqual(f.detail, 'Decoded JWT: alg=none');
     assert.strictEqual(f.location, '');
     assert.strictEqual(f.source, 'js_walk');
-    assert.strictEqual(f.value_preview, NONE_TOKEN.slice(0, 80));
+    assert.strictEqual(f.value_preview, NONE_TOKEN.slice(0, 20));
 });
 
 test('expired token: medium severity, 0.7 confidence, exp in the detail', () => {
@@ -122,7 +122,7 @@ test('non-object header or payload: skipped', () => {
 test('token embedded in a Bearer header: found, preview is the token itself', () => {
     const findings = matcher.analyzeJwt('Bearer ' + EXPIRED_TOKEN);
     assert.strictEqual(findings.length, 1);
-    assert.strictEqual(findings[0].value_preview, EXPIRED_TOKEN.slice(0, 80));
+    assert.strictEqual(findings[0].value_preview, EXPIRED_TOKEN.slice(0, 20));
 });
 
 test('the same token twice in one value: reported once', () => {
@@ -141,11 +141,11 @@ test('exclusion on the raw value wins: no finding', () => {
     assert.deepStrictEqual(exclusionMatcher.analyzeJwt('fixture-exclude ' + NONE_TOKEN), []);
 });
 
-test('value preview capped at 80 chars', () => {
+test('value preview capped at 20 chars', () => {
     const longToken = b64url({ alg: 'none' }) + '.' + b64url({ sub: 'x'.repeat(120) }) + '.c2ln';
     const findings = matcher.analyzeJwt(longToken);
     assert.strictEqual(findings.length, 1);
-    assert.strictEqual(findings[0].value_preview.length, 80);
+    assert.strictEqual(findings[0].value_preview.length, 20);
 });
 
 test('buildMatcher still returns matchRecord, entropy and analyzeJwt', () => {

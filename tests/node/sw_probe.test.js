@@ -34,7 +34,7 @@ const patterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
@@ -113,7 +113,7 @@ async function main() {
         const reg = result.findings.find((f) => f.finding_type === 'service_worker' && f.location === 'sw:' + SCOPE);
         assert.ok(reg, 'expected the registration to be enumerated at its scope');
         assert.strictEqual(reg.matched_pattern, 'registration');
-        assert.strictEqual(reg.value_preview, SW_URL);
+        assert.strictEqual(reg.value_preview, SW_URL.slice(0, 20));
         assert.strictEqual(result.stats.registrations, 1);
     });
 
@@ -123,16 +123,17 @@ async function main() {
         assert.strictEqual(result.findings.length, 1);
         assert.strictEqual(result.findings[0].location, 'sw:controller');
         assert.strictEqual(result.findings[0].matched_pattern, 'controller');
-        assert.strictEqual(result.findings[0].value_preview, SW_URL);
+        assert.strictEqual(result.findings[0].value_preview, SW_URL.slice(0, 20));
     });
 
     await test('worker script AKIA hits the value tier at sw:<script-url>', async () => {
         setServiceWorker([registration(SCOPE)]);
         setFetch(scriptFetch('const API_KEY = "' + AKIA + '";\n'));
         const result = await probe(SW_ARGS);
-        const hit = result.findings.find((f) => f.finding_type === 'secret_value' && f.location === 'sw:' + SW_URL);
+        // The preview is the script's leading characters (capped), so the
+        // pattern — not the preview — identifies the match.
+        const hit = result.findings.find((f) => f.location === 'sw:' + SW_URL && f.matched_pattern.includes('AKIA'));
         assert.ok(hit, 'expected the value tier to fire on the AKIA value in the worker script');
-        assert.ok(hit.value_preview.includes(AKIA));
         assert.strictEqual(result.stats.scripts, 1);
     });
 
@@ -184,9 +185,7 @@ async function main() {
         const wrapped = Buffer.from('const API_KEY = "' + AKIA + '";', 'utf8').toString('base64');
         setFetch(scriptFetch(wrapped));
         const result = await probe(SW_ARGS);
-        const hit = result.findings.find(
-            (f) => f.location === 'sw:' + SW_URL && f.value_preview && f.value_preview.includes(AKIA)
-        );
+        const hit = result.findings.find((f) => f.location === 'sw:' + SW_URL && f.matched_pattern.includes('AKIA'));
         assert.ok(hit, 'expected the value tier to fire on the decoded AKIA leaf');
         assert.strictEqual(result.stats.scripts, 1);
     });
@@ -258,7 +257,7 @@ async function main() {
         assert.strictEqual(result.findings[0].finding_type, 'push_subscription');
         assert.strictEqual(result.findings[0].location, 'push:endpoint');
         assert.strictEqual(result.findings[0].matched_pattern, 'endpoint');
-        assert.strictEqual(result.findings[0].value_preview, 'https://push.example/send/token123');
+        assert.strictEqual(result.findings[0].value_preview, 'https://push.example/send/token123'.slice(0, 20));
         assert.ok(result.findings[0].detail.includes('present'));
         assert.strictEqual(result.stats.subscriptions, 1);
     });
@@ -339,11 +338,11 @@ async function main() {
         assert.strictEqual(result.stats.registrations, 2);
     });
 
-    await test('endpoint preview capped at 80 chars', async () => {
+    await test('endpoint preview capped at 20 chars', async () => {
         const sub = { endpoint: 'https://push.example/send/' + 't'.repeat(200), options: {} };
         setServiceWorker([registration(SCOPE, { pushManager: pushManager(sub) })]);
         const result = await probe(PUSH_ARGS);
-        assert.strictEqual(result.findings[0].value_preview.length, 80);
+        assert.strictEqual(result.findings[0].value_preview.length, 20);
     });
 
     console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);

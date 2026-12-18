@@ -33,7 +33,7 @@ const patterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 
 const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow

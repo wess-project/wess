@@ -22,7 +22,7 @@ const patterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 
 // Both values match a value pattern and sit below the entropy threshold

@@ -320,7 +320,7 @@ class TestScanUrlQueryParams:
         assert len(out) == 1
         assert out[0]["finding_type"] == "url_secret"
         assert out[0]["matched_pattern"] == "entropy_opaque"
-        assert out[0]["value_preview"] == self.OPAQUE
+        assert out[0]["value_preview"] == self.OPAQUE[: make_secrets().preview_limit]
 
     def test_blank_value_still_fires_the_key_tier(self) -> None:
         out = self.scan(["http://example.com/x?api_key="])
@@ -331,8 +331,9 @@ class TestScanUrlQueryParams:
 
     def test_duplicate_parameters_match_individually(self) -> None:
         out = self.scan(["http://example.com/x?api_key=" + self.AKIA + "&api_key=" + self.SK])
+        cap = make_secrets().preview_limit
         values = {f["value_preview"] for f in out if f["severity"] == "high"}
-        assert values == {self.AKIA, self.SK}
+        assert values == {self.AKIA[:cap], self.SK[:cap]}
 
     def test_location_carries_the_parameter_name_not_values(self) -> None:
         out = self.scan(["http://example.com/p?a=1&token=" + self.AKIA])

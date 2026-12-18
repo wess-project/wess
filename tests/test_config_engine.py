@@ -53,7 +53,7 @@ class TestEngineConfig:
         assert secrets.entropy_strong_margin == 1.5
         assert secrets.gated_confidence == (0.6, 0.8)
         assert secrets.opaque_confidence == (0.4, 0.6)
-        assert secrets.preview_limit == 80
+        assert secrets.preview_limit == 20
         assert secrets.key_patterns == ["(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)"]
         assert secrets.value_patterns == [
             "-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH) )?PRIVATE KEY-----",

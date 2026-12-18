@@ -123,7 +123,7 @@ class TestSecretMatcher:
         matches = SecretMatcher(make_secrets()).match("data", blob)
         assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
         sk = [m for m in matches if m.matched_pattern == "sk-[A-Za-z0-9]{32,}"]
-        assert sk[0].value_preview == ENCODED_SECRET  # the decoded view, not the blob
+        assert sk[0].value_preview == ENCODED_SECRET[: make_secrets().preview_limit]  # the decoded view, not the blob
         # The raw blob is itself opaque high entropy: a second, medium finding.
         assert ("secret_value", "medium", 0.4, "entropy_opaque") in [
             (m.finding_type, m.severity, m.confidence, m.matched_pattern) for m in matches

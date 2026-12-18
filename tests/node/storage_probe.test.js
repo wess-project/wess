@@ -29,7 +29,7 @@ const patterns = {
     entropyStrongMargin: 1.5,
     gatedConfidence: [0.6, 0.8],
     opaqueConfidence: [0.4, 0.6],
-    previewLimit: 80,
+    previewLimit: 20,
 };
 
 const HIGH_ENTROPY = 'x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAe';
@@ -109,7 +109,7 @@ test('base64-wrapped secret in sessionStorage: value tier on decoded view', () =
     assert.strictEqual(valueFinding.severity, 'high');
     assert.strictEqual(valueFinding.confidence, 0.9);
     assert.strictEqual(valueFinding.location, 'sessionStorage:ref');
-    assert.strictEqual(valueFinding.value_preview, DECODED_SECRET);
+    assert.strictEqual(valueFinding.value_preview, DECODED_SECRET.slice(0, 20));
     // The raw blob is token-shaped and high-entropy: the opaque tier fires on it.
     const opaque = result.findings.find((f) => f.matched_pattern === 'entropy_opaque');
     assert.ok(opaque, 'opaque finding on raw blob missing');
