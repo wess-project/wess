@@ -27,7 +27,7 @@ Excerpt of a real scan (trimmed):
 Wess scanning http://localhost:8000
   ✓ Page loaded: wess example — every risk_mapping finding type
 
-55 finding(s)
+54 finding(s) (+1 placeholder/example value(s) — demoted, not counted)
   HIGH     secret_value at appSettings.deployBlob (confidence high)
   HIGH     cve_match at http://localhost:8000/ (confidence high)
       gunicorn/19.4.5 is affected by CVE-2018-1000164 | CVSS 7.5 | HIGH | CWE-93 Improper Neutralization of CRLF Sequences | fixed in 19.5.0 | ...
@@ -58,5 +58,6 @@ Posture Findings (6)
 JavaScript Libraries (1)
   jquery 3.3.1  http://localhost:8000/static/js/jquery-3.3.1.js
 
-Scan complete — 21 high, 31 medium, 3 info
+Scan complete — 21 high, 31 medium, 2 info
+Note: 1 placeholder/example value(s) detected and excluded from the counts above — demoted, not actionable (see the full report).
 ```

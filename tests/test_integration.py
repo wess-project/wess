@@ -1422,10 +1422,12 @@ class TestFindingRanking:
         assert await run_scan(cfg, console) == 0
         output = console.export_text()
         # The deterministic fixture page + the shipped engine yield exactly
-        # eight findings: the count header and the severity summary line are
-        # user-visible output a refactor must not change.
-        assert "8 finding(s)" in output
-        assert "Scan complete — 3 high, 3 medium, 2 info" in output
+        # eight findings — seven counted plus one demoted placeholder: the
+        # count header and the severity summary line are user-visible output
+        # a refactor must not change.
+        assert "7 finding(s) (+1 placeholder/example value(s) — demoted, not counted)" in output
+        assert "Scan complete — 3 high, 3 medium, 1 info" in output
+        assert "1 placeholder/example value(s) detected and excluded" in output
         # Every finding renders its risk_mapping text as a ``risk:`` line.
         assert output.count("risk:") == 8
         # Descending (severity, confidence), pinned by anchor order: the 0.9
@@ -1479,6 +1481,32 @@ class TestFindingRanking:
         ]
         # Page-context findings are never third-party.
         assert all(f["third_party"] is False for f in data["findings"])
+
+
+class TestPlaceholderTallyConsistency:
+    """The console's closing tally and the executive summary's verdict count
+    the same set: demoted placeholder findings are footnoted on both surfaces
+    and counted on neither.  (They used to disagree — the console counted
+    placeholders, the summary lifted them out.)"""
+
+    async def test_console_and_summary_agree_when_a_placeholder_fires(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig], tmp_path: Path
+    ) -> None:
+        cfg = make_cfg(f"{fixture_server.base_url}/secret.html", output_dir=tmp_path / "reports")
+        console = make_console()
+        assert await run_scan(cfg, console) == 0
+        output = console.export_text()
+        summaries = list((tmp_path / "reports").glob("*-scan-summary.txt"))
+        assert len(summaries) == 1
+        summary = summaries[0].read_text()
+        # The fixture page's eight findings: seven counted, one demoted
+        # placeholder — the same seven on both surfaces, the same footnote.
+        assert "7 finding(s) (+1 placeholder/example value(s) — demoted, not counted)" in output
+        assert "VERDICT: 7 finding(s) — 3 high, 3 medium, 1 info" in summary
+        console_tally = output.split("Scan complete — ")[1].splitlines()[0]
+        summary_tally = summary.split("VERDICT: 7 finding(s) — ")[1].splitlines()[0]
+        assert console_tally == summary_tally == "3 high, 3 medium, 1 info"
+        assert "Note: 1 placeholder/example value(s) detected and excluded" in output
 
 
 class TestEmptyScan:

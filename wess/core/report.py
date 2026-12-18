@@ -138,12 +138,43 @@ def _split_posture(findings: Sequence[Finding | PostureFinding]) -> tuple[list[F
     return rest, posture
 
 
+#: The demoted placeholder finding type: not actionable, so every tallying
+#: surface — the console's count header, the orchestrator's closing severity
+#: line, the executive summary's verdict and counts matrix — excludes it and
+#: footnotes it with :func:`_placeholder_note` instead.  Listing surfaces
+#: (the console and HTML finding rows, the JSON/CSV exports) still show it.
+_PLACEHOLDER_TYPE = "secret_placeholder"
+
+
+def _split_placeholders(findings: Sequence[Finding]) -> tuple[list[Finding], list[Finding]]:
+    """Partition *findings* into ``(counted, placeholders)``.
+
+    One counting policy for every tallying surface: tallies count *counted*
+    only; the placeholders stay listed everywhere and get the footnote.
+    """
+    placeholders = [f for f in findings if f.finding_type == _PLACEHOLDER_TYPE]
+    counted = [f for f in findings if f.finding_type != _PLACEHOLDER_TYPE]
+    return counted, placeholders
+
+
+def _placeholder_note(count: int) -> str:
+    """The one placeholder footnote.  The executive summary's postscript and
+    the console's closing line share this exact wording, so the two surfaces
+    cannot drift apart again."""
+    return (
+        f"Note: {count} placeholder/example value(s) detected and excluded from "
+        "the counts above — demoted, not actionable (see the full report)."
+    )
+
+
 def _severity_summary(findings: list[Finding]) -> str:
     """Build a short per-severity count string, e.g. ``2 critical, 1 high``.
 
     Severities appear in ranking order (most severe first); an empty list
     reads ``no findings``.  The orchestrator's closing console line and the
-    executive summary's verdict line share this one counts vocabulary.
+    executive summary's verdict line share this one counts vocabulary — and
+    both pass the placeholder-free subset (:func:`_split_placeholders`), so
+    the two surfaces can never disagree.
     """
     if not findings:
         return "no findings"
@@ -215,13 +246,20 @@ def render_console(
     Posture findings are reported as a separate ``Posture Findings`` set
     below the regular findings, so security-posture observations never
     mix with vulnerabilities and exposed secrets.  The JS library
-    inventory (``libraries``) is printed as a separate set below them.  A
-    scan with no findings and no posture observations prints a clean-scan
-    line (``No security findings detected``) instead.
+    inventory (``libraries``) is printed as a separate set below them.  The
+    count header tallies the actionable findings only: demoted placeholder
+    findings are still listed, and the header accounts for them in a
+    parenthetical — the executive summary counts the same set.  A scan with
+    no findings and no posture observations prints a clean-scan line
+    (``No security findings detected``) instead.
     """
     rest, posture = _split_posture(findings)
     if rest:
-        console.print(f"\n[bold yellow]{len(rest)} finding(s)[/bold yellow]")
+        counted, placeholders = _split_placeholders(rest)
+        header = f"[bold yellow]{len(counted)} finding(s)[/bold yellow]"
+        if placeholders:
+            header += f" [dim](+{len(placeholders)} placeholder/example value(s) — demoted, not counted)[/dim]"
+        console.print(f"\n{header}")
         for f in rest:
             _print_finding(f, console, bands)
     if posture:
@@ -722,10 +760,6 @@ _SUMMARY_CLASSES: tuple[tuple[str, frozenset[str]], ...] = (
 )
 _SUMMARY_OTHER_CLASS = "Other"
 
-#: The placeholder finding type: excluded from the verdict, the counts and
-#: the top findings, reported as a single footnote line instead.
-_SUMMARY_PLACEHOLDER_TYPE = "secret_placeholder"
-
 #: The Components-class action for findings the reader can patch: the
 #: first-party baseline, named so :func:`_summary_components_action` can
 #: return it without depending on the tuple's order.
@@ -857,8 +891,7 @@ def render_summary(
     console and HTML reports show.  The text always ends with a newline.
     """
     rest, posture = _split_posture(findings)
-    placeholders = [f for f in rest if f.finding_type == _SUMMARY_PLACEHOLDER_TYPE]
-    counted = [f for f in rest if f.finding_type != _SUMMARY_PLACEHOLDER_TYPE]
+    counted, placeholders = _split_placeholders(rest)
 
     lines = ["WESS EXECUTIVE SUMMARY"]
     lines.extend(textwrap.wrap(f"Target: {url}", width=_SUMMARY_WIDTH, subsequent_indent=" " * len("Target: ")))
@@ -960,14 +993,7 @@ def render_summary(
     if counted and placeholders:
         # The exclusion footnote is a postscript: it comes last, under the
         # pointer, not inside the counts body.
-        lines += [
-            "",
-            textwrap.fill(
-                f"Note: {len(placeholders)} placeholder/example value(s) detected and excluded from "
-                "the counts above — demoted, not actionable (see the full report).",
-                width=_SUMMARY_WIDTH,
-            ),
-        ]
+        lines += ["", textwrap.fill(_placeholder_note(len(placeholders)), width=_SUMMARY_WIDTH)]
     return "\n".join(lines) + "\n"
 
 

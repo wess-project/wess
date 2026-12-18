@@ -63,7 +63,7 @@ from wess.core.findings import (
     sort_findings,
 )
 from wess.core.network import NetworkInterceptor
-from wess.core.report import _severity_summary, render_report, render_summary
+from wess.core.report import _placeholder_note, _severity_summary, _split_placeholders, render_report, render_summary
 from wess.core.scanner.adapter import SecretScanner
 from wess.core.scanner.libraries import Library, identify_libraries
 from wess.core.scanner.library_signatures import evaluate_library_probe
@@ -776,7 +776,13 @@ async def run_scan(app_config: AppConfig, console: Console) -> int:
             )
             _write_report(config.output_dir, _summary_filename(timestamp), summary, console, label="Summary written")
 
-            console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(ctx.findings)}")
+            # The closing tally and the executive summary's verdict count the
+            # same set: demoted placeholders are footnoted on both surfaces,
+            # never counted on either.
+            counted, placeholders = _split_placeholders(ctx.findings)
+            console.print(f"\n[bold]Scan complete[/bold] — {_severity_summary(counted)}")
+            if placeholders:
+                console.print(f"[dim]{_placeholder_note(len(placeholders))}[/dim]")
 
             # The CI gate: the reported set decides the exit code.  Posture
             # observations live in their own context list and never gate;

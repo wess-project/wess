@@ -105,11 +105,11 @@ Every string, number and boolean value that appears is run through the secret ma
 
 **CVE sources:** online by default, every fingerprinted server product is queried directly against all three feeds — NVD (CPE match string), GitHub Advisory (package name) and OSV (cross-ecosystem name + version) — the latter two filtered client-side to the package-registry ecosystems, since distro advisories key on distro package versions no server header carries. Every inventoried npm package is queried against OSV and GitHub Advisory. In offline mode both server products and npm packages are fetched from the synced cache DB (located by default at `~/.wess/cve_cache.db`). The cache can be populated from all sources by running `wess sync-cache --source all`. See [cve-cache-maintenance.md](cve-cache-maintenance.md) for good practices on keeping the cache updated regularly.
 
-**JavaScript Library CVEs** go through the same path: every library in the inventory is resolved against the cache as `npm/<name>` (see §3) and in-range versions yield `cve_match` findings.
+**JavaScript Library CVEs** go through the same path: every library in the inventory is resolved against the cache as `npm/<name>` and in-range versions yield `cve_match` findings.
 
 ### JavaScript library inventory
 
-**What this stage reports:** a separate informational **JavaScript Libraries** section of the report — the name + version inventory — plus the `cve_match` findings that feed from it (§2).
+**What this stage reports:** a separate informational **JavaScript Libraries** section of the report with an inventory of library names and versions.
 
 **Internal mechanics:** the are four detection sources over the captured script requests and the page:
 
@@ -120,7 +120,7 @@ Every string, number and boolean value that appears is run through the secret ma
 
 Names are folded onto canonical npm package names through a curated alias table (`Vue.js` → `vue`, `Popper.js` → `@popperjs/core`); names the table does not know pass through lowercased. Versions must look like dotted versions (`3.6.0`, `5.0.0-beta.1` — never `latest`). The same library + version seen on several records is reported once (first source wins), and the list is sorted by name, then version.
 
-The inventory tells you exactly which third-party packages the page loads and in what versions — the input the library CVE pass resolves.
+The inventory tells you exactly which third-party packages the page loads and in what version.
 
 ### Storage audit
 

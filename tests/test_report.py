@@ -134,6 +134,23 @@ class TestRenderConsole:
         assert "risk:" in text
         assert "A live secret value was exposed" in text
 
+    def test_placeholder_findings_are_accounted_not_counted(self) -> None:
+        # The console twin of the summary's footnote contract: the header
+        # tallies the actionable findings only, the placeholder row still
+        # prints, and the parenthetical accounts for the difference.
+        console = make_console()
+        render_console(
+            [
+                make_finding(finding_type="secret_value", severity="high"),
+                make_finding(finding_type="secret_placeholder", severity="info", confidence=0.3),
+            ],
+            console,
+            bands=BANDS,
+        )
+        text = console.export_text()
+        assert "1 finding(s) (+1 placeholder/example value(s) — demoted, not counted)" in text
+        assert "secret_placeholder at window.apiKey" in text
+
     def test_confidence_printed(self) -> None:
         # The finding line shows the band label, not the raw score — the
         # surface human readers triage on.  A second value pins the label

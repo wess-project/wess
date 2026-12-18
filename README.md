@@ -91,11 +91,12 @@ Wess scanning http://localhost:8000
   headless=True  timeout=30s  cve=online
   ✓ Page loaded: wess example — every risk_mapping finding type
 
-  ✓ Report written: reports/2026-12-16-16-32-47-scan-report.html
+  ✓ Report written: reports/2026-12-18-17-19-26-scan-report.html
 
-  ✓ Summary written: reports/2026-12-16-16-32-47-scan-summary.txt
+  ✓ Summary written: reports/2026-12-18-17-19-26-scan-summary.txt
 
-Scan complete — 21 high, 21 medium
+Scan complete — 21 high, 31 medium, 2 info
+Note: 1 placeholder/example value(s) detected and excluded from the counts above — demoted, not actionable (see the full report).
 ```
 
 | Option | Values | Description |
@@ -216,7 +217,7 @@ ACTIONS
 Full report: reports/2026-12-18-16-32-53-scan-report.html
 
 Note: 1 placeholder/example value(s) detected and excluded from the counts
-above — demoted, not actionable (see the full report.)
+above — demoted, not actionable (see the full report).
 ```
 
 ### `wess sync-cache`
