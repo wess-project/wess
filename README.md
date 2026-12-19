@@ -391,3 +391,7 @@ For a per-field reference of the configuration, see [`docs/config.md`](docs/conf
 
 wess is licensed under the Apache License 2.0 — see [LICENSE](LICENSE).
 Copyright (c) The Wess Authors.
+
+## Code of Conduct
+
+This project adopts the [Contributor Covenant v3.0](CODE_OF_CONDUCT.md) as its code of conduct.

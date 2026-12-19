@@ -17,10 +17,11 @@ wess/
 ├── LICENSE                 # Apache-2.0 full text
 ├── NOTICE                  # Attribution for third-party components bundled in the Docker image
 ├── README.md
+├── CONTRIBUTING.md         # Development workflow: setup, gates, subsets
+├── CODE_OF_CONDUCT.md      # Contributor Covenant v3.0 (community conduct standards)
 │
 ├── docs/
 │   ├── bundled-example.md         # Bundled demo page: what each finding type fires
-│   ├── contributing.md            # Development workflow: setup, gates, subsets
 │   ├── config.md                  # Per-field configuration reference
 │   ├── cve-cache-maintenance.md   # CVE cache operations: scheduling, pacing, resume/fresh, recovery
 │   └── how-wess-scans-work.md     # What findings a scan reports and how each is found — user-facing tour

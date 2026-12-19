@@ -4,8 +4,8 @@ This document covers the development workflow: prerequisites, setup, and the
 quality gates every change should pass.
 
 Project layout lives in
-[docs/project-structure.md](project-structure.md). Runtime behaviour and CLI
-details live in the [README](../README.md).
+[docs/project-structure.md](docs/project-structure.md). Runtime behaviour and CLI
+details live in the [README](README.md).
 
 ## Prerequisites
 
@@ -33,7 +33,7 @@ The gates are the local pre-commit bar as there no CI workflow yet. You can run 
 | Lint & types | `make lint` | Python and JS linting |
 | Format | `make format` | Formatting checks for Python and JS. Run `make format-fix` to fix any errors. |
 | Test coverage | `make test-coverage` | Python and JS test coverage. Informational, no enforced minimum |
-| Dead code | `make dead-code` | Runs `vulture` over the repo. False positives can be ignored in [`pyproject.toml`](../pyproject.toml) |
+| Dead code | `make dead-code` | Runs `vulture` over the repo. False positives can be ignored in [`pyproject.toml`](pyproject.toml) |
 | Audit | `make audit` | Dependency + code security: `uv audit`, osv-scanner, bandit and gitleaks |
 | Packaging | `make test-packaging` | Docker image build + fixture scans. Run before image/release changes |
 
@@ -77,10 +77,11 @@ Tests marked with the `integration` marker use a real Chromium browser. Everythi
 
 ## Where documentation lives
 
-- [docs/project-structure.md](project-structure.md): the tree and what each
+- [docs/project-structure.md](docs/project-structure.md): the tree and what each
   part does
-- [README](../README.md): how to run, prerequisites, CLI reference,
+- [README](README.md): how to run, prerequisites, CLI reference,
   configuration overview
-- [docs/bundled-example.md](bundled-example.md): what the bundled demo page
+- [docs/bundled-example.md](docs/bundled-example.md): what the bundled demo page
   shows each finding type firing
-- [docs/config.md](config.md): per-field configuration reference
+- [docs/config.md](docs/config.md): per-field configuration reference
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): Contributor Covenant v3.0, the code of conduct this project follows
