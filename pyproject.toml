@@ -2,6 +2,8 @@
 name = "wess"
 dynamic = ["version"]
 description = "Webpage security scanner: in-browser JS introspection + network analysis"
+license = "Apache-2.0"
+authors = [{ name = "The Wess Authors" }]
 requires-python = ">=3.12"
 dependencies = [
     "typer>=0.12",

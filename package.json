@@ -1,6 +1,7 @@
 {
   "name": "wess",
   "version": "0.0.0",
+  "license": "Apache-2.0",
   "description": "In-browser JS introspection + network analysis for authorized web security audits.",
   "type": "commonjs",
   "scripts": {

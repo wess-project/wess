@@ -1,0 +1,7 @@
+wess
+Copyright (c) The Wess Authors
+
+This product bundles, in its Docker image:
+- Playwright (Apache-2.0, Microsoft Corporation)
+- Chromium (BSD-style license, The Chromium Authors)
+

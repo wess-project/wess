@@ -4,6 +4,8 @@ A comprehensive vulnerability and secrets scanner for webpages.
 
 ![wess scan report](./docs/img/localhost-scan-report.png)
 
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 ## What wess scans
 
 A single webpage, including same-origin iframes and shadow roots:
@@ -384,3 +386,8 @@ cli:
 Note: unknown keys in the custom config file are rejected.
 
 For a per-field reference of the configuration, see [`docs/config.md`](docs/config.md).
+
+## License
+
+wess is licensed under the Apache License 2.0 — see [LICENSE](LICENSE).
+Copyright (c) The Wess Authors.

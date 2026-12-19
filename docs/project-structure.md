@@ -14,6 +14,8 @@ wess/
 ├── .gitleaksignore         # Gitleaks allowlist
 ├── .dockerignore           # Build-context exclusions for packaging/Dockerfile
 ├── Makefile                # make lint / format / test / coverage / dead-code / audit / test-packaging
+├── LICENSE                 # Apache-2.0 full text
+├── NOTICE                  # Attribution for third-party components bundled in the Docker image
 ├── README.md
 │
 ├── docs/
