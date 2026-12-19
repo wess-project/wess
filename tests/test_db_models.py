@@ -824,7 +824,7 @@ class TestAliasBranches:
 
 
 class TestWalMode:
-    """WAL concurrency settings (docs/parallel-sync-scan.md §4.1).
+    """WAL concurrency settings.
 
     The cache DB is written by ``wess sync-cache`` and read by ``wess
     scan``, and the two commands may run in parallel.  In rollback-journal

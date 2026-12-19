@@ -666,7 +666,7 @@ class TestVulnScan:
 
 
 class TestParallelSyncScan:
-    """docs/parallel-sync-scan.md §5: ``sync-cache`` and ``scan`` share one
+    """``sync-cache`` and ``scan`` share one
     cache DB concurrently — the cache file stays in WAL mode and a scan's
     CVE lookups succeed while a sync-side write transaction is open."""
 
@@ -676,7 +676,7 @@ class TestParallelSyncScan:
         mock_http: MockHttp,
         write_engine_config: Callable[..., Path],
     ) -> None:
-        """§5.1 — run ``wess sync-cache`` once, then the cache file reports
+        """Run ``wess sync-cache`` once, then the cache file reports
         ``PRAGMA journal_mode`` = ``wal`` to every later connection.
 
         A sync ``def`` test: the CLI drives the sync with ``asyncio.run``,
@@ -712,12 +712,12 @@ class TestParallelSyncScan:
         write_engine_config: Callable[..., Path],
         wess_log_records: list[str],
     ) -> None:
-        """§5.2 — a real scan against the apache fixture completes with its
+        """A real scan against the apache fixture completes with its
         ``cve_match`` findings while a sync-side writer holds an open,
         uncommitted write transaction over the whole scan: no
         ``database is locked`` warning from either side.  Holding the
-        transaction deterministically guarantees the overlap the section
-        describes (a live concurrent sync would hit the same window)."""
+        transaction deterministically guarantees the overlap described
+        (a live concurrent sync would hit the same window)."""
         from wess.db.models import CveDatabase, CveRow
 
         db_path = tmp_path / "cve.db"
@@ -1033,7 +1033,7 @@ class TestSwProbe:
         assert "sw:controller" in text
         # … and its script is fetched and scanned: the value-tier finding
         # lands at the script URL.  (The preview is the script's leading
-        # characters, capped — the 21-char canary itself stays out.)
+        # characters, capped — the canary itself stays out.)
         assert "storage_secret" in text
         assert "sw.js" in text
         # The push half runs too, but a local fixture cannot hold a real
@@ -1190,7 +1190,7 @@ class TestQuotaInventory:
 
 
 class TestLazyStorageProbe:
-    """Goal #5: the lazy/SPA second-probe pass — storage written after the
+    """The lazy/SPA second-probe pass — storage written after the
     initial snapshot is caught by the settle-delay re-probe and diff."""
 
     async def test_second_probe_catches_lazy_write_and_mutation(

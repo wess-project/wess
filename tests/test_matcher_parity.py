@@ -51,8 +51,8 @@ FRAME_FIELDS = {"location", "source"}
 #: strong margin — the strong entropy bucket on both tiers.
 STRONG = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr012345"
 
-#: The shipped AKIA example key, base64url-wrapped: the value tier must
-#: fire on the decoded view while the raw blob reads as an opaque token.
+#: The sk- format secret, base64url-wrapped: the value tier must fire on
+#: the decoded view while the raw blob reads as an opaque token.
 B64_BLOB = base64.urlsafe_b64encode(ENCODED_SECRET.encode()).rstrip(b"=").decode()
 
 #: One case per tier, mirroring the corpus the node-side suites exercise.

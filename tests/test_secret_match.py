@@ -2,7 +2,7 @@
 
 The Python matcher must mirror the tiers and wording of the in-browser
 ``secret_matcher.js`` (exercised by ``tests/node/secret_matcher.test.js``);
-the cookie-audit wiring that consumes the matcher lives in ``test_storage.py``.
+the cookie-audit wiring that consumes the matcher lives in ``test_storage_cookies.py``.
 """
 
 from __future__ import annotations

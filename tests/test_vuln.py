@@ -466,8 +466,8 @@ class TestCveLookup:
         assert len([f for f in findings if f.finding_type == "vuln_header"]) == 1
 
     async def test_severity_falls_back_to_cvss_score(self, db: CveDatabase) -> None:
-        # nginx/1.24.0 is inside 1.0.0..1.24.0 (max exclusive) — wait,
-        # 1.24.0 is the exclusive max so it does NOT match. Use 1.23.0.
+        # The nginx row's range 1.0.0..1.24.0 has an exclusive max, so
+        # 1.24.0 would not match — 1.23.0 is used instead.
         matcher = make_matcher(make_config(), db=db)
         records = [make_record(response_headers={"Server": "nginx/1.23.0"})]
 

@@ -193,8 +193,7 @@ class TestGithubSync:
     ) -> None:
         """A ``database is locked`` upsert (a second writer holding the
         cache) fails the source as a clean Sync Result error with the resume
-        hint, instead of crashing through ``asyncio.gather``
-        (docs/parallel-sync-scan.md §4.3)."""
+        hint, instead of crashing through ``asyncio.gather``."""
         advs = [gh_advisory("CVE-2024-0001", "express", "npm", ">= 4.0.0, < 4.18.0", "high", 7.5)]
 
         def handler(_request: httpx.Request) -> httpx.Response:
@@ -399,7 +398,7 @@ class TestParseGithubRange:
 
 
 # ---------------------------------------------------------------------------
-# Gap-closure tests (CVE-CACHE-GAP-ANALYSIS.md §6.2)
+# Gap-closure tests
 # ---------------------------------------------------------------------------
 
 

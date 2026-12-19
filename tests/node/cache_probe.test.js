@@ -13,9 +13,9 @@ const scoring = {
 };
 const probe = (opts) => rawProbe({ scoring, ...opts });
 
-// Mirrors the shipped default.yaml secrets section, with an exclusion added
-// to exercise the exclusion path and placeholder rules emptied so the
-// example-value fixtures keep firing the value tier.
+// Mirrors the shipped engine secrets config (wess/config/engine/secrets.yaml),
+// with an exclusion added to exercise the exclusion path and placeholder
+// rules emptied so the example-value fixtures keep firing the value tier.
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],
     valuePatterns: [
@@ -37,7 +37,7 @@ const patterns = {
 };
 
 const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow
-// 42 chars, mixed case + digits + symbols: well over the 4.0 threshold.
+// 48 chars, mixed case + digits + symbols: well over the 4.0 threshold.
 const HIGH_ENTROPY = 'x9K2mPqR7vL4nB8cD3fG6hJ1sT5wY0zAeQ1rS8tU4vW7xY2z';
 
 // Fake CacheStorage: keys() lists the caches, open() resolves with a fake

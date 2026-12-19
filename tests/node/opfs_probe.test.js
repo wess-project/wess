@@ -8,9 +8,9 @@ const { loadProbe } = require('./load_asset');
 // the way the Python runner hands it to frame.evaluate().
 const probe = loadProbe('opfs_probe.js');
 
-// Mirrors the shipped default.yaml secrets section, with an exclusion added
-// to exercise the exclusion path and placeholder rules emptied so the
-// example-value fixtures keep firing the value tier.
+// Mirrors the shipped engine secrets config (wess/config/engine/secrets.yaml),
+// with an exclusion added to exercise the exclusion path and placeholder
+// rules emptied so the example-value fixtures keep firing the value tier.
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],
     valuePatterns: [

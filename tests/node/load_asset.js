@@ -5,7 +5,7 @@
 // into the probe asset's __MATCHER_BODY__ marker and the shared helpers
 // body into its __PROBE_HELPERS__ marker, so the browser evaluates one
 // self-contained arrow function.  A contract change (a renamed export
-// line, a new marker) lands here and in probe_assets.py — not in eight
+// line, a new marker) lands here and in probe_assets.py — not in the
 // test files, where a forgotten copy would eval a stale assembly and pass
 // while production breaks.
 'use strict';

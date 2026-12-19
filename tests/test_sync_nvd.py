@@ -200,8 +200,7 @@ class TestNvdSync:
     ) -> None:
         """A ``database is locked`` upsert (a second writer holding the
         cache) fails the source as a clean Sync Result error with the resume
-        hint, instead of crashing through ``asyncio.gather``
-        (docs/parallel-sync-scan.md §4.3)."""
+        hint, instead of crashing through ``asyncio.gather``."""
         page = nvd_page([nvd_vuln("CVE-2024-0001", "apache", "http-server", "2.4.49")], total=1)
 
         def handler(_request: httpx.Request) -> httpx.Response:
@@ -368,7 +367,7 @@ class TestNvdSync:
 
 
 # ---------------------------------------------------------------------------
-# Gap-closure tests (CVE-CACHE-GAP-ANALYSIS.md §6.2)
+# Gap-closure tests
 # ---------------------------------------------------------------------------
 
 

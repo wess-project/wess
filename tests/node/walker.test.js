@@ -26,7 +26,7 @@ const patterns = {
 };
 
 // Both values match a value pattern and sit below the entropy threshold
-// (H(AKIAIOSFODNN7EXAMPLE) ≈ 3.68, H(sk-aaa…) ≈ 0.97), so one record
+// (H(AKIAIOSFODNN7EXAMPLE) ≈ 3.68, H(sk-aaa…) ≈ 0.56), so one record
 // yields exactly one finding.
 const SECRET = 'AKIAIOSFODNN7EXAMPLE';
 const SK_SECRET = 'sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';

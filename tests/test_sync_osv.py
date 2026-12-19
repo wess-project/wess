@@ -384,7 +384,7 @@ class TestOsvSync:
     ) -> None:
         """A dump larger than the chunk bound is upserted in bounded
         transactions — one ecosystem is never a single write transaction
-        spanning all its rows (docs/parallel-sync-scan.md §4.2)."""
+        spanning all its rows."""
         total = OSV_UPSERT_CHUNK_ROWS * 2 + 123
         records = [osv_record(f"PYSEC-2024-{i:06d}") for i in range(total)]
 
@@ -414,8 +414,7 @@ class TestOsvSync:
     ) -> None:
         """A ``database is locked`` upsert (a second writer holding the
         cache) fails the source as a clean Sync Result error with the resume
-        hint, instead of crashing through ``asyncio.gather``
-        (docs/parallel-sync-scan.md §4.3)."""
+        hint, instead of crashing through ``asyncio.gather``."""
 
         def handler(request: httpx.Request) -> httpx.Response:
             if str(request.url).endswith("ecosystems.txt"):
