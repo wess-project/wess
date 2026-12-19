@@ -20,45 +20,45 @@ walker:
   follow_shadow_dom: true
 
 # Client-side storage audit: the data the site leaves in the scan's own
-# browser context. Shipped surfaces: cookies — every cookie that affects
-# the scanned URL (context.cookies([url]), HttpOnly ones included) is
-# matched with the same secrets engine (key/value patterns + entropy) and
-# checked for flag hygiene — web_storage: localStorage/sessionStorage in
-# every frame's own context, matched in-browser with the spliced JS
-# matcher — and indexeddb: a bounded read-only walk of every database and
-# object store (record keys, record values, Blob/File payloads under a
-# byte cap, CryptoKey presence) — and cache: a keys-first enumeration of
-# every Cache API cache (cached request URL paths against the network
-# layer's suspicious paths, query parameters, response headers, and
-# Content-Type-gated body excerpts) — and opfs: a recursive, budget- and
-# depth-capped walk of the origin-private file system (text-ish file
-# contents under a byte cap, extension gate plus NUL-byte sniff).
-# — and service_worker: the origin's service worker registrations — enumerated
-# as findings, the controlled page flagged, and each registration's scripts
-# fetched and scanned as JS with the spliced matcher — and push: each
-# registration's push subscription (the endpoint, a bearer-like URL, reported
-# as a finding; VAPID applicationServerKey presence noted).
-# — and posture: the permission and feature-policy posture half — granted
-# permissions via navigator.permissions.query() (geolocation, clipboard-read,
-# notifications, camera, microphone, persistent-storage), feature-policy
-# blocks, and the security-context state, each a finding; the probe never
-# requests, revokes, or changes any permission.
-# The quota surface adds an origin-level inventory: navigator.storage.estimate()
-# (usage-vs-quota) and navigator.storage.persisted() (persistent bucket) as
-# storage_quota info findings; quota_enabled gates it independently of surfaces.
-# The escape surfaces (the plan's "where stored data escapes" scope) complement
-# the at-rest audit: an instrumentation init script installed before
-# navigation records what the page's own code sends out —
-# navigator.sendBeacon endpoints (URL query parameters and payload),
+# browser context.  Shipped surfaces:
+#   cookies — every cookie affecting the scanned URL (context.cookies(),
+#     HttpOnly included): secrets matching + flag hygiene.
+#   web_storage — localStorage/sessionStorage in every frame's own context,
+#     matched in-browser with the spliced JS matcher.
+#   indexeddb — bounded read-only walk of every database and object store:
+#     record keys/values, Blob/File payloads under a byte cap, CryptoKey
+#     presence.
+#   cache — keys-first enumeration of every Cache API cache: cached request
+#     URL paths against the suspicious-path list, query parameters, response
+#     headers, and Content-Type-gated body excerpts.
+#   opfs — recursive, budget- and depth-capped walk of the origin-private
+#     file system: text-ish file contents under a byte cap, extension gate
+#     plus NUL-byte sniff.
+#   service_worker — registrations enumerated as findings, the controlled
+#     page flagged, and each registration's scripts fetched and scanned as
+#     JS with the spliced matcher.
+#   push — each registration's push subscription endpoint (a bearer-like
+#     URL) reported as a finding; VAPID applicationServerKey presence noted.
+#   posture — granted permissions via navigator.permissions.query(),
+#     feature-policy blocks, and the security-context state, each a finding;
+#     the probe never requests, revokes, or changes any permission.
+#   quota — navigator.storage.estimate() and navigator.storage.persisted()
+#     as storage_quota info findings; quota_enabled gates it independently
+#     of surfaces.
+#
+# The escape surfaces complement the at-rest audit: an instrumentation init
+# script installed before navigation records what the page's own code sends
+# out — navigator.sendBeacon endpoints (URL query parameters and payload),
 # BroadcastChannel messages and storage-event listeners (cross-tab
 # propagation), and wildcard-* postMessage calls — and the escape probe
 # matches the recordings with the spliced matcher; beacon / cross_tab /
 # postmessage gate the three halves.
-# The lazy pass closes the single-snapshot gap (plan Goal #5): after
-# lazy_probe_settle_ms the value-bearing surfaces (and the Python-side
-# cookie audit) are re-probed and diffed against the initial snapshot —
-# storage written after first paint (SPA route change, hydration, timer)
-# is reported as a lazy write or a mutation; lazy_probe_enabled gates it.
+#
+# The lazy pass closes the single-snapshot gap: after lazy_probe_settle_ms
+# the value-bearing surfaces (and the Python-side cookie audit) are re-probed
+# and diffed against the initial snapshot.  Storage written after first paint
+# (SPA route change, hydration, timer) is reported as a lazy write or a
+# mutation; lazy_probe_enabled gates it.
 storage:
   enabled: true             # master switch for the storage audit
   surfaces:                 # must be a subset of the shipped surfaces (wess/config/vocabulary.py: STORAGE_SURFACES)

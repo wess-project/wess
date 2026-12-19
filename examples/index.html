@@ -1,22 +1,20 @@
 <!DOCTYPE html>
 <!--
-    wess example page — a self-contained demo: every finding type in the
-    risk_mapping of wess/config/engine/risk_mapping.yaml fires against this page with
-    fake, clearly-marked canary values.  ("default" in risk_mapping is
-    fallback wording for finding types without their own entry — it is
-    not directly triggerable.)
+    wess example page — a self-contained demo.  Every finding type in
+    wess/config/engine/risk_mapping.yaml fires against this page with fake,
+    clearly-marked canary values.  ("default" is fallback wording for
+    finding types without their own entry — not directly triggerable.)
 
-    Serve it:   make serve-example        (or: uv run python examples/serve.py)
+    Serve it:   make serve-example   (or: uv run python examples/serve.py)
     Scan it:    uv run wess scan http://localhost:8000
     cve_match demo (one-time): uv run python examples/seed_cve_cache.py
-    Afterwards, re-sync the CVE cache from scratch:
+    Re-sync the CVE cache from scratch afterwards:
       uv run wess sync-cache --source all --fresh
 
-    Every secret-shaped string on this page is a fake canary.  Two
-    findings are simulated by patching browser APIs in page JavaScript
-    (push_subscription, storage_quota) because the real conditions need
-    a push service / an origin holding half of a ~10 GiB quota; both are
-    marked where they happen.  Nothing here talks to any real service.
+    push_subscription and storage_quota are simulated: the page patches
+    the browser APIs the probes read, because the real conditions need a
+    push service and an origin holding half of a ~10 GiB quota.  Both are
+    marked where they happen.  Nothing here talks to a real service.
 -->
 <html lang="en">
 <head>
@@ -61,7 +59,7 @@
 
             // secret_value via the entropy tier: >= 16 chars, Shannon entropy
             // >= 4.0, token-shaped, under a neutral (non-credential) key ->
-            // medium, confidence 0.4 (the gated opaque tier).
+            // medium, confidence 0.4 (the opaque tier).
             window.runtimeBlob = 'Xk9Qm2Pw7Ld4Vr8Tb3Yn6Hf1Zc5Jm9'; // gitleaks:allow
         </script>
     </section>
@@ -121,8 +119,7 @@
             localStorage.setItem('jwt_clean', jwtClean);
             document.cookie = 'jwt_cookie=<REDACTED>';
             // The 404 response is captured anyway: the network layer runs
-            // JWT analysis on request headers and correlates the token with
-            // its storage origin.
+            // JWT analysis on request headers.
             fetch('/api-auth', { headers: { Authorization: 'Bearer ' + jwtExpired } }).catch(() => {});
         </script>
     </section>

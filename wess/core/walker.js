@@ -1,26 +1,25 @@
-// The walker: in-browser JS object graph traversal + secret matching —
-// the largest single piece of shipped JS, assembled by the walker bridge
-// (wess/core/walker.py) through the same splice contract as the frame
-// probes.  The asset is a single arrow function taking
-// { maxDepth, maxProps, followIframes, followShadowDom, patterns } and
-// returning the matched finding list; the matcher body is spliced in at
-// the marked line by build_walker_script() (the shared splice
-// contract lives in wess/core/scanner/probe_assets.py — the walker
-// splices the matcher only; the probe helpers belong to the frame
-// probes).  Only matched Finding objects (values truncated to <= previewLimit
-// chars) cross the IPC boundary; non-matching values never leave the
-// browser.
+// The walker: in-browser JS object graph traversal + secret matching.
+// Assembled by the walker bridge (wess/core/walker.py):
+// build_walker_script() splices the matcher body in at the marked line via
+// the shared splice contract (wess/core/scanner/probe_assets.py).  The
+// walker splices the matcher only; the probe helpers belong to the frame
+// probes.
+//
+// The asset is a single arrow function taking { maxDepth, maxProps,
+// followIframes, followShadowDom, patterns } and returning the matched
+// finding list.  Only matched records (values truncated to
+// <= previewLimit chars) cross the IPC boundary; non-matching values never
+// leave the browser.
 //
 // Shadow-root penetration (followShadowDom) covers both halves of a
-// ShadowRoot: its script-attached JS properties (the ordinary key walk)
-// and its DOM content — element attributes (``.@name`` location
-// segments), text nodes (``.#text``), and nested open shadow roots —
-// which a key walk alone never reaches because ``Object.keys()`` on a
-// ShadowRoot is empty.
+// ShadowRoot: its script-attached JS properties (the ordinary key walk) and
+// its DOM content — element attributes (``.@name`` location segments), text
+// nodes (``.#text``), and nested open shadow roots — which a key walk alone
+// never reaches because ``Object.keys()`` on a ShadowRoot is empty.
 //
-// Node-level coverage: tests/node/walker.test.js runs the assembled
-// script against a minimal DOM/window mock (depth cap, circular refs,
-// shadow penetration, iframe following, attribute/text recording).
+// tests/node/walker.test.js runs the assembled script against a minimal
+// DOM/window mock (depth cap, circular refs, shadow penetration, iframe
+// following, attribute/text recording).
 
 ({ maxDepth, maxProps, followIframes, followShadowDom, patterns }) => {
     // --- inlined from core/scanner/secret_matcher.js ---
@@ -48,14 +47,11 @@
         }
     }
 
-    // Shadow-root DOM content scan. Object.keys() on a ShadowRoot is empty —
-    // its content lives in the DOM tree, which the JS key walk never sees —
-    // so penetration reaches element attributes (location segment
-    // ``.@name``), text nodes (``.#text``), and nested open shadow roots
-    // here. Budget: at most maxProps elements (and text nodes) per level —
-    // the same coarse per-level budget the key walk uses — bounded by
-    // maxDepth. The attribute's own name is the record key, so key patterns
-    // match against attribute names (e.g. data-token).
+    // Shadow-root DOM content scan (the key walk sees nothing here —
+    // Object.keys() on a ShadowRoot is empty).  Budget: at most maxProps
+    // elements and text nodes per level, bounded by maxDepth.  The
+    // attribute's own name is the record key, so key patterns match against
+    // attribute names (e.g. data-token).
     function scanShadowDom(root, path, depth) {
         if (depth > maxDepth) return;
 

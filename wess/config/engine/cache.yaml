@@ -4,7 +4,7 @@
 # online scan lookups, and the feed endpoints, page sizes, inter-page delays
 # and retry schedules that pace ``wess sync-cache`` and the live feed queries
 # of a default (online) scan.  Engine data, not user knobs: no ``--config``
-# layer can reword these and ``wess show-config`` does not print them.
+# layer can override these and ``wess show-config`` does not print them.
 cache:
   db_path: ~/.wess/cve_cache.db
   nvd_api_key: ""
