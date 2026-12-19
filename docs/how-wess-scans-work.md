@@ -2,7 +2,7 @@
 
 This document describes what findings a scan reports, when each one fires and where the data behind it comes from.
 
-A wess scan is an instrumented visit to a web page plus a deterministic analysis of everything seen during it. Every finding is a record of something observed directly such as a string in JavaScript, a header on an HTTP response, a value in `localStorage`.
+A wess scan is an instrumented visit to a webpage plus a deterministic analysis of everything seen during it. Every finding is a record of something observed directly such as a string in JavaScript, a header on an HTTP response, a value in `localStorage`.
 
 Tu run a live demo on a fixture page, see [bundled-example.md](bundled-example.md).
 

@@ -1,22 +1,32 @@
 # wess — Webpage Security Scanner
 
-In-browser JS introspection + network web security audit.
+A comprehensive vulnerability and secrets scanner for webpages.
 
-## Prerequisites
+![wess scan report](./docs/img/localhost-scan-report.png)
 
-### Runtime
+## What wess scans
 
-Everything needed to run `wess`: Python ≥ 3.12, Make, Docker (optional)
+A single webpage, including same-origin iframes and shadow roots:
 
-### Additional development prerequisites
+- In-browser JavaScript object graph
+- HTTP network activity (e.g. response headers)
+- Cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push subscriptions
+- Posture, quota and persistence inventory
+- Escape surfaces: sendBeacon endpoints, BroadcastChannel / storage-event cross-tab propagation, wildcard postMessage
 
-Node.js ≥ 24.x
+Each scan finds exposed secrets, known CVEs and best-practice violations.
 
-## Run wess now!
+## Quick start
+
+### Runtime prerequisites
+
+Python ≥ 3.12, Make, Docker (optional)
+
+> wess runs from a source checkout. No package is published yet. The one-time setup below downloads uv and Chromium, so the first run can take a while.
 
 ### One-time setup
 
-Once you have checked out this repo, make sure you have the [runtime prerequisites](#runtime) installed before running the following.
+Once you have checked out this repo, make sure you have the [runtime prerequisites](#runtime-prerequisites) installed before running the following.
 
 ```bash
 # setup and install dependencies, including uv
@@ -26,23 +36,52 @@ make install-runtime    # project dependencies
 
 You can now run `wess` scans via `uv` or `docker`.
 
-### Scan a web page with uv
+### Scan a webpage with uv
 
 ```bash
 # run a scan
 uv run wess scan https://example.com
 ```
 
-### Scan a web page with Docker
+### Scan a webpage with Docker
 
 ```bash
 # build a docker container locally
 # the first build downloads Chromium and can take a while
 make docker
 
-# run a scan — reports are written to ./reports on the host
+# run a scan, reports written on the host
 docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://example.com
 ```
+
+### Scan a local example page
+
+You can optionally run a local example page and scan it.
+
+Serve the page:
+
+```bash
+# serves http://localhost:8000
+make serve-example
+```
+
+In a different terminal, scan it with uv:
+
+```bash
+uv run wess scan http://localhost:8000
+```
+
+Or build the Docker image and scan with it. `--network=host` lets the container reach the page on localhost:
+
+```bash
+# the first build downloads Chromium and can take a while
+make docker
+docker run --rm --user 0:0 --network=host -v "$PWD/reports:/work/reports" wess:latest scan http://localhost:8000
+```
+
+See [bundled-example.md](./docs/bundled-example.md) for more details.
+
+### Docker notes
 
 The `docker run` examples mount host directories into the container so scan
 reports and the `sync-cache` database land on the host. The image runs as an
@@ -53,35 +92,13 @@ daemon it runs as root, so written files are root-owned). `--user 0:0` also
 makes the container's home `/root`, hence the `/root/.wess` mount in the
 `sync-cache` example.
 
-### Scan a local example page
-
-You can optionnaly run a local example page and run scans against it.
-
-```bash
-# serves http://localhost:8000
-make serve-example                       
-
-### In a different terminal
-# either run a scan via uv...
-uv run wess scan http://localhost:8000
-
-# ...or build a docker container locally and run a scan
-# the first build downloads Chromium and can take a while
-# --network=host lets the container reach the page on localhost.
-make docker
-docker run --rm --user 0:0 --network=host -v "$PWD/reports:/work/reports" wess:latest scan http://localhost:8000
-```
-See [bundled-example.md](./docs/bundled-example.md) for more details.
-
 ## CLI commands
 
 Before running these commands, please ensure you have followed the [one-time setup](#one-time-setup) step.
 
 ### `wess scan <url>`
 
-Scans a single page (including iframes/shadow roots) and looks for secret patterns, known CVEs and best practices conformity. The following aspects are audited:
-
-In-browser JavaScript object graph, cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push subscriptions, Posture, quota/persistence inventory, escape surfaces (sendBeacon endpoints, BroadcastChannel / storage-event cross-tab propagation, wildcard postMessage) and HTTP network activity (e.g. headers content).
+Scans a single page (including iframes/shadow roots) and looks for secret patterns, known CVEs and best practices conformity — see [What wess scans](#what-wess-scans).
 
 The JavaScript walk covers same-origin iframes only. Otherwise, cross-origin findings are included wherever possible.
 
@@ -147,8 +164,7 @@ Every value above is validated before the scan starts. An out-of-range or unknow
 
 `--output-format` selects how findings are rendered after the scan:
 
-Findings are ranked by descending `(severity, confidence)` levels: `critical` severity at the top through `info` last. Within each severity level, the higher
-confidence a the top.
+Findings are ranked by descending `(severity, confidence)` levels: `critical` severity at the top through `info` last. Within each severity level, higher confidence ranks first.
 
 Posture findings and JavaScript library inventory are also added to the results as informational data. More details in the [dedicated section](#informational-findings)
 
@@ -268,12 +284,12 @@ See [docs/config.md](./docs/config.md) for more details on the config file.
 
 #### Retry and resume
 
-Retry schedules are automatically managed by `wess`. To broad strategies are in place to retry and resume the cache syncing process when erros occur.
+Retry schedules are automatically managed by `wess`. Two broad strategies are in place to retry and resume the cache syncing process when errors occur.
 
 | Type of error | Retry schedule |
 |---|---|
 | Connection errors and timeouts| Retried on an exponential backoff schedule (2s -> 4s -> 8s, up to 3 retries per page) |
-| Rate-limit and server-side responses such as HTTP 429 and 5xx |Longer exponentoal backoff schedule (6s -> 12s -> …, up to 5 retries) |
+| Rate-limit and server-side responses such as HTTP 429 and 5xx |Longer exponential backoff schedule (6s -> 12s -> …, up to 5 retries) |
 
 When the retries are exhausted on a feed, it is aborted with a descriptive message.
 
@@ -337,7 +353,7 @@ YAML file passed via `--config` (accepted by `scan`, `show-config`, and
 `sync-cache`).
 
 Configuration is merged **field by field**: defaults, then the config file,
-then CLI flags. A custom config you provide only changes the fields you name. For a custom config file that sets `walker.max_depth` alone leaves the rest of the `walker` section at their defaults. Lists are replaced wholesale, never appended to.
+then CLI flags. Your config only changes the fields you name: a file that sets only `walker.max_depth` leaves the other `walker` fields at their defaults. Lists are replaced wholesale, never appended to.
 
 Here is an example of a custom config file:
 
