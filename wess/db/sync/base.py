@@ -74,9 +74,9 @@ class ProgressCallback(Protocol):
     """The progress callback the sync hands to its caller.
 
     Invoked once per page: ``source`` names the feed, ``page`` the page
-    number, ``total`` the page count when the feed reports one (``None``
-    for the GitHub Advisory and OSV feeds), and ``done`` — always passed
-    as a keyword — flips once the page is upserted.
+    number, ``total`` the feed-reported total (NVD: the CVE count; OSV:
+    the ecosystem/page count; ``None`` for GitHub Advisory), and ``done``
+    — always passed as a keyword — flips once the page is upserted.
     """
 
     def __call__(self, source: str, page: int, total: int | None, *, done: bool) -> None: ...

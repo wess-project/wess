@@ -85,7 +85,7 @@ def load_engine_config() -> EngineConfig:
     The engine counterpart of :func:`load_config`, and deliberately its
     opposite in one respect: there is no merge.  Engine values are
     maintainer-managed data, not user-facing knobs, so this reads the shipped
-    file alone (no ``--config`` layer, no CLI overrides) and validates it
+    files alone (no ``--config`` layer, no CLI overrides) and validates it
     through :func:`wess.config.defaults.validate_data` — every field required,
     parity enforced, constraints applied.  A user config can never reach these
     values: :class:`~wess.config.engine_models.EngineConfig` is composed into

@@ -67,17 +67,6 @@ def validate_js_pattern(pattern: str, field: str) -> None:
 
 # Engine configuration (wess/config/engine/ — maintainer-managed, not user-facing)
 # ---------------------------------------------------------------------------
-#
-# These models describe the engine-only config: operational bounds, name
-# lists, secret-detection patterns and curated knowledge that live in
-# ``wess/config/engine/`` rather than the user-facing ``default.yaml``.  They are deliberately NOT
-# ``SectionModel`` subclasses: a section model's shipped values are a section
-# of ``default.yaml`` (merged with user ``--config`` layers), whereas engine
-# values are loaded once from the engine config by
-# :func:`wess.config.loading.load_engine_config` and never merged with the
-# user config.  ``extra="forbid"`` still applies, and because ``engine`` is
-# not a ``ScanConfig`` field a user config naming an engine key is a hard
-# error rather than a silent override.
 
 
 class SecretPatterns(BaseModel):
@@ -89,8 +78,9 @@ class SecretPatterns(BaseModel):
     values, and no user ``--config`` layer or CLI flag can reword them.
 
     NOTE: All patterns are evaluated in-browser via JS RegExp.
-    They must be JS-compatible: use the `i` flag (not `(?i)`), avoid
-    Python-only syntax like `(?P<name>)`.
+    They must be JS-compatible: case-insensitivity uses the `(?i)` prefix,
+    which both matchers strip into the JS `i` flag; avoid Python-only
+    syntax like `(?P<name>)`.
 
     ``placeholder_patterns`` is the guard: a value (or decoded view) that
     exactly matches one is a vendor-documented dummy — reported as
@@ -496,12 +486,11 @@ class EngineConfig(BaseModel):
     #: type: the single scoring table both languages consume
     #: (:class:`FindingScoring`).
     finding_scoring: FindingScoring
-    #: Label -> floor: the band table the human-facing reports (console,
-    #: HTML) render each finding's confidence score as.  The float score
-    #: stays the source of truth — ranking, dedup and ``--min-confidence``
-    #: compare scores, and CSV/JSON carry them.  Mapping order in the file
-    #: is irrelevant: bands match by floor, highest first (see
-    #: :func:`wess.core.report.confidence_label`).
+    #: Label -> floor: the band table every report format renders each
+    #: finding's confidence as.  The float score stays the source of
+    #: truth — ranking, dedup and ``--min-confidence`` compare scores.
+    #: Mapping order in the file is irrelevant: bands match by floor,
+    #: highest first (see :func:`wess.core.report.confidence_label`).
     confidence_bands: dict[str, float]
 
     @field_validator("confidence_bands")

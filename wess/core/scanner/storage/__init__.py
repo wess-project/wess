@@ -32,10 +32,10 @@ walk bounds and instrumentation caps live in ``EngineConfig.probe_limits``
 :class:`~wess.config.engine_models.ProbeLimits`); they are engine operational
 limits, not user knobs.
 
-The per-module docstrings carry the finding-type catalogue: ten types leave
-the package as raw finding dicts — ``storage_secret``, ``vuln_path``,
-``service_worker``, ``push_subscription``, ``permission_posture``,
-``token_analysis``, ``cookie_flags``, ``beacon_exposure``,
+The per-module docstrings carry the finding-type catalogue: eleven types leave
+the package as raw finding dicts — ``storage_secret``, ``secret_placeholder``,
+``token_analysis``, ``cookie_flags``, ``storage_quota``, ``vuln_path``,
+``service_worker``, ``push_subscription``, ``beacon_exposure``,
 ``cross_tab_leak`` and ``wildcard_postmessage`` — each surface's docstring
 saying which it emits and whether the runner passes it through.
 """

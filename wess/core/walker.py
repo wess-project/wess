@@ -6,7 +6,7 @@ The traversal and the secret matching both run *inside the browser* via
 probe asset, node-tested by ``tests/node/walker.test.js``; the matcher
 source (``secret_matcher.js``) is spliced into it through the shared
 splice contract (:mod:`wess.core.scanner.probe_assets`), so the two stay
-in sync automatically. Only matched Finding objects (value truncated to
+in sync automatically. Only matched records (value truncated to
 <= preview_limit chars) cross the IPC boundary; non-matching values never leave the
 browser.
 

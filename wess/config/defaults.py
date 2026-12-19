@@ -52,8 +52,9 @@ DEFAULT_CONFIG_PATH = CONFIG_DIR / "default.yaml"
 #: section, deep-merged in sorted order by :func:`load_engine_default_data`.
 #: Loaded separately from DEFAULT_CONFIG_PATH and never merged with it (see
 #: :mod:`wess.config.loading`): engine data is maintainer-managed, never
-#: printed by ``wess show-config``, absent from docs/config.md, and every
-#: field is required (parity with the models is enforced by validate_data).
+#: printed by ``wess show-config``, absent from docs/config.md apart from a
+#: directory-level note, and every field is required (parity with the models
+#: is enforced by validate_data).
 ENGINE_CONFIG_DIR = CONFIG_DIR / "engine"
 
 

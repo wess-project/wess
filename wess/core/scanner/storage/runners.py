@@ -14,13 +14,15 @@ The probe-native finding types pass through untouched: ``vuln_path`` (a
 cached request URL whose path matches ``network.suspicious_paths``),
 ``service_worker`` (a registration enumerated for the origin, or the page
 controlled by one), ``push_subscription`` (a push subscription endpoint
-present on one of the origin's registrations), ``permission_posture`` (a
-granted permission, a feature the policy blocks, or an insecure context —
-slim ``{location, detail}`` dicts), and the escape types ``beacon_exposure``,
-``cross_tab_leak`` and ``wildcard_postmessage``.  The matcher-shaped types
-(``storage_secret``, ``token_analysis``) leave as the JS matcher's wire
-shape; the shared :class:`~wess.core.scanner.adapter.SecretScanner` adapter
-turns them into Finding dataclasses.
+present on one of the origin's registrations), ``storage_quota`` (the
+quota/persistence inventory's findings), and the escape types
+``beacon_exposure``, ``cross_tab_leak`` and ``wildcard_postmessage``.  The
+Posture probe's slim ``{location, detail}`` dicts pass through untyped —
+:mod:`wess.core.scanner.posture` stamps the ``permission_posture`` type.
+The matcher-shaped types (``storage_secret``, ``token_analysis``,
+``secret_placeholder``) leave as the JS matcher's wire shape; the shared
+:class:`~wess.core.scanner.adapter.SecretScanner` adapter turns them into
+Finding dataclasses.
 
 The escape surfaces (``ESCAPE_SURFACES``) share one instrumentation init
 script and one probe asset; :func:`escape_probe_enabled` gates both halves

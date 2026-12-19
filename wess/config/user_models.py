@@ -98,9 +98,9 @@ class StorageConfig(SectionModel):
     value-bearing surfaces are re-probed and diffed against the initial
     snapshot, so storage an SPA wrote after first paint is still caught.
 
-    The escape surfaces (``beacon``, ``cross_tab``, ``postmessage`` — the
-    plan's "where stored data escapes" scope) complement the at-rest
-    audit: an instrumentation init script installed before navigation
+    The escape surfaces (``beacon``, ``cross_tab``, ``postmessage``)
+    complement the at-rest audit: an instrumentation init script installed
+    before navigation
     records what the page's own code sends out — ``navigator.sendBeacon``
     endpoints (URL query parameters and payload), BroadcastChannel
     messages and storage-event listeners, and wildcard-``*``

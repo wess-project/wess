@@ -192,7 +192,7 @@ class NetworkInterceptor:
     # -- body capture --------------------------------------------------------
 
     async def _capture_body(self, response: Response) -> str:
-        """Return the body preview: first N bytes of text, or a binary placeholder."""
+        """Return the body preview: first N characters of the decoded text, or a binary placeholder."""
         limit = self._network.capture_body_preview_bytes
         content_type = response.headers.get("content-type", "")
         try:

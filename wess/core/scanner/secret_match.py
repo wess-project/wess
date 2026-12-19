@@ -59,8 +59,8 @@ _B64_URLSAFE = re.compile(r"([A-Za-z0-9_-]+)={0,2}")
 
 def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
     """The browser-IPC wire format ``buildMatcher()`` in ``secret_matcher.js``
-    consumes: the walker and the Web Storage probe both serialize a
-    ``SecretPatterns`` into this dict and pass it into the spliced matcher.
+    consumes: the walker and the storage probes serialize a ``SecretPatterns``
+    into this dict and pass it into the spliced matcher.
     """
     return {
         "keyPatterns": list(secrets.key_patterns),
@@ -79,9 +79,9 @@ def patterns_payload(secrets: SecretPatterns) -> dict[str, Any]:
 class RawFinding(TypedDict, total=False):
     """The browser→Python wire shape of one finding.
 
-    The walker and the storage probes emit these dicts (eight string
-    keys); the Python-side adapter
-    (:class:`~wess.core.scanner.secret.SecretScanner`) consumes them and
+    The walker and the storage probes emit these dicts (eight keys); the
+    Python-side adapter
+    (:class:`~wess.core.scanner.adapter.SecretScanner`) consumes them and
     turns each entry into a :class:`~wess.core.findings.Finding`.
 
     ``total=False`` mirrors the runtime contract: malformed entries

@@ -1,6 +1,6 @@
-"""Cross-surface post-processing for the storage audit: value-hash dedup,
-storage↔network correlation, network-side JWT analysis, request-URL query
-scanning, and third-party domain marking.
+"""Cross-surface post-processing for the storage audit: value-preview dedup,
+persistent-storage elevation, storage↔network correlation, network-side JWT
+analysis, request-URL query scanning, and third-party domain marking.
 
 The probes and the cookie audit
 each report findings with their own location; the same secret can surface on

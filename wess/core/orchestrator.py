@@ -11,7 +11,8 @@ against the same source).
 The client-side storage audit runs the posture probe and the
 post-processing passes — network-side JWT analysis, request-URL
 query-parameter secret matching, cross-surface dedup by value preview,
-and storage↔network correlation (wess.core.scanner.postprocess).
+persistent-storage elevation, and storage↔network correlation
+(wess.core.scanner.postprocess).
 
 The lazy/SPA second-probe pass re-runs the value-bearing surfaces after
 a settle delay and diffs them against the initial snapshot, so storage
@@ -478,9 +479,10 @@ async def _stage_vuln_match(ctx: ScanContext) -> None:
     """Header fingerprinting, suspicious paths, CVE lookup.
 
     Online by default: the fingerprinted products are queried against
-    NVD and seeded into the matcher's in-memory cache before the match
-    pass runs.  ``--offline`` resolves them from the synced file cache
-    instead — no query; the matcher reads the cache as built.
+    the online feeds (NVD, GitHub Advisory, OSV) and seeded into the
+    matcher's in-memory cache before the match pass runs.  ``--offline``
+    resolves them from the synced file cache instead — no query; the
+    matcher reads the cache as built.
     """
     if ctx.online is not None:
         fingerprints = ctx.vuln_matcher.header_fingerprints(ctx.interceptor.records)

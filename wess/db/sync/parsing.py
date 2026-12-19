@@ -181,7 +181,6 @@ def _pick_nvd_cvss(metrics: dict[str, Any]) -> tuple[float | None, str | None, s
     analysts' submissions; the newest CVSS version the CVE carries wins
     overall.
     """
-    # Newest CVSS version first, matching the docstring's contract.
     for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
         entries = metrics.get(key) or []
         if not entries:

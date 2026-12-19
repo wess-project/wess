@@ -212,7 +212,7 @@ class CveDatabase:
         # WAL: readers never block on the writer and the writer never blocks
         # on readers — the one-writer/concurrent-readers profile of a cache
         # that `wess sync-cache` writes while `wess scan` reads it (see
-        # docs/parallel-sync-scan.md).  journal_mode is a persistent file
+        # docs/cve-cache-maintenance.md).  journal_mode is a persistent file
         # property: once set, every later connection inherits it, and an
         # existing rollback-journal cache converts here on first open.
         self._conn.execute("PRAGMA journal_mode=WAL")

@@ -445,7 +445,7 @@ def _check_prefixes(ctx: _CookieCheckCtx) -> list[RawFinding]:
 
 #: The flag checks in report order — a cookie's findings keep their
 #: historical order (HttpOnly, Secure, SameSite, Domain, expiry, CHIPS,
-#: prefixes); the cookie-audit tests pin it.
+#: prefixes).
 _FLAG_CHECKS: tuple[Callable[[_CookieCheckCtx], list[RawFinding]], ...] = (
     _check_httponly,
     _check_secure,

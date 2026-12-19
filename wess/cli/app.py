@@ -8,10 +8,11 @@ Commands:
     wess sync-cache [--source nvd|github-advisory|osv|all]
                 [--config PATH] [--fresh/--no-fresh]
 
-Every option below declares the single configuration key it overrides in its
-``Annotated`` metadata (:class:`ConfigKey`), and ``wess show-config`` prints
-them all; an option the user does not give leaves the key to ``--config`` or
-to ``wess/config/default.yaml``.  Only ``--verbose`` stays per-run.
+Every option below except ``--config`` and ``--verbose`` declares the single
+configuration key it overrides in its ``Annotated`` metadata
+(:class:`ConfigKey`), and ``wess show-config`` prints them all; an option the
+user does not give leaves the key to ``--config`` or to
+``wess/config/default.yaml``.
 
 Exit codes: 0 = ok, 1 = gate violation (a reported finding at or above --fail-on),
 2 = error (bad config, unreachable target, internal, or a gated --offline scan
@@ -286,9 +287,8 @@ def show_config(
     overrides: dict[str, object] = {}
     cfg = _load_or_exit(config, overrides, console)
     # Data, not a log line: the YAML goes to stdout (diagnostics above stay
-    # on the logging console's stderr).  soft_wrap keeps it byte-exact — long
-    # risk texts and pattern lists must not be word-wrapped into unparseable
-    # lines.
+    # on the logging console's stderr).  soft_wrap keeps it byte-exact — a
+    # word-wrapped value would no longer parse as YAML.
     Console().print(config_to_yaml(cfg), soft_wrap=True)
 
 

@@ -22,9 +22,9 @@ from wess.config.vocabulary import SEVERITY_LEVELS
 from wess.core.cve import CveDetail
 
 #: Severity ranking used to order findings: lower rank = more severe.  Derived
-#: from the canonical scale (``SEVERITY_LEVELS``, declared in the config model
-#: so ``--min-severity`` validates against the same vocabulary); severities are
-#: canonical (lowercase), see :func:`normalize_severity`.
+#: from the canonical scale (``SEVERITY_LEVELS``, declared in
+#: ``wess.config.vocabulary`` so ``--min-severity`` validates against the
+#: same set); severities are canonical (lowercase), see :func:`normalize_severity`.
 _SEVERITY_ORDER: dict[str, int] = {level: rank for rank, level in enumerate(SEVERITY_LEVELS)}
 
 #: Upstream feed spellings that mean a canonical severity under another name.
@@ -35,7 +35,7 @@ _SEVERITY_ALIASES: dict[str, str] = {"moderate": "medium", "informational": "inf
 class Finding:
     """A single security finding produced by the scan."""
 
-    # secret_* | vuln_header/vuln_path/cve_match | storage_secret/cookie_flags
+    # e.g. secret_value, token_analysis, cookie_flags, storage_secret, cve_match, vuln_path
     finding_type: str
     severity: str  # "critical" | "high" | "medium" | "low" | "info"
     confidence: float  # 0.0 - 1.0
@@ -43,7 +43,7 @@ class Finding:
     detail: str  # human-readable description
     value_preview: str  # truncated to preview_limit, never full secret
     matched_pattern: str  # which pattern fired
-    source: str  # "js_walk" | "network" | "storage" | "interaction" | "library"
+    source: str  # "js_walk" | "network" | "storage" | "library"
     risk: str  # what the risk related to this finding is (from the injected RiskMapping)
     references: tuple[str, ...] = ()  # source URLs backing the finding (NVD / GitHub Advisory)
     cve: CveDetail | None = None  # structured CVE cache data backing a cve_match finding

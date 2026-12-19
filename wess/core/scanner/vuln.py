@@ -95,7 +95,7 @@ def _severity_for(row: CveRow) -> str:
     Feeds publish ``HIGH`` / ``MODERATE`` while findings use the canonical
     scale, so the label is mapped through :func:`normalize_severity`; labels
     outside that scale (``UNKNOWN``) or a missing label fall back to the CVSS
-    score bands below.
+    score bands below (a row with no score stays ``medium``).
     """
     label = normalize_severity(row.severity_label)
     if label is not None:
