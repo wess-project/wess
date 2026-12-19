@@ -18,7 +18,7 @@ uv run wess scan http://localhost:8000
 # The first build downloads Chromium and can take a while;
 # --network=host lets the container reach the page on localhost.
 make docker
-docker run --rm --network=host wess:latest scan http://localhost:8000
+docker run --rm --user 0:0 --network=host -v "$PWD/reports:/work/reports" wess:latest scan http://localhost:8000
 ```
 
 Excerpt of a real scan (trimmed):

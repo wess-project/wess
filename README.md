@@ -40,9 +40,18 @@ uv run wess scan https://example.com
 # the first build downloads Chromium and can take a while
 make docker
 
-# run a scan
-docker run --rm wess:latest scan https://example.com
+# run a scan — reports are written to ./reports on the host
+docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://example.com
 ```
+
+The `docker run` examples mount host directories into the container so scan
+reports and the `sync-cache` database land on the host. The image runs as an
+unprivileged user (uid 10001), which cannot write to bind-mounted host
+directories on Linux — `--user 0:0` runs the container as your user instead
+(under rootless Docker, container root maps to your host user; on a rootful
+daemon it runs as root, so written files are root-owned). `--user 0:0` also
+makes the container's home `/root`, hence the `/root/.wess` mount in the
+`sync-cache` example.
 
 ### Scan a local example page
 
@@ -60,7 +69,7 @@ uv run wess scan http://localhost:8000
 # the first build downloads Chromium and can take a while
 # --network=host lets the container reach the page on localhost.
 make docker
-docker run --rm wess:latest scan https://example.com
+docker run --rm --user 0:0 --network=host -v "$PWD/reports:/work/reports" wess:latest scan http://localhost:8000
 ```
 See [bundled-example.md](./docs/bundled-example.md) for more details.
 
@@ -80,8 +89,8 @@ The JavaScript walk covers same-origin iframes only. Otherwise, cross-origin fin
 # via uv
 uv run wess scan https://example.com
 
-# via docker
-docker run --rm wess:latest scan https://example.com
+# via docker — reports are written to ./reports on the host
+docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://example.com
 ```
 
 Example output:
@@ -236,8 +245,8 @@ A completed run clears its checkpoint automatically, so the next run starts fres
 # via uv
 uv run wess sync-cache
 
-# via docker
-docker run --rm wess:latest sync-cache
+# via docker — the cache database is written to ./.wess on the host
+docker run --rm --user 0:0 -v "$PWD/.wess:/root/.wess" wess:latest sync-cache
 ```
 
 | Option | Values | Description |
