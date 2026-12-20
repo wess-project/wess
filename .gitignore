@@ -5,3 +5,8 @@ __pycache__/
 node_modules/
 reports/
 .pyre/
+.venv/
+dist/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
