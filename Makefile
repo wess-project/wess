@@ -97,6 +97,8 @@ clean:
 	rm -rf reports
 
 audit:
+	@echo "\n=== npm audit"
+	npm audit
 	@echo "\n=== uv audit"
 	uv audit
 	@echo "\n=== osv-scanner (lockfile vulnerabilities via OSV)"
