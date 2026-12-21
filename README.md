@@ -403,3 +403,7 @@ This project adopts the [Contributor Covenant v3.0](CODE_OF_CONDUCT.md) as its c
 
 Found a vulnerability? Report it through GitHub's private vulnerability
 reporting. See [SECURITY.md](SECURITY.md) for the policy.
+
+## AI assistance
+
+Generative AI tools assist in the development of wess.
