@@ -20,13 +20,31 @@ Each scan finds exposed secrets, known CVEs and best-practice violations.
 
 ## Quick start
 
-### Runtime prerequisites
+### Scan a webpage with Docker
+
+```bash
+# build a docker container locally (the first build downloads Chromium, can take a while)
+make docker
+
+# run a scan, reports written on the host
+docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://a-website-you-own.com
+
+### you can also scan a local demo page
+make serve-example
+
+### run in a different terminal
+docker run --rm --user 0:0 --network=host -v "$PWD/reports:/work/reports" wess:latest scan http://localhost:8000
+```
+
+### Scan a webpage from a local machine
+
+#### Runtime prerequisites
 
 Python ≥ 3.12, Make, Docker (optional)
 
 > wess runs from a source checkout. No package is published yet. The one-time setup below downloads uv and Chromium, so the first run can take a while.
 
-### One-time setup
+#### One-time setup
 
 Once you have checked out this repo, make sure you have the [runtime prerequisites](#runtime-prerequisites) installed before running the following.
 
@@ -41,50 +59,18 @@ make setup-runtime-deps
 
 You can now run `wess` scans via `uv` or `docker`.
 
-### Scan a webpage with uv
+#### Scan with uv
 
 ```bash
 # run a scan
-uv run wess scan https://example.com
-```
+uv run wess scan https://a-website-you-own.com
 
-### Scan a webpage with Docker
-
-```bash
-# build a docker container locally
-# the first build downloads Chromium and can take a while
-make docker
-
-# run a scan, reports written on the host
-docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://example.com
-```
-
-### Scan a local example page
-
-You can optionally run a local example page and scan it.
-
-Serve the page:
-
-```bash
-# serves http://localhost:8000
+### you can also scan a local demo page
 make serve-example
-```
 
-In a different terminal, scan it with uv:
-
-```bash
+### in a different terminal
 uv run wess scan http://localhost:8000
 ```
-
-Or build the Docker image and scan with it. `--network=host` lets the container reach the page on localhost:
-
-```bash
-# the first build downloads Chromium and can take a while
-make docker
-docker run --rm --user 0:0 --network=host -v "$PWD/reports:/work/reports" wess:latest scan http://localhost:8000
-```
-
-See [bundled-example.md](./docs/bundled-example.md) for more details.
 
 ### Docker notes
 
