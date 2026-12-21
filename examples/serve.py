@@ -11,7 +11,7 @@ the response-side traits the page cannot produce itself:
   one of the few server products that is also a registry package, so the
   banner matches advisories from all three CVE sources (NVD, GitHub
   Advisory, OSV) — four findings at this version, one merged across all
-  three (``seed_cve_cache.py`` seeds the offline cache);
+  three;
 - ``/wp-admin`` answers 200 on a suspicious path — the ``vuln_path``
   finding;
 - the index response sets a ``SameSite``-less cookie plus long-lived,

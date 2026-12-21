@@ -29,8 +29,7 @@ wess/
 ├── examples/               # Self-contained scan demo — see "Try the bundled example"
 │   ├── serve.py            # Demo server: gunicorn banner, /wp-admin route, cookie variants, jquery stub, posture child
 │   ├── index.html          # One section per risk_mapping finding type
-│   ├── sw.js               # Service worker with a value-tier canary (scanned by the SW probe)
-│   └── seed_cve_cache.py   # Optional: seed the gunicorn advisory rows into the CVE cache (cve_match demo)
+│   └── sw.js               # Service worker with a value-tier canary (scanned by the SW probe)
 │
 ├── packaging/              # Docker image recipe
 │   └── Dockerfile          # Two-stage image: uv-frozen app + headless-shell Chromium, non-root

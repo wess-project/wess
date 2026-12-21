@@ -4,6 +4,14 @@
 [risk mapping](../wess/config/engine/risk_mapping.yaml) fires against it with
 fake, clearly-marked canary values.
 
+The quickest way to try it is the one-shot demo. It serves the page on a free
+port, runs `wess scan` against it (CVE matches resolved live from the NVD,
+GitHub Advisory and OSV feeds), then tears everything down:
+
+```bash
+make demo
+```
+
 Serve it and scan:
 
 ```bash

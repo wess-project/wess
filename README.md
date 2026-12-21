@@ -20,6 +20,9 @@ Each scan finds exposed secrets, known CVEs and best-practice violations.
 
 ## Quick start
 
+> [!IMPORTANT]
+> Always obtain explicit permission before running scans on any website.
+
 ### Scan a webpage with Docker
 
 ```bash
@@ -65,23 +68,10 @@ You can now run `wess` scans via `uv` or `docker`.
 # run a scan
 uv run wess scan https://a-website-you-own.com
 
-### you can also scan a local demo page
-make serve-example
-
-### in a different terminal
-uv run wess scan http://localhost:8000
+### or the one-shot demo
+# runs a scan on a local server with simulated secrets and vulnerabilities
+make demo
 ```
-
-### Docker notes
-
-The `docker run` examples mount host directories into the container so scan
-reports and the `sync-cache` database land on the host. The image runs as an
-unprivileged user (uid 10001), which cannot write to bind-mounted host
-directories on Linux — `--user 0:0` runs the container as your user instead
-(under rootless Docker, container root maps to your host user; on a rootful
-daemon it runs as root, so written files are root-owned). `--user 0:0` also
-makes the container's home `/root`, hence the `/root/.wess` mount in the
-`sync-cache` example.
 
 ## CLI commands
 
@@ -95,10 +85,10 @@ The JavaScript walk covers same-origin iframes only. Otherwise, cross-origin fin
 
 ```bash
 # via uv
-uv run wess scan https://example.com
+uv run wess scan https://a-website-you-own.com
 
 # via docker — reports are written to ./reports on the host
-docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://example.com
+docker run --rm --user 0:0 -v "$PWD/reports:/work/reports" wess:latest scan https://a-website-you-own.com
 ```
 
 Example output:

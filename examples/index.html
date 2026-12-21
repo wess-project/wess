@@ -7,9 +7,6 @@
 
     Serve it:   make serve-example   (or: uv run python examples/serve.py)
     Scan it:    uv run wess scan http://localhost:8000
-    cve_match demo (one-time): uv run python examples/seed_cve_cache.py
-    Re-sync the CVE cache from scratch afterwards:
-      uv run wess sync-cache --source all --fresh
 
     push_subscription and storage_quota are simulated: the page patches
     the browser APIs the probes read, because the real conditions need a

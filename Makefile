@@ -4,7 +4,7 @@
 # target's commands directly — each recipe below is its complete command
 # list (e.g. test-python is `uv run pytest -q -n auto`).
 
-.PHONY: test test-coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js format-fix clean audit setup setup-runtime setup-runtime-deps setup-dev install dead-code serve-example docker test-packaging quality-gates
+.PHONY: test test-coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js format-fix clean audit setup setup-runtime setup-runtime-deps setup-dev install dead-code serve-example demo docker test-packaging quality-gates
 
 CURRENT_DIR := $(CURDIR)
 
@@ -121,3 +121,8 @@ serve-example:
 	@echo "  Scan it with:  uv run wess scan http://localhost:8000"
 	@echo ""
 	uv run python examples/serve.py
+
+demo:
+	@echo "\n==== wess demo: serve the example page, scan it then tear down ====\n"
+	@echo ""
+	uv run python examples/demo.py

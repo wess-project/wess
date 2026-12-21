@@ -74,7 +74,7 @@ external = ["V101", "V102", "V103", "V104", "V105", "V106", "V107", "V201"]
 # collision cannot occur here (astral-sh/ruff#6474).  Making tests/ a real
 # package would only rewire the helper imports for no gain.
 "tests/*" = ["INP001"]
-# examples/ holds standalone demo scripts (serve.py, seed_cve_cache.py),
+# examples/ holds standalone demo scripts (serve.py, demo.py),
 # run as `uv run python examples/<script>.py`: same rationale as tests/ —
 # the directory is never imported or shipped, so INP001 cannot bite here.
 "examples/*" = ["INP001"]
