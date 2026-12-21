@@ -196,13 +196,13 @@ class TestOrchestratorIntegration:
         assert code == 0
 
     async def test_scan_browser_start_failure_returns_2(
-        self, monkeypatch: pytest.MonkeyPatch, make_cfg: Callable[..., ScanConfig]
+        self, fixture_server: FixtureServer, monkeypatch: pytest.MonkeyPatch, make_cfg: Callable[..., ScanConfig]
     ) -> None:
         async def boom() -> Any:
             raise PlaywrightError("browser not installed")
 
         monkeypatch.setattr(browser_mod, "async_playwright", lambda: _BoomFactory(boom))
-        cfg = make_cfg("https://example.com")
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html")
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2
@@ -250,10 +250,12 @@ class TestOrchestratorIntegration:
         assert "secret_key" not in output
         assert "wJalrXUtnFEMI" not in output
 
-    async def test_unknown_min_confidence_band_exits_2(self, make_cfg: Callable[..., ScanConfig]) -> None:
+    async def test_unknown_min_confidence_band_exits_2(
+        self, fixture_server: FixtureServer, make_cfg: Callable[..., ScanConfig]
+    ) -> None:
         # The label is resolved against the engine's confidence_bands table
         # before any scan work: an unknown band fails fast, exit 2.
-        cfg = make_cfg("https://example.com", **{"cli.scan.min_confidence": "bogus"})
+        cfg = make_cfg(f"{fixture_server.base_url}/index.html", **{"cli.scan.min_confidence": "bogus"})
         console = make_console()
         code = await run_scan(cfg, console)
         assert code == 2

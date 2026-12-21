@@ -47,7 +47,7 @@ from wess.db.models import CveDatabase, CveRow
 from wess.db.online import OnlineCveLookup, PackageQuery, ProductQuery
 
 if TYPE_CHECKING:
-    from conftest import MockHttp
+    from conftest import FixtureServer, MockHttp
 
 
 class TestStageRegistry:
@@ -462,10 +462,14 @@ class TestRunScanGateWiring:
         return browser
 
     async def test_violation_exits_1_after_the_gate_line(
-        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self,
+        fixture_server: FixtureServer,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         self._patch_runtime(monkeypatch, ("high", "medium"))
-        config = make_cfg("https://example.com", **{"cli.scan.fail_on": "high", "output_dir": str(tmp_path)})
+        config = make_cfg(f"{fixture_server.base_url}/index.html", **{"cli.scan.fail_on": "high", "output_dir": str(tmp_path)})
         console = make_console()
         code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), console)
         assert code == 1
@@ -475,20 +479,28 @@ class TestRunScanGateWiring:
         assert "Summary written" in out  # the artifacts survive a failed gate
 
     async def test_clean_set_exits_0_with_the_pass_line(
-        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self,
+        fixture_server: FixtureServer,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         self._patch_runtime(monkeypatch, ("medium", "info"))
-        config = make_cfg("https://example.com", **{"cli.scan.fail_on": "high", "output_dir": str(tmp_path)})
+        config = make_cfg(f"{fixture_server.base_url}/index.html", **{"cli.scan.fail_on": "high", "output_dir": str(tmp_path)})
         console = make_console()
         code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), console)
         assert code == 0
         assert "Gate passed: no finding(s) at or above high" in console.export_text()
 
     async def test_gate_off_prints_no_gate_line(
-        self, make_cfg: Callable[..., ScanConfig], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self,
+        fixture_server: FixtureServer,
+        make_cfg: Callable[..., ScanConfig],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
     ) -> None:
         self._patch_runtime(monkeypatch, ("high",))
-        config = make_cfg("https://example.com", **{"output_dir": str(tmp_path)})  # fail_on: none default
+        config = make_cfg(f"{fixture_server.base_url}/index.html", **{"output_dir": str(tmp_path)})  # fail_on: none default
         console = make_console()
         code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), console)
         assert code == 0
@@ -496,6 +508,7 @@ class TestRunScanGateWiring:
 
     async def test_gated_offline_hollow_cache_refuses_before_the_browser(
         self,
+        fixture_server: FixtureServer,
         make_cfg: Callable[..., ScanConfig],
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -504,7 +517,8 @@ class TestRunScanGateWiring:
         browser = self._patch_runtime(monkeypatch, ("high",))
         write_engine_config(db_path=tmp_path / "nope.db")
         config = make_cfg(
-            "https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high", "output_dir": str(tmp_path)}
+            f"{fixture_server.base_url}/index.html",
+            **{"cli.scan.offline": True, "cli.scan.fail_on": "high", "output_dir": str(tmp_path)},
         )
         console = make_console()
         code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
@@ -516,6 +530,7 @@ class TestRunScanGateWiring:
 
     async def test_gated_offline_populated_cache_reaches_the_gate(
         self,
+        fixture_server: FixtureServer,
         make_cfg: Callable[..., ScanConfig],
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -527,7 +542,8 @@ class TestRunScanGateWiring:
         database.upsert_cves([CveRow("CVE-2024-0001", "P", "", "", 5.0, "", "", "nvd")])
         write_engine_config(db_path=db_path)
         config = make_cfg(
-            "https://example.com", **{"cli.scan.offline": True, "cli.scan.fail_on": "high", "output_dir": str(tmp_path)}
+            f"{fixture_server.base_url}/index.html",
+            **{"cli.scan.offline": True, "cli.scan.fail_on": "high", "output_dir": str(tmp_path)},
         )
         console = make_console()
         try:
@@ -541,6 +557,7 @@ class TestRunScanGateWiring:
 
     async def test_ungated_offline_hollow_cache_is_not_refused(
         self,
+        fixture_server: FixtureServer,
         make_cfg: Callable[..., ScanConfig],
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -548,7 +565,7 @@ class TestRunScanGateWiring:
     ) -> None:
         browser = self._patch_runtime(monkeypatch, ())
         write_engine_config(db_path=tmp_path / "nope.db")
-        config = make_cfg("https://example.com", **{"cli.scan.offline": True, "output_dir": str(tmp_path)})
+        config = make_cfg(f"{fixture_server.base_url}/index.html", **{"cli.scan.offline": True, "output_dir": str(tmp_path)})
         console = make_console()
         code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
         assert code == 0
@@ -614,6 +631,7 @@ class TestLibraryCveWiring:
 
     async def test_online_scan_matches_libraries_against_the_live_feeds(
         self,
+        fixture_server: FixtureServer,
         make_cfg: Callable[..., ScanConfig],
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -636,7 +654,7 @@ class TestLibraryCveWiring:
 
         mock_http(handler)  # the client run_scan builds routes through the mock transport
         self._patch_runtime(monkeypatch)
-        config = make_cfg("https://example.com", "json", **{"output_dir": str(tmp_path)})
+        config = make_cfg(f"{fixture_server.base_url}/index.html", "json", **{"output_dir": str(tmp_path)})
 
         code = await run_scan(AppConfig(scan=config, engine=ENGINE_CONFIG), make_console())
 
@@ -664,6 +682,7 @@ class TestLibraryCveWiring:
 
     async def test_offline_scan_matches_libraries_against_the_synced_cache(
         self,
+        fixture_server: FixtureServer,
         make_cfg: Callable[..., ScanConfig],
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -693,7 +712,9 @@ class TestLibraryCveWiring:
         # A feed query in offline mode is the bug this test exists to catch.
         mock_http(lambda _request: pytest.fail("offline scan queried a CVE feed"))
         self._patch_runtime(monkeypatch)
-        config = make_cfg("https://example.com", "json", **{"cli.scan.offline": True, "output_dir": str(tmp_path)})
+        config = make_cfg(
+            f"{fixture_server.base_url}/index.html", "json", **{"cli.scan.offline": True, "output_dir": str(tmp_path)}
+        )
         console = make_console()
         try:
             code = await run_scan(AppConfig(scan=config, engine=load_engine_config()), console)
