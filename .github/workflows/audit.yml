@@ -1,0 +1,71 @@
+# This workflow mirrors "make audit"
+# Each job in this workflow reports its own success/failure
+name: Security audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      # npm audit evaluates package-lock.json, therefore npm ci is not required
+      - run: npm audit
+
+  uv-audit:
+    name: uv audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      # uv audit evaluates uv.lock, therefore uv sync is not required
+      - run: uv audit
+
+  osv-scanner:
+    name: OSV scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$GITHUB_WORKSPACE:/path:ro" ghcr.io/google/osv-scanner:latest scan source --recursive /path
+
+  bandit:
+    name: Bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync
+      - run: uv run bandit -r wess/
+      - if: ${{ !cancelled() }}
+        run: uv run bandit -s B101 -r tests
+
+  gitleaks:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # `git` scans need full history
+      - run: docker run -v "$GITHUB_WORKSPACE:/path:ro" ghcr.io/gitleaks/gitleaks:latest dir /path --verbose
+      - if: ${{ !cancelled() }}
+        run: docker run -v "$GITHUB_WORKSPACE:/path:ro" ghcr.io/gitleaks/gitleaks:latest git /path --verbose
