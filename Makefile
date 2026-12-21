@@ -4,7 +4,7 @@
 # target's commands directly — each recipe below is its complete command
 # list (e.g. test-python is `uv run pytest -q -n auto`).
 
-.PHONY: test test-coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js format-fix clean audit setup setup-runtime setup-dev install dead-code serve-example docker test-packaging quality-gates
+.PHONY: test test-coverage test-python test-js test-python-coverage test-js-coverage lint lint-python lint-js format format-python format-js format-fix clean audit setup setup-runtime setup-runtime-deps setup-dev install dead-code serve-example docker test-packaging quality-gates
 
 CURRENT_DIR := $(CURDIR)
 
@@ -26,6 +26,10 @@ setup-runtime:
 	@echo "\n==== Running setup-runtime\n"
 	curl -LsSf https://astral.sh/uv/install.sh | sh
 	uv run playwright install chromium
+
+setup-runtime-deps:
+	@echo "\n==== Installing system dependencies for Chromium (requires sudo)\n"
+	uv run playwright install-deps chromium
 	
 setup-dev:
 	@echo "\n==== Running setup-dev\n"

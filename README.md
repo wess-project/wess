@@ -34,6 +34,9 @@ Once you have checked out this repo, make sure you have the [runtime prerequisit
 # setup and install dependencies, including uv
 make setup-runtime      # uv + Chromium
 make install-runtime    # project dependencies
+
+# you may also need to run this if Chromium fails to launch (installs system libraries)
+make setup-runtime-deps
 ```
 
 You can now run `wess` scans via `uv` or `docker`.
