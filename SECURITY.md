@@ -9,7 +9,7 @@ Security updates are applied only to the latest release. Please stay up to date.
 ## Reporting a Vulnerability
 
 1. **Do not open a public issue.**
-2. Click the "Report a vulnerability" button on the repository's Security tab. [Here is a direct link.](https://github.com/tepafoo/wess/security/advisories/new)
+2. Click the "Report a vulnerability" button on the repository's Security tab. [Here is a direct link.](https://github.com/wess-project/wess/security/advisories/new)
 3. Include a description of the vulnerability, the affected version or commit, the impact, and steps to reproduce — ideally a minimal HTML page, URL, or configuration that demonstrates it. Logs and screenshots are welcome.
 
 Reports are handled on a best-effort basis, with no SLA. Please allow a reasonable window for investigation and a fix before any public disclosure; we are happy to credit you in the resulting advisory unless you prefer to remain anonymous.
