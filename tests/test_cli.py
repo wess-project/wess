@@ -5,6 +5,7 @@ Uses Typer's CliRunner; the scan path is mocked so no browser launches.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -285,7 +286,9 @@ class TestSyncCache:
     def test_help_shows_source_option(self) -> None:
         result = runner.invoke(app, ["sync-cache", "--help"])
         assert result.exit_code == 0
-        assert "--source" in result.output
+        # ensure the assertion below works both on local dev machines and on cicd runners
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+        assert "--source" in plain
 
 
 class TestHelp:

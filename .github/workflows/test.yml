@@ -24,8 +24,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync
-      # Integration tests launch Chromium
-      # The flag `--with-deps` installs OS-level Chromium dependencies via apt
       - run: uv run playwright install --with-deps chromium
       - run: make test-python-coverage
 
