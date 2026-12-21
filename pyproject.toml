@@ -1,7 +1,7 @@
 [project]
 name = "wess"
 dynamic = ["version"]
-description = "Webpage security scanner: in-browser JS introspection + network analysis"
+description = "Webpage Security Scanner - A comprehensive vulnerability and secrets scanner for webpages"
 license = "Apache-2.0"
 authors = [{ name = "The Wess Authors" }]
 requires-python = ">=3.12"
