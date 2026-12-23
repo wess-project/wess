@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import runpy
 import socket
 import sqlite3
 import sys
@@ -25,11 +24,12 @@ from typing import TYPE_CHECKING, Any, override
 import httpx
 import pytest
 import yaml
-from builders import osv_record
+from builders import gh_advisory, nvd_page, nvd_vuln, osv_record
 from helpers import make_console, make_finding
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from rich.console import Console
+from test_online import make_router
 from typer.testing import CliRunner
 
 from wess.cli.app import app as wess_app
@@ -54,8 +54,8 @@ if TYPE_CHECKING:
 #: (the lazy-storage probe below). The run_scan wrapper loads fresh instead.
 _ENGINE = load_engine_config()
 
-#: Repo-root ``examples/``: the bundled demo page, its server, and the CVE
-#: cache seed script — the demo smoke test (``TestDemoSmoke``) drives all three.
+#: Repo-root ``examples/``: the bundled demo page and its server — the demo
+#: smoke test (``TestDemoSmoke``) drives them.
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 
 
@@ -1912,29 +1912,102 @@ class TestReportScript:
                 await browser.close()
 
 
+#: The advisories the live feeds carry for the demo banner's ``gunicorn/19.4.5``
+#: (``Server: gunicorn/19.4.5``, see examples/serve.py), re-expressed as the
+#: three feeds' own API payloads.  TestDemoSmoke serves them through mocked
+#: transports so the demo's online scan fires its cve_match findings without a
+#: synced cache or the network.
+_GUNICORN_NVD = nvd_page(
+    [
+        nvd_vuln(
+            "CVE-2018-1000164",
+            "gunicorn",
+            "gunicorn",
+            "19.4.5",
+            score=7.5,
+            desc="gunicorn 19.4.5 CRLF header injection in process_headers (fixed in 19.5.0).",
+        ),
+    ],
+    total=1,
+)
+_GUNICORN_GITHUB = [
+    gh_advisory(
+        "CVE-2018-1000164",
+        "gunicorn",
+        range_str="< 19.5.0",
+        ghsa_id="GHSA-32pc-xphx-q4f6",
+        summary="gunicorn CRLF header injection",
+    ),
+    gh_advisory(
+        "CVE-2024-6827",
+        "gunicorn",
+        range_str="< 22.0.0",
+        ghsa_id="GHSA-hc5x-x2vx-497g",
+        summary="gunicorn HTTP request/response smuggling",
+    ),
+    gh_advisory(
+        "CVE-2024-1135",
+        "gunicorn",
+        range_str="< 22.0.0",
+        ghsa_id="GHSA-w3h3-4rj7-4ph4",
+        summary="gunicorn request smuggling endpoint-restriction bypass",
+    ),
+]
+_GUNICORN_OSV = {
+    "vulns": [
+        osv_record(
+            "PYSEC-2018-1001",
+            aliases=["CVE-2018-1000164"],
+            name="gunicorn",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "19.5.0"}]}],
+        ),
+        osv_record(
+            "PYSEC-2024-1002",
+            aliases=["CVE-2024-6827"],
+            name="gunicorn",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "22.0.0"}]}],
+        ),
+        osv_record(
+            "PYSEC-2024-1003",
+            aliases=["CVE-2024-1135"],
+            name="gunicorn",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "22.0.0"}]}],
+        ),
+        osv_record(
+            "MAL-2025-4832",
+            aliases=["GHSA-vc52-4cmq-ffrw"],
+            ecosystem="npm",
+            name="gunicorn",
+            ranges=[{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+        ),
+    ]
+}
+
+
 class TestDemoSmoke:
     """The bundled ``examples/`` demo: the README's "every finding type fires"
     claim, turned into a build failure.
 
-    Serves the demo with its own server (``examples/serve.py``), seeds a
-    temp CVE cache through the seed script itself (in-process, so its
-    self-verification must pass), scans the page, and asserts every
-    ``risk_mapping`` key except ``default`` produced at least one finding
-    in the JSON report.
+    Serves the demo with its own server (``examples/serve.py``) and scans it
+    the way ``make demo`` does — online — with the live-feed queries the
+    banner's ``gunicorn/19.4.5`` triggers answered by mocked transports
+    serving the advisories the feeds carry for that version.  Asserts every
+    ``risk_mapping`` key except ``default`` produced at least one finding in
+    the JSON report.
     """
 
     async def test_demo_fires_every_risk_mapping_type(
         self,
         make_cfg: Callable[..., ScanConfig],
-        write_engine_config: Callable[..., Path],
+        mock_http: MockHttp,
         tmp_path: Path,
     ) -> None:
-        # Temp CVE cache, seeded through the seed script itself: it is
-        # idempotent and self-verifying (exits 1 on MISS, which fails this
-        # test with the script's own output).  The engine-config redirect
-        # makes both the seed and the scan read the temp cache.
-        write_engine_config(db_path=tmp_path / "cve_cache.db")
-        runpy.run_path(str(EXAMPLES_DIR / "seed_cve_cache.py"), run_name="__main__")
+        # Online scan against mocked feeds: mock_http routes the orchestrator's
+        # feed client — it builds its own httpx.AsyncClient — through a
+        # MockTransport answering each feed's gunicorn query with the
+        # advisories the live feeds carry for 19.4.5, so the cve_match findings
+        # fire with no synced cache and no network.
+        mock_http(make_router(_GUNICORN_NVD, _GUNICORN_GITHUB, _GUNICORN_OSV))
 
         # Serve the demo page on a free port (the posture child frame derives
         # its port from ``location``, so any port works).
@@ -1968,7 +2041,11 @@ class TestDemoSmoke:
 
             cfg = make_cfg(f"http://localhost:{port}/", output_format="json", output_dir=str(tmp_path))
             console = make_console()
-            code = await run_scan(cfg, console)
+            # The module's run_scan wrapper forces --offline (its fixture pages
+            # are local and the feeds must not be contacted); this test mirrors
+            # ``make demo`` and scans online, so it drives the orchestrator
+            # directly — cfg defaults to online (default.yaml ships offline:false).
+            code = await _run_scan_impl(AppConfig(scan=cfg, engine=load_engine_config()), console)
             assert code == 0, console.export_text()
         finally:
             proc.terminate()
