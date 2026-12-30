@@ -4,7 +4,7 @@ This document describes what findings a scan reports, when each one fires and wh
 
 A wess scan is an instrumented visit to a webpage plus a deterministic analysis of everything seen during it. Every finding is a record of something observed directly such as a string in JavaScript, a header on an HTTP response, a value in `localStorage`.
 
-Tu run a live demo on a fixture page, see [bundled-example.md](bundled-example.md).
+To run a live demo on a fixture page, see [bundled-example.md](bundled-example.md).
 
 ## Scans at a glance
 
@@ -79,7 +79,7 @@ A finding may be found at any of the following locations:
 - same-origin `<iframe>`s (each one's `contentWindow` is walked with a frame-scoped path), and
 - open Shadow Roots — both halves of a shadow DOM: its script-attached properties (the ordinary key walk) and its DOM content (element attributes as `.@name` segments, `.#text` text nodes, nested shadow roots).
 
-The JavaScript walk is the is same-origin only. Trying to read a cross-origin `<iframe>` `contentWindow` throws and error.
+The JavaScript walk is same-origin only. Trying to read a cross-origin `<iframe>`'s `contentWindow` throws an error.
 
 Every string, number and boolean value that appears is run through the secret matcher. The matcher applies the tiers in order:
 
@@ -111,7 +111,7 @@ Every string, number and boolean value that appears is run through the secret ma
 
 **What this stage reports:** a separate informational **JavaScript Libraries** section of the report with an inventory of library names and versions.
 
-**Internal mechanics:** the are four detection sources over the captured script requests and the page:
+**Internal mechanics:** there are four detection sources over the captured script requests and the page:
 
 1. **CDN URL paths** — the URL pattern popular CDNs use: `/ajax/libs/<name>/<version>/` (cdnjs, Google Hosted Libraries, BootstrapCDN), `/npm/<name>@<version>/` on jsDelivr's multi-CDN hosts (plus unpkg, esm.sh, esm.run, Skypack), and Microsoft's `/ajax/<name>/<version>/` on aspnetcdn.
 2. **Versioned filenames** — self-hosted `<name>-<version>...js` files whose name one of the curated tables knows (e.g. `jquery-3.6.0.min.js`).
@@ -126,7 +126,7 @@ The inventory tells you exactly which third-party packages the page loads and in
 
 **What this stage reports:** `storage_secret`, `cookie_flags`, `token_analysis`, `service_worker`, `push_subscription`, `storage_quota` (info).
 
-**Internal mechanics:** the stages analyses the page's client-side storage, namely cookies, Web Storage, IndexedDB, the Cache API, OPFS, Service Workers and Push. Each aspect is probed **per distinct origin**, once — a same-origin iframe is not re-probed (it shares the origin's storage), while a cross-origin iframe's findings carry an `@<origin>` suffix on the location (e.g. `localStorage:token@https://cdn.example`).
+**Internal mechanics:** the stage analyses the page's client-side storage, namely cookies, Web Storage, IndexedDB, the Cache API, OPFS, Service Workers and Push. Each aspect is probed **per distinct origin**, once — a same-origin iframe is not re-probed (it shares the origin's storage), while a cross-origin iframe's findings carry an `@<origin>` suffix on the location (e.g. `localStorage:token@https://cdn.example`).
 
 - **Cookies** — read from `context.cookies()` in Python (HttpOnly cookies the page's script never sees are readable here), alongside the script-readable view and the captured `Set-Cookie` headers. Cookies are scoped to the scanned URL: only cookies the browser would send to the target are audited, so a cookie a cross-origin frame holds is not reported. Each cookie gets three passes: **secret matching** (the same key/value/entropy tiers as the JavaScript walker), **JWT analysis**, and **flag hygiene** — a credential-like cookie missing `HttpOnly` (readable by page scripts), a missing `Secure` flag on an HTTPS target, a `SameSite` attribute the server never sent or an invalid `SameSite=None` without `Secure`, an over-broad `Domain` scope, a lifetime beyond `cookie_max_lifetime_days`, CHIPS `PartitionKey` state, and a `__Host-`/`__Secure-` prefix violation (all as `cookie_flags`, medium, 0.8).
 - **Web Storage** (`localStorage`/`sessionStorage`), **IndexedDB**, **Cache API**, **OPFS** — in-browser probes over the surface's own values; every value is run through the same matcher tiers. IndexedDB additionally reports a CryptoKey presence as a `storage_secret`.

@@ -1,22 +1,34 @@
 # wess — Webpage Security Scanner
 
-A comprehensive vulnerability and secrets scanner for webpages.
+wess visits a webpage in a real browser and reports what it exposes: leaked secrets, known CVEs and weak security configurations.
 
 ![wess scan report](./docs/img/localhost-scan-report.png)
 
+[![Tests](https://github.com/wess-project/wess/actions/workflows/test.yml/badge.svg)](https://github.com/wess-project/wess/actions/workflows/test.yml)
+[![Security audit](https://github.com/wess-project/wess/actions/workflows/audit.yml/badge.svg)](https://github.com/wess-project/wess/actions/workflows/audit.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/downloads/)
+[![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://docs.astral.sh/ruff/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-## What wess scans
+## Overview
 
-A single webpage, including same-origin iframes and shadow roots:
+wess loads a given URL in a headless browser and audits JavaScript object graph (including same-origin iframes and shadow roots), network responses, cookies and browser storage, and data sent to other origins.
+
+Each scan looks for:
+
+- **Exposed secrets:** API keys, tokens and credentials in scripts, storage, URLs and outgoing requests
+- **Known CVEs:** server and JavaScript library versions fingerprinted from network activity, matched against NVD, GitHub Advisory and OSV
+- **Weak security configurations:** cookie flag hygiene, wildcard postMessage, cross-tab and beacon data leaks
+
+Results arrive as a color-coded report (console, CSV, JSON or a self-contained HTML file) and a paste-ready plain-text executive summary for stakeholders.
+
+### Coverage
 
 - In-browser JavaScript object graph
 - HTTP network activity (e.g. response headers)
 - Cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push subscriptions
 - Posture, quota and persistence inventory
 - Escape surfaces: sendBeacon endpoints, BroadcastChannel / storage-event cross-tab propagation, wildcard postMessage
-
-Each scan finds exposed secrets, known CVEs and best-practice violations.
 
 ## Quick start
 
@@ -79,7 +91,7 @@ Before running these commands, please ensure you have followed the [one-time set
 
 ### `wess scan <url>`
 
-Scans a single page (including iframes/shadow roots) and looks for secret patterns, known CVEs and best practices conformity — see [What wess scans](#what-wess-scans).
+Scans a single page (including iframes/shadow roots) and looks for secret patterns, known CVEs and weak security configurations — see [this section](#overview) for a quick overview or [this detailed documentation](docs/how-wess-scans-work.md).
 
 The JavaScript walk covers same-origin iframes only. Otherwise, cross-origin findings are included wherever possible.
 
@@ -280,7 +292,7 @@ For scheduling regular cache updates, see [docs/cve-cache-maintenance.md](docs/c
 
 ### `wess show-config`
 
-This command is useful to see what actual config `scan` and `sync-cache` will actually run with. It prints the merged configuration as YAML:
+This command is useful to see the config used by `scan` and `sync-cache` commands. It prints the merged configuration as YAML:
 - Shipped defaults (`wess/config/default.yaml`)
 - Overlaid with an optional `--config` file, merged field by field (see [Configuration](#configuration))
 

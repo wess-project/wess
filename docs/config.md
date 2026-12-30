@@ -1,6 +1,6 @@
 # Configuration Reference
 
-This document is a field-by-field reference for the `wess` configuration. Built-in defaults live in [wess/config/default.yaml](../wess/config/default.yaml). Defaults can be overriden with a YAML file passed via `--config` and CLI flags.
+This document is a field-by-field reference for the `wess` configuration. Built-in defaults live in [wess/config/default.yaml](../wess/config/default.yaml). Defaults can be overridden with a YAML file passed via `--config` and CLI flags.
 
 Note: everything under [wess/config/engine/](../wess/config/engine/) is maintainer-managed engine data. No `--config` layer can reach it and `wess show-config` does not print it.
 
@@ -56,12 +56,12 @@ Twelve surfaces are covered: cookies, Web Storage (`localStorage`/`sessionStorag
 | `quota_usage_threshold` | float | `0.5` | Usage-to-quota ratio at or above which the inventory probe reports a `quota:usage` `storage_quota` finding (`0` = report the usage inventory on every scan. Must be between `0` and `1`). |
 | `lazy_probe_enabled` | bool | `true` | `true` to run a second pass for the scan. Useful for pages that take time to settle (lazy loading, SPA) |
 | `lazy_probe_settle_ms` | int | `1000` | Settle delay (ms) before the second scan pass is run. Must be >= `0`. |
-| `cookie_check_flags` | bool | `true` | `true` to include cookie flag-hyiegne checks in addition to cookie secrets matching. |
+| `cookie_check_flags` | bool | `true` | `true` to include cookie flag-hygiene checks in addition to cookie secrets matching. |
 | `cookie_max_lifetime_days` | int | `365` | Remaining cookie lifetime (days) above which the expiry check flags a `cookie_flags` finding. Must be > `0`. Session cookies (no expiry) are never flagged. Note: Chromium caps cookie lifetime at `400` days. |
 
 ## `cli`
 
-Defaults for the command-line options. Values in this section can be overriden by setting flags when running the cli.
+Defaults for the command-line options. Values in this section can be overridden by setting flags when running the cli.
 
 | Field | Type | Default | Impact |
 |---|---|---|---|
