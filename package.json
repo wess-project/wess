@@ -21,6 +21,10 @@
     "minimatch": "^11.0.31"
   },
   "c8": {
+    "check-coverage": true,
+    "lines": 80,
+    "branches": 85,
+    "functions": 85,
     "all": true,
     "clean": false,
     "temp-directory": "coverage/tmp",

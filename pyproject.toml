@@ -88,6 +88,9 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
+# Coverage floor: fail the report (exit 2) below this line-coverage %.
+# Ratchet up as coverage improves; never lower it to merge a PR.
+fail_under = 98
 exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
