@@ -1,8 +1,9 @@
 # Network detection and body-capture config (wess/core/network.py,
 # wess/core/scanner/vuln.py, wess/core/scanner/storage/): the response
 # header names fingerprinted for product/version leaks, the sensitive-path
-# regexes a request URL is matched against, the body-preview byte cap, and
-# the Content-Type gating that records a binary response as a placeholder
+# regexes a request URL is matched against, the IDOR surface tables a
+# request URL is checked against, the body-preview byte cap, and the
+# Content-Type gating that records a binary response as a placeholder
 # instead of decoding it as text.  Engine data, not user knobs.
 network:
   fingerprint_headers:
@@ -139,6 +140,119 @@ network:
     - "/database\\.sqlite"
     - "/backup\\.(sql|tar\\.gz|tar\\.bz2|zip|7z)"
     - "/dump\\.sql"
+  # IDOR surface detection (wess/core/scanner/vuln.py): direct object
+  # references in captured request URLs.  A query parameter whose name is
+  # listed here — matched case-insensitively with "_" and "-" separators
+  # ignored, so "UserId" and "user_id" are the same name — and whose value
+  # looks predictable (digits, or a short opaque token no longer than
+  # idor_max_reference_length) yields an idor_reference finding; so does a
+  # purely numeric path segment (1-9 digits) that no entry of
+  # idor_path_segment_exclusions precedes.  Unguessable identifiers
+  # (UUIDs, hashes, long blobs) never fire — an application that keys its
+  # objects on them has already removed the enumeration surface.  Tracking
+  # parameters (ref), sort directions (order, sort, dir) and
+  # credential-named parameters (api_key, token, ...) are deliberately
+  # absent: the first two carry no object reference, and the secret
+  # matcher's key tier owns the credential names.  Engine data, not user
+  # knobs.
+  idor_parameter_names:
+    # Generic identifiers
+    - id
+    - uid
+    - pid
+    - gid
+    - rid
+    # Users and accounts
+    - user
+    - username
+    - user_id
+    - user_name
+    - account
+    - account_id
+    - acct
+    - acct_id
+    # Commerce objects
+    - order_id
+    - invoice
+    - invoice_id
+    - payment
+    - payment_id
+    - subscription
+    - subscription_id
+    - transaction
+    - transaction_id
+    - txn
+    - txn_id
+    - cart
+    - cart_id
+    - item
+    - item_id
+    - product
+    - product_id
+    - prod_id
+    - sku
+    # Documents and files
+    - doc
+    - doc_id
+    - document
+    - document_id
+    - reference
+    - reference_id
+    - file
+    - file_id
+    - filename
+    - file_name
+    - folder
+    - folder_id
+    # Content objects
+    - post
+    - post_id
+    - page_id
+    - comment
+    - comment_id
+    - blog
+    - blog_id
+    - message
+    - message_id
+    - msg_id
+    - ticket
+    - ticket_id
+    - profile
+    - profile_id
+    # People and organizations
+    - client
+    - client_id
+    - customer
+    - customer_id
+    - employee
+    - employee_id
+    - emp_id
+    - member
+    - member_id
+    - tenant
+    - tenant_id
+    - org
+    - org_id
+    - organization
+    - organization_id
+    - group
+    - group_id
+    # Workflow objects
+    - step
+    - step_id
+    - stage
+    - stage_id
+  # A numeric path segment immediately preceded by one of these names is a
+  # page number, not an object reference (/page/2, /p/3).
+  idor_path_segment_exclusions:
+    - page
+    - p
+    - pn
+    - pg
+  # The longest value that still counts as a predictable reference: digits
+  # or a short opaque token.  Longer values (UUIDs, hashes, blobs) are
+  # unguessable by design and never fire.
+  idor_max_reference_length: 16  # must be > 0
   capture_body_preview_bytes: 4096  # must be > 0
   # Body-capture content-type gating: a response whose Content-Type matches
   # these is recorded as a binary placeholder, never decoded as a text

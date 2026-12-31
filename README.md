@@ -19,13 +19,14 @@ Each scan looks for:
 - **Exposed secrets:** API keys, tokens and credentials in scripts, storage, URLs and outgoing requests
 - **Known CVEs:** server and JavaScript library versions fingerprinted from network activity, matched against NVD, GitHub Advisory and OSV
 - **Weak security configurations:** cookie flag hygiene, wildcard postMessage, cross-tab and beacon data leaks
+- **Direct object references (IDOR surface):** request URLs that reference backend objects by predictable identifiers — the precondition insecure direct object reference (CWE-639) exploits
 
 Results arrive as a color-coded report (console, CSV, JSON or a self-contained HTML file) and a paste-ready plain-text executive summary for stakeholders.
 
 ### Coverage
 
 - In-browser JavaScript object graph
-- HTTP network activity (e.g. response headers)
+- HTTP network activity (e.g. response headers, direct object references in request URLs)
 - Cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push subscriptions
 - Posture, quota and persistence inventory
 - Escape surfaces: sendBeacon endpoints, BroadcastChannel / storage-event cross-tab propagation, wildcard postMessage
@@ -91,7 +92,7 @@ Before running these commands, please ensure you have followed the [one-time set
 
 ### `wess scan <url>`
 
-Scans a single page (including iframes/shadow roots) and looks for secret patterns, known CVEs and weak security configurations — see [this section](#overview) for a quick overview or [this detailed documentation](docs/how-wess-scans-work.md).
+Scans a single page (including iframes/shadow roots) and looks for secret patterns, known CVEs, weak security configurations and direct object references (the IDOR surface) — see [this section](#overview) for a quick overview or [this detailed documentation](docs/how-wess-scans-work.md).
 
 The JavaScript walk covers same-origin iframes only. Otherwise, cross-origin findings are included wherever possible.
 
@@ -114,7 +115,7 @@ Wess scanning http://localhost:8000
 
   ✓ Summary written: reports/2026-12-18-17-19-26-scan-summary.txt
 
-Scan complete — 21 high, 30 medium, 2 info
+Scan complete — 21 high, 32 medium, 2 info
 Note: 1 placeholder/example value(s) detected and excluded from the counts above — demoted, not actionable (see the full report).
 ```
 
@@ -196,16 +197,16 @@ WESS EXECUTIVE SUMMARY
 Target: http://localhost:8000
 Scan:   2026-12-18 16:32 UTC
 
-VERDICT: 53 finding(s) — 21 high, 30 medium, 2 info
+VERDICT: 55 finding(s) — 21 high, 32 medium, 2 info
 
 COUNTS
-            Secrets  Components  Browser  Other  Total
-high             16           1        4      0     21
-medium            8           7       15      0     30
-info              0           1        1      0      2
-Total            24           9       20      0     53
+            Secrets  Components  Browser  Access  Other  Total
+high             16           1        4       0      0     21
+medium            8           7       15       2      0     32
+info              0           1        1       0      0      2
+Total            24           9       20       2      0     55
 
-TOP FINDINGS (showing 5 of 53)
+TOP FINDINGS (showing 5 of 55)
 1. [HIGH] secret_value at localStorage.apiKey
    Value matches known secret format (confidence high)
 2. [HIGH] secret_value at sessionStorage.session_ref
@@ -231,6 +232,9 @@ ACTIONS
 2. Patch or upgrade the affected components; the fixed versions are in the
    full report.
 3. Review the target's browser storage, service worker and postMessage usage.
+4. Review object-level authorization on the flagged endpoints: confirm the
+   server verifies that the requester may access each referenced object, and
+   prefer unguessable identifiers over sequential ones.
 
 Full report: reports/2026-12-18-16-32-53-scan-report.html
 

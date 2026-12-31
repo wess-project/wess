@@ -14,6 +14,9 @@ the response-side traits the page cannot produce itself:
   three;
 - ``/wp-admin`` answers 200 on a suspicious path — the ``vuln_path``
   finding;
+- ``/api/users/1001`` (a numeric object reference in the path) and
+  ``/invoices?invoice_id=42`` (an identifier-named query parameter)
+  answer 200 — the ``idor_reference`` surface;
 - the index response sets a ``SameSite``-less cookie plus long-lived,
   ``SameSite=None``+``Secure`` and CHIPS-partitioned ones — the server-set
   ``cookie_flags`` variants;
@@ -37,6 +40,11 @@ EXAMPLES_DIR = Path(__file__).resolve().parent
 SERVER_HEADER = "gunicorn/19.4.5"
 
 _ADMIN_BODY = b"<html><head><title>wp-admin</title></head><body>admin</body></html>"
+
+#: IDOR-surface stubs: the demo page fetches both, and the reference rides
+#: the request URL (the path segment / the query parameter), not the body.
+_USER_BODY = b'{"id": 1001, "name": "Demo User"}'
+_INVOICE_BODY = b'{"invoice_id": 42, "total": 42.00}'
 
 #: Library-inventory stub: the curated name + version in the filename are
 #: what the fingerprinter reads; the body carries no banner on purpose.
@@ -87,6 +95,13 @@ class _ExampleHandler(BaseHTTPRequestHandler):
             )
         elif path == "/wp-admin":
             self._send(200, "text/html", _ADMIN_BODY)
+        elif path == "/api/users/1001":
+            # IDOR surface: a numeric object reference in the path.
+            self._send(200, "application/json", _USER_BODY)
+        elif path == "/invoices":
+            # IDOR surface: the reference rides the query parameter
+            # (invoice_id=…), which the demo page supplies.
+            self._send(200, "application/json", _INVOICE_BODY)
         elif path == "/sw.js":
             # Service worker registration requires a JavaScript MIME type.
             self._send(200, "text/javascript", (EXAMPLES_DIR / "sw.js").read_bytes())

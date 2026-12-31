@@ -186,6 +186,7 @@ class TestFindingScoring:
             "cve_match",
             "cve_match_adjacent",
             "vuln_path",
+            "idor_reference",
             "cookie_flags",
             "service_worker",
             "push_subscription",
@@ -209,6 +210,7 @@ class TestFindingScoring:
         assert scoring.cve_match == CveMatchScore(confidence=0.9)
         assert scoring.cve_match_adjacent == FindingScore(severity="info", confidence=0.4)
         assert scoring.vuln_path == FindingScore(severity="medium", confidence=0.7)
+        assert scoring.idor_reference == FindingScore(severity="medium", confidence=0.6)
         assert scoring.cookie_flags == FindingScore(severity="medium", confidence=0.8)
         assert scoring.service_worker == FindingScore(severity="medium", confidence=0.9)
         assert scoring.push_subscription == FindingScore(severity="medium", confidence=0.9)

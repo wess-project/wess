@@ -1,7 +1,8 @@
 """Vulnerability matcher: header fingerprinting, suspicious-path
-matching, offline CVE lookup, and JS library CVE matching.
+matching, IDOR surface detection, offline CVE lookup, and JS library CVE
+matching.
 
-Three independent checks run over the captured :class:`~wess.core.network.NetworkRecord`
+Four independent checks run over the captured :class:`~wess.core.network.NetworkRecord`
 list:
 
 1. **Header fingerprinting** - every configured fingerprint header
@@ -21,8 +22,15 @@ list:
 3. **Suspicious paths** - every request URL path is matched
    case-insensitively against the configured ``suspicious_paths`` regex
    list; a hit yields a ``vuln_path`` finding.
+4. **IDOR references** - every request URL is checked for direct object
+   references: a purely numeric path segment (unless a pagination word
+   precedes it) or a query parameter with a configured reference name
+   carrying a predictable value (digits or a short opaque token —
+   unguessable identifiers such as UUIDs and hashes never fire). A hit
+   yields an ``idor_reference`` finding; requests sharing an endpoint
+   shape fold into one finding.
 
-A fourth pass, :meth:`VulnMatcher.match_libraries`, runs over the JS
+A fifth pass, :meth:`VulnMatcher.match_libraries`, runs over the JS
 library inventory instead of network records: every entry is resolved
 against the same cache as the npm package the OSV and GitHub feeds key
 their advisories by (``npm/<name>``), and in-range versions yield
@@ -42,7 +50,7 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from wess.config.engine_models import FindingScoring, NetworkEngine, RiskMapping
 from wess.core.cve import CveDetail
@@ -62,6 +70,17 @@ _SPACED_RE = re.compile(r"([A-Za-z][\w.-]*)!?\s+(\d+\.\d+[\w.]*)")
 _PAREN_RE = re.compile(r"([A-Za-z][\w.-]*)\((\d+\.\d+[\w.]*)\)")
 #: Any dotted version, for headers whose *name* identifies the product.
 _VERSION_RE = re.compile(r"\d+\.\d+[\w.]*")
+#: A purely numeric path segment: a direct object reference (``/users/1001``).
+_IDOR_NUMERIC_SEGMENT_RE = re.compile(r"^\d{1,9}$")
+
+
+def _normalize_idor_name(name: str) -> str:
+    """Fold a parameter name for comparison: lowercase, ``_`` and ``-``
+    separators dropped — ``UserId``, ``user_id`` and ``USER-ID`` are the
+    same reference name.  The configured list and a request's parameter
+    names both go through it.
+    """
+    return name.lower().replace("_", "").replace("-", "")
 
 
 @dataclass(frozen=True)
@@ -72,6 +91,17 @@ class _Fingerprint:
     version: str
     header_name: str
     header_value: str
+
+
+@dataclass(frozen=True)
+class _IdorFold:
+    """One endpoint shape's folded IDOR references: the first record that
+    carried them, their ``(descriptor, value)`` pairs, and how many captured
+    requests share the shape."""
+
+    record: NetworkRecord
+    references: list[tuple[str, str]]
+    count: int
 
 
 def fingerprint_header(value: str) -> _Fingerprint | None:
@@ -291,6 +321,13 @@ class VulnMatcher:
                 self._path_patterns.append((pattern, re.compile(pattern, re.IGNORECASE)))
             except re.error as e:
                 log.warning("invalid suspicious_paths pattern %r: %s", pattern, e)
+        # IDOR surface detection state (see _match_idor): the reference names
+        # folded through _normalize_idor_name, the pagination-word exclusions,
+        # and the predictable-value shape — digits or a short opaque token,
+        # the cap keeping unguessable identifiers (UUIDs, hashes, blobs) out.
+        self._idor_names = frozenset(_normalize_idor_name(name) for name in config.idor_parameter_names)
+        self._idor_exclusions = frozenset(word.lower() for word in config.idor_path_segment_exclusions)
+        self._idor_value_re = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]{{0,{config.idor_max_reference_length - 1}}}")
 
     # -- entry point ---------------------------------------------------------
 
@@ -299,6 +336,7 @@ class VulnMatcher:
         findings: list[Finding] = []
         findings.extend(self._match_headers(records))
         findings.extend(self._match_paths(records))
+        findings.extend(self._match_idor(records))
         return findings
 
     # -- header fingerprinting + CVE lookup ----------------------------------
@@ -520,6 +558,101 @@ class VulnMatcher:
                         )
                     )
                     break  # one finding per record, first matching pattern wins
+        return findings
+
+    # -- IDOR surface detection ----------------------------------------------
+
+    @staticmethod
+    def _idor_path_shape(url: str) -> str:
+        """The URL's path with every numeric segment folded to ``{id}``.
+
+        The endpoint shape the fold key compares: ``/users/1001`` and
+        ``/users/1002`` are the same shape — one reference surface.
+        """
+        segments = [segment for segment in urlsplit(url).path.split("/") if segment]
+        folded = "/".join("{id}" if _IDOR_NUMERIC_SEGMENT_RE.match(segment) else segment for segment in segments)
+        return "/" + folded
+
+    def _idor_references(self, url: str) -> list[tuple[str, str]]:
+        """The direct object references in *url*: ``(descriptor, value)`` pairs.
+
+        Two shapes fire:
+
+        - a purely numeric path segment (``/users/1001``), unless the
+          segment before it is a pagination word (``/page/2``);
+        - a query parameter whose name is a configured reference name and
+          whose value looks predictable — digits or a short opaque token
+          (a UUID or hash is unguessable by design and never fires).
+
+        One pair per descriptor, the first value seen winning (a repeated
+        parameter is one reference surface).  Non-http(s) URLs (``blob:``,
+        ``data:``, ``about:``) carry no meaningful reference and return
+        nothing.
+        """
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https"):
+            return []
+        segments = [segment for segment in parsed.path.split("/") if segment]
+        references: dict[str, str] = {}
+        for index, segment in enumerate(segments):
+            if not _IDOR_NUMERIC_SEGMENT_RE.match(segment):
+                continue
+            # A numeric segment right after a pagination word is a page
+            # number, not an object reference.
+            if index > 0 and segments[index - 1].lower() in self._idor_exclusions:
+                continue
+            references.setdefault("numeric path segment", segment)
+        for name, value in parse_qsl(parsed.query, keep_blank_values=True):
+            if not value or _normalize_idor_name(name) not in self._idor_names:
+                continue
+            if self._idor_value_re.fullmatch(value):
+                references.setdefault(f"query parameter '{name}'", value)
+        return list(references.items())
+
+    def _match_idor(self, records: list[NetworkRecord]) -> list[Finding]:
+        """Report the direct object references in the captured request URLs.
+
+        One finding per endpoint shape: the references of every record
+        sharing a shape — the path with numeric segments folded to ``{id}``
+        plus the same set of reference descriptors — fold into the first
+        record's finding, which names how many captured requests carried
+        them: a page fetching ``/users/1001`` … ``/users/1050`` reports one
+        reference surface, not fifty.  The finding's location is the first
+        record's URL; the detail names each descriptor with the first value
+        seen for it and the record's status code.
+        """
+        folds: dict[tuple[str, tuple[str, ...]], _IdorFold] = {}
+        for record in records:
+            references = self._idor_references(record.url)
+            if not references:
+                continue
+            key = (self._idor_path_shape(record.url), tuple(sorted(descriptor for descriptor, _ in references)))
+            if key in folds:
+                folds[key] = replace(folds[key], count=folds[key].count + 1)
+            else:
+                folds[key] = _IdorFold(record=record, references=references, count=1)
+        findings: list[Finding] = []
+        for fold in folds.values():
+            detail = "Direct object reference in request URL: " + ", ".join(
+                f"{descriptor}='{value}'" if descriptor.startswith("query parameter") else f"{descriptor} '{value}'"
+                for descriptor, value in fold.references
+            )
+            detail += f" (status {fold.record.response_status})"
+            if fold.count > 1:
+                detail += f" — {fold.count} captured requests share this endpoint shape"
+            findings.append(
+                Finding(
+                    finding_type="idor_reference",
+                    severity=self._scoring.idor_reference.severity,
+                    confidence=self._scoring.idor_reference.confidence,
+                    location=fold.record.url,
+                    detail=detail,
+                    value_preview=fold.references[0][1][: self._preview_limit],
+                    matched_pattern="; ".join(descriptor for descriptor, _ in fold.references),
+                    source="network",
+                    risk=self._risk_mapping.describe("idor_reference"),
+                )
+            )
         return findings
 
 

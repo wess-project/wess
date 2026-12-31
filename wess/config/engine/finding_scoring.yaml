@@ -16,6 +16,7 @@ finding_scoring:
   cve_match: {severity: null, confidence: 0.9}
   cve_match_adjacent: {severity: info, confidence: 0.4}
   vuln_path: {severity: medium, confidence: 0.7}
+  idor_reference: {severity: medium, confidence: 0.6}
   cookie_flags: {severity: medium, confidence: 0.8}
   service_worker: {severity: medium, confidence: 0.9}
   push_subscription: {severity: medium, confidence: 0.9}

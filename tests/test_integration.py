@@ -667,6 +667,43 @@ class TestVulnScan:
         assert "CVE-2024-0001" in text
 
 
+class TestIdorScan:
+    """The IDOR surface pass end to end: idor_reference findings over the
+    captured request URLs, with the silent guards held."""
+
+    async def test_idor_references_found_with_guards_held(
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+    ) -> None:
+        """The idor fixture carries a numeric path segment and an
+        identifier-named parameter; UUID values, pagination segments and
+        credential-named parameters stay out of the IDOR report."""
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/idor.html",
+            output_format="json",
+            output_dir=str(tmp_path),
+        )
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0, console.export_text()
+        reports = sorted(tmp_path.glob("*-scan-report.json"))  # noqa: ASYNC240 — tiny test directory
+        assert len(reports) == 1
+        data = json.loads(reports[0].read_text())
+        idor = [f for f in data["findings"] if f["finding_type"] == "idor_reference"]
+        assert len(idor) == 2
+        details = " | ".join(f["detail"] for f in idor)
+        assert "numeric path segment '1001'" in details
+        assert "query parameter 'invoice_id'='42'" in details
+        locations = " | ".join(f["location"] for f in idor)
+        # The silent guards: unguessable identifiers, pagination segments
+        # and credential-named parameters are not IDOR references.
+        assert "550e8400" not in locations
+        assert "/page/2" not in locations
+        assert "api_key" not in locations
+
+
 class TestParallelSyncScan:
     """``sync-cache`` and ``scan`` share one
     cache DB concurrently — the cache file stays in WAL mode and a scan's

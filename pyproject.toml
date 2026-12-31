@@ -147,6 +147,7 @@ ignore_names = [
     "secret_placeholder",
     "vuln_header",
     "vuln_path",
+    "idor_reference",
     "cve_match",
     "service_worker",
     "push_subscription",

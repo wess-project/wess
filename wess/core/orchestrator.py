@@ -3,10 +3,10 @@ secret + vulnerability matching → report.
 
 Passive network capture: the interceptor attaches before navigation, and
 after the walk the captured records are matched for server fingerprints,
-suspicious paths, and CVE lookups — online feed queries by default, the
-synced local cache with ``--offline`` — and fingerprinted for JS
-libraries (the name + version inventory the library CVE pass resolves
-against the same source).
+suspicious paths, direct object references (the IDOR surface), and CVE
+lookups — online feed queries by default, the synced local cache with
+``--offline`` — and fingerprinted for JS libraries (the name + version
+inventory the library CVE pass resolves against the same source).
 
 The client-side storage audit runs the posture probe and the
 post-processing passes — network-side JWT analysis, request-URL
@@ -476,7 +476,7 @@ async def _stage_walk(ctx: ScanContext) -> None:
 
 
 async def _stage_vuln_match(ctx: ScanContext) -> None:
-    """Header fingerprinting, suspicious paths, CVE lookup.
+    """Header fingerprinting, suspicious paths, IDOR references, CVE lookup.
 
     Online by default: the fingerprinted products are queried against
     the online feeds (NVD, GitHub Advisory, OSV) and seeded into the

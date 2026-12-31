@@ -867,8 +867,8 @@ class TestRenderSummary:
 
     #: The counts matrix column widths — ``max(len(label) + 2, 4)`` per
     #: column, mirroring the renderer's layout for
-    #: (Secrets, Components, Browser, Other, Total).
-    _WIDTHS = (9, 12, 9, 7, 7)
+    #: (Secrets, Components, Browser, Access, Other, Total).
+    _WIDTHS = (9, 12, 9, 8, 7, 7)
 
     @classmethod
     def _render(cls, findings: Sequence[Finding | PostureFinding], **overrides: Any) -> str:
@@ -918,26 +918,32 @@ class TestRenderSummary:
         ci = lines.index("COUNTS")
         header = lines[ci + 1]
         assert header.lstrip().endswith("Total")
-        for column in ("Secrets", "Components", "Browser", "Other"):
+        for column in ("Secrets", "Components", "Browser", "Access", "Other"):
             assert column in header
         crit = next(ln for ln in lines if ln.startswith("critical"))
         low = next(ln for ln in lines if ln.startswith("low"))
         total = next(ln for ln in lines if ln.startswith("Total"))
         assert self._cell(crit, 0) == "1"
         assert self._cell(crit, 1) == "0"
-        assert self._cell(crit, 4) == "1"
+        assert self._cell(crit, 5) == "1"
         assert self._cell(low, 0) == "1"
         assert self._cell(low, 2) == "1"
-        assert self._cell(low, 4) == "2"
+        assert self._cell(low, 5) == "2"
         assert self._cell(total, 0) == "2"
-        assert self._cell(total, 3) == "0"
-        assert self._cell(total, 4) == "4"
+        assert self._cell(total, 4) == "0"
+        assert self._cell(total, 5) == "4"
 
     def test_unknown_finding_type_lands_in_other_with_its_own_action(self) -> None:
         summary = self._render([make_finding(finding_type="brand_new_type", severity="medium")])
         total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
-        assert self._cell(total, 3) == "1"
+        assert self._cell(total, 4) == "1"
         assert "Review the findings the summary could not classify" in summary
+
+    def test_idor_reference_lands_in_access_with_its_own_action(self) -> None:
+        summary = self._render([make_finding(finding_type="idor_reference", severity="medium")])
+        total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
+        assert self._cell(total, 3) == "1"
+        assert "Review object-level authorization" in summary
 
     def test_placeholder_findings_are_footnoted_not_counted(self) -> None:
         summary = self._render(
@@ -950,7 +956,7 @@ class TestRenderSummary:
         assert "1 placeholder/example value(s) detected and excluded" in summary
         total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
         # The grand total counts the real finding only.
-        assert self._cell(total, 4) == "1"
+        assert self._cell(total, 5) == "1"
         # The footnote is a postscript: it comes last, under the pointer.
         assert summary.index("Note: 1 placeholder") > summary.index("Full report:")
 

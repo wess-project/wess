@@ -17,6 +17,7 @@ from helpers import make_record as make_record_base
 
 from wess.config.engine_models import NetworkEngine
 from wess.config.loading import load_engine_config
+from wess.core.findings import Finding
 from wess.core.network import NetworkRecord
 from wess.core.scanner.libraries import Library
 from wess.core.scanner.vuln import (
@@ -1253,6 +1254,149 @@ class TestSuspiciousPaths:
         records = [make_record(url="http://example.com/wp-admin")]
         # The only pattern is invalid, so nothing matches.
         assert matcher.match(records) == []
+
+
+class TestIdorReferences:
+    """The IDOR surface pass: direct object references in request URLs —
+    numeric path segments and identifier-named query parameters carrying
+    predictable values."""
+
+    def _idor(self, matcher: VulnMatcher, *urls: str) -> list[Finding]:
+        """The idor_reference findings ``matcher`` reports for *urls*."""
+        records = [make_record(url=url) for url in urls]
+        return [f for f in matcher.match(records) if f.finding_type == "idor_reference"]
+
+    def test_numeric_path_segment_yields_finding(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor(matcher, "http://example.com/api/users/1001")
+        assert len(findings) == 1
+        finding = findings[0]
+        assert finding.severity == "medium"
+        assert finding.confidence == 0.6
+        assert finding.location == "http://example.com/api/users/1001"
+        assert finding.detail == "Direct object reference in request URL: numeric path segment '1001' (status 200)"
+        assert finding.matched_pattern == "numeric path segment"
+        assert finding.value_preview == "1001"
+        assert finding.source == "network"
+        assert finding.risk == load_engine_config().risk_mapping.describe("idor_reference")
+
+    def test_reference_parameter_yields_finding(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor(matcher, "http://example.com/invoices?invoice_id=42")
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "query parameter 'invoice_id'"
+        assert "query parameter 'invoice_id'='42'" in findings[0].detail
+        assert findings[0].value_preview == "42"
+
+    def test_parameter_name_ignores_case_and_separators(self) -> None:
+        # UserId, user-id and USER_ID are the same reference name.
+        matcher = make_matcher(make_config())
+        for url in ("http://example.com/s?UserId=5", "http://example.com/s?user-id=5", "http://example.com/s?USER_ID=5"):
+            assert len(self._idor(matcher, url)) == 1, url
+
+    def test_shipped_parameter_names_fire(self) -> None:
+        # A sample of the shipped curated table, one name per group.
+        matcher = make_matcher(make_config())
+        names = (
+            "id",
+            "uid",
+            "user_id",
+            "account_id",
+            "order_id",
+            "file",
+            "filename",
+            "post_id",
+            "message_id",
+            "customer_id",
+            "tenant_id",
+            "group_id",
+            "sku",
+            "profile",
+        )
+        for name in names:
+            assert len(self._idor(matcher, f"http://example.com/x?{name}=42")) == 1, name
+
+    def test_uuid_value_is_silent(self) -> None:
+        # Unguessable identifiers never fire — the application already
+        # removed the enumeration surface.
+        matcher = make_matcher(make_config())
+        assert self._idor(matcher, "http://example.com/api/users/550e8400-e29b-41d4-a716-446655440000") == []
+        assert self._idor(matcher, "http://example.com/api/users?user_id=550e8400-e29b-41d4-a716-446655440000") == []
+
+    def test_value_length_cap(self) -> None:
+        # The shipped cap (16): a value at the cap fires, one over it stays
+        # silent — the boundary between predictable and unguessable.
+        matcher = make_matcher(make_config())
+        assert len(self._idor(matcher, "http://example.com/x?file=abcdefghijklmnop")) == 1
+        assert self._idor(matcher, "http://example.com/x?file=abcdefghijklmnopq") == []
+
+    def test_blank_value_is_silent(self) -> None:
+        matcher = make_matcher(make_config())
+        assert self._idor(matcher, "http://example.com/x?user_id=") == []
+
+    def test_pagination_segments_are_silent(self) -> None:
+        # A numeric segment right after a pagination word is a page number.
+        matcher = make_matcher(make_config())
+        for url in (
+            "http://example.com/page/2",
+            "http://example.com/blog/p/3",
+            "http://example.com/list/pn/2",
+            "http://example.com/x/pg/4",
+        ):
+            assert self._idor(matcher, url) == [], url
+
+    def test_numeric_segment_after_resource_fires(self) -> None:
+        matcher = make_matcher(make_config())
+        assert len(self._idor(matcher, "http://example.com/users/2")) == 1
+
+    def test_credential_named_parameters_are_not_idor(self) -> None:
+        # The secret matcher's key tier owns credential names; the IDOR
+        # table deliberately stays out of that territory.
+        matcher = make_matcher(make_config())
+        assert self._idor(matcher, "http://example.com/x?api_key=42") == []
+        assert self._idor(matcher, "http://example.com/x?session_id=abc") == []
+        assert self._idor(matcher, "http://example.com/x?access_token=abc") == []
+
+    def test_non_http_records_are_skipped(self) -> None:
+        # blob:/data: URLs carry no meaningful request reference.
+        matcher = make_matcher(make_config())
+        assert self._idor(matcher, "blob:https://example.com/1001") == []
+        assert self._idor(matcher, "data:text/html,users/1001") == []
+
+    def test_same_shape_folds_into_one_finding(self) -> None:
+        # One endpoint shape requested with several reference values is one
+        # reference surface, named with its request count.
+        matcher = make_matcher(make_config())
+        findings = self._idor(
+            matcher,
+            "http://example.com/users/1001",
+            "http://example.com/users/1002",
+            "http://example.com/users/1003",
+        )
+        assert len(findings) == 1
+        assert findings[0].location == "http://example.com/users/1001"
+        assert "3 captured requests share this endpoint shape" in findings[0].detail
+
+    def test_different_shapes_stay_separate(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor(matcher, "http://example.com/users/1001", "http://example.com/invoices?invoice_id=42")
+        assert len(findings) == 2
+
+    def test_segment_and_parameter_fold_into_one_finding(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor(matcher, "http://example.com/api/users/1001?invoice_id=42")
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "numeric path segment; query parameter 'invoice_id'"
+        assert "numeric path segment '1001'" in findings[0].detail
+        assert "query parameter 'invoice_id'='42'" in findings[0].detail
+
+    def test_repeated_parameter_is_one_reference(self) -> None:
+        # ?id=1&id=2 is one reference surface; the first value stands.
+        matcher = make_matcher(make_config())
+        findings = self._idor(matcher, "http://example.com/x?id=1&id=2")
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "query parameter 'id'"
+        assert "query parameter 'id'='1'" in findings[0].detail
 
 
 class TestOpenCveDb:

@@ -35,7 +35,7 @@ Excerpt of a real scan (trimmed):
 Wess scanning http://localhost:8000
   ✓ Page loaded: wess example — every risk_mapping finding type
 
-53 finding(s) (+1 placeholder/example value(s) — demoted, not counted)
+55 finding(s) (+1 placeholder/example value(s) — demoted, not counted)
   HIGH     secret_value at appSettings.deployBlob (confidence high)
   HIGH     cve_match at http://localhost:8000/ (confidence high)
       gunicorn/19.4.5 is affected by CVE-2018-1000164 | CVSS 7.5 | HIGH | CWE-93 Improper Neutralization of CRLF Sequences | fixed in 19.5.0 | ...
@@ -54,6 +54,10 @@ Wess scanning http://localhost:8000
   MEDIUM   secret_value at runtimeBlob (confidence low)
       Opaque high-entropy value (H=4.77) under key 'runtimeBlob'
   MEDIUM   vuln_path at http://localhost:8000/wp-admin (confidence medium)
+  MEDIUM   idor_reference at http://localhost:8000/api/users/1001 (confidence medium)
+      Direct object reference in request URL: numeric path segment '1001' (status 200)
+  MEDIUM   idor_reference at http://localhost:8000/invoices?invoice_id=42 (confidence medium)
+      Direct object reference in request URL: query parameter 'invoice_id'='42' (status 200)
   INFO     storage_quota at quota:usage (confidence high)
   INFO     vuln_header at http://localhost:8000/ (confidence high)
   INFO     secret_placeholder at appSettings.docsSample (confidence low)
@@ -66,6 +70,6 @@ Posture Findings (6)
 JavaScript Libraries (1)
   jquery 3.3.1  http://localhost:8000/static/js/jquery-3.3.1.js
 
-Scan complete — 21 high, 30 medium, 2 info
+Scan complete — 21 high, 32 medium, 2 info
 Note: 1 placeholder/example value(s) detected and excluded from the counts above — demoted, not actionable (see the full report).
 ```

@@ -757,6 +757,7 @@ _SUMMARY_CLASSES: tuple[tuple[str, frozenset[str]], ...] = (
             }
         ),
     ),
+    ("Access", frozenset({"idor_reference"})),
 )
 _SUMMARY_OTHER_CLASS = "Other"
 
@@ -788,6 +789,8 @@ _SUMMARY_CLASS_ACTIONS: tuple[str, ...] = (
     "Rotate or revoke the exposed credentials, then audit their usage.",
     _SUMMARY_COMPONENTS_FIRST_PARTY,
     "Review the target's browser storage, service worker and postMessage usage.",
+    "Review object-level authorization on the flagged endpoints: confirm the server verifies that "
+    "the requester may access each referenced object, and prefer unguessable identifiers over sequential ones.",
 )
 _SUMMARY_OTHER_ACTION = "Review the findings the summary could not classify, listed in the full report."
 

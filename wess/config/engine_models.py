@@ -175,11 +175,14 @@ class NetworkEngine(BaseModel):
     header-name→product map for headers whose name — not their value —
     picks the product (``header_products``), the case-insensitive
     sensitive-path regexes a request URL is matched against (``vuln_path``
-    findings), the body-preview byte cap, and the Content-Type gating that
-    records a captured response whose type matches as a binary placeholder
-    instead of decoding it as text (prefixes match the type before any ``;``
-    parameter; exact matches are the whole type).  Maintainer-managed data,
-    not user knobs.
+    findings), the IDOR surface tables a request URL is checked against
+    (``idor_parameter_names`` / ``idor_path_segment_exclusions`` /
+    ``idor_max_reference_length`` — ``idor_reference`` findings), the
+    body-preview byte cap, and the Content-Type gating that records a
+    captured response whose type matches as a binary placeholder instead of
+    decoding it as text (prefixes match the type before any ``;`` parameter;
+    exact matches are the whole type).  Maintainer-managed data, not user
+    knobs.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -187,6 +190,9 @@ class NetworkEngine(BaseModel):
     fingerprint_headers: list[str]
     header_products: dict[str, str]
     suspicious_paths: list[str]
+    idor_parameter_names: list[str]
+    idor_path_segment_exclusions: list[str]
+    idor_max_reference_length: int = Field(gt=0)
     capture_body_preview_bytes: int = Field(gt=0)
     binary_content_type_prefixes: list[str]
     binary_content_type_exact: list[str]
@@ -251,6 +257,7 @@ class RiskMapping(BaseModel):
     secret_placeholder: str = Field(min_length=1)
     vuln_header: str = Field(min_length=1)
     vuln_path: str = Field(min_length=1)
+    idor_reference: str = Field(min_length=1)
     cve_match: str = Field(min_length=1)
     storage_secret: str = Field(min_length=1)
     cookie_flags: str = Field(min_length=1)
@@ -327,6 +334,7 @@ class FindingScoring(BaseModel):
     #: version mention, not a direct match.
     cve_match_adjacent: FindingScore
     vuln_path: FindingScore
+    idor_reference: FindingScore
     cookie_flags: FindingScore
     service_worker: FindingScore
     push_subscription: FindingScore

@@ -16,7 +16,7 @@ Scans run as a fixed pipeline of stages, in the order below. Each stage in this 
 | **Escape instrumentation** | Before any page script runs, a small init script wraps the page's `sendBeacon`, `BroadcastChannel`, `postMessage` and storage-event listeners (only when you have an escape surface enabled), so what the page sends across the boundary can be reported later. | 
 | **Navigate** | The page loads in headless Chromium with the network interceptor attached *before* navigation; every request and response is recorded.
 | **JavaScript walk** | The page's object graph is traversed in-browser and matched for secrets. | 
-| **Vulnerability matching** | The captured requests are fingerprinted (server product and version in response headers), matched against suspicious-path patterns, and the resulting products are looked up against the CVE table. | 
+| **Vulnerability matching** | The captured requests are fingerprinted (server product and version in response headers), matched against suspicious-path patterns, checked for direct object references (the IDOR surface), and the resulting products are looked up against the CVE table. | 
 | **JavaScript library inventory** | The scripts the page loads are identified (name + version) and matched against npm package CVEs. | 
 | **Storage audit** | Cookies, Web Storage, IndexedDB, the Cache API, OPFS, Service Workers, Push subscriptions and the escape surfaces are probed, per origin — then, for pages that write storage after first paint, a second pass re-probes the same surfaces. | 
 | **Third-party marking** | Findings located at a domain other than the scanned page are flagged as third-party. | 
@@ -47,7 +47,7 @@ Note: Posture findings are an exception to the above shape. They are observation
 
 A finding may be found at any of the following locations:
 
-  - URL — network findings (`vuln_header`, `vuln_path`, `cve_match`) point at the record URL
+  - URL — network findings (`vuln_header`, `vuln_path`, `idor_reference`, `cve_match`) point at the record URL
   - `beacon:<url>` — an escape-surface finding at its endpoint
   - `<bucket>:<key>` — storage findings (e.g. `localStorage:jwt_none`, `indexeddb:exampledb/kv/demo_blob`)
   - `<bucket>:<key>@<origin>` — storage findings from a cross-origin frame (e.g. `localStorage:token@https://cdn.example`)
@@ -95,13 +95,14 @@ Every string, number and boolean value that appears is run through the secret ma
 
 ### Vulnerability matching
 
-**What this stage reports:** `vuln_header`, `vuln_path`, `cve_match`.
+**What this stage reports:** `vuln_header`, `vuln_path`, `idor_reference`, `cve_match`.
 
-**Internal mechanics:** the network interceptor records every response during page load, then three checks run over the captured records:
+**Internal mechanics:** the network interceptor records every response during page load, then four checks run over the captured records:
 
 1. **Header fingerprinting** — every configured fingerprint header (`Server`, `X-Powered-By`, `X-AspNet-Version`) found on any response is parsed with product/version extraction regexes. A parsed product + version yields a `vuln_header` finding (info, 0.8) — the server is reporting a product and version, which may leak version-sensitive build info to an attacker.
 2. **Suspicious paths** — every request URL path is matched case-insensitively against the configured `suspicious_paths` regex list (e.g. `/wp-admin`, `/.env`, `/config`). A hit yields a `vuln_path` finding (medium, 0.7) — a sensitive endpoint is reachable from the page.
-3. **CVE lookup** — each fingerprinted product (e.g. `Jetty 12.0.9`) is resolved to a list of candidate canonical product strings (e.g. an `Apache` header token → the `Apache HTTP Server` product through a curated alias table; registry package rows and vendor/product pairs also answer a token) and every candidate is looked up in the CVE table. Matching CVEs yield `cve_match` findings with the CVE's own severity label (normalized onto the canonical scale, falling back to its CVSS score), e.g. `Jetty/12.0.9 is affected by CVE-2025-1948 | CVSS 7.5 | HIGH`. The same CVE cached under several candidate spellings is reported once (merged, highest-CVSS row representing). A version adjacent to the vulnerable range (±1 patch) yields a lower-confidence `info` finding instead of a full hit.
+3. **IDOR references** — every request URL is checked for direct object references: a purely numeric path segment (e.g. `/api/users/1001`), unless a pagination word precedes it (`/page/2`), or a query parameter whose name is in the configured reference-name list (`user_id`, `invoice_id`, `file`, … — matched case-insensitively with `_`/`-` separators ignored) carrying a predictable value: digits or a short opaque token. Unguessable identifiers (UUIDs, hashes, long blobs) never fire — an application that keys its objects on them has already removed the enumeration surface. A hit yields an `idor_reference` finding (medium, 0.6); requests sharing an endpoint shape (the path with numeric segments folded, the same reference names) fold into one finding that names the request count. This is a surface report, not a confirmed vulnerability: whether the server authorizes access by the reference alone is for the reviewer to verify.
+4. **CVE lookup** — each fingerprinted product (e.g. `Jetty 12.0.9`) is resolved to a list of candidate canonical product strings (e.g. an `Apache` header token → the `Apache HTTP Server` product through a curated alias table; registry package rows and vendor/product pairs also answer a token) and every candidate is looked up in the CVE table. Matching CVEs yield `cve_match` findings with the CVE's own severity label (normalized onto the canonical scale, falling back to its CVSS score), e.g. `Jetty/12.0.9 is affected by CVE-2025-1948 | CVSS 7.5 | HIGH`. The same CVE cached under several candidate spellings is reported once (merged, highest-CVSS row representing). A version adjacent to the vulnerable range (±1 patch) yields a lower-confidence `info` finding instead of a full hit.
 
 **CVE sources:** online by default, every fingerprinted server product is queried directly against all three feeds — NVD (CPE match string), GitHub Advisory (package name) and OSV (cross-ecosystem name + version) — the latter two filtered client-side to the package-registry ecosystems, since distro advisories key on distro package versions no server header carries. Every inventoried npm package is queried against OSV and GitHub Advisory. In offline mode both server products and npm packages are fetched from the synced cache DB (located by default at `~/.wess/cve_cache.db`). The cache can be populated from all sources by running `wess sync-cache --source all`. See [cve-cache-maintenance.md](cve-cache-maintenance.md) for good practices on keeping the cache updated regularly.
 
