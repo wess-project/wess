@@ -1,11 +1,12 @@
 // The shared probe helpers: the privacy-critical reading, stamping, and
 // envelope code every value-bearing in-browser probe needs.  Like the
 // matcher, this is a plain module ending in its export line;
-// wess/core/scanner/probe_assets.py strips that line and inlines the body
-// at each probe's __PROBE_HELPERS__ marker — inside the probe's
-// arrow-function scope — so one fix (a byte cap, a preview truncation, a
-// cancel-on-overflow) reaches every probe at once instead of living in
-// three-to-seven near-identical copies.  The node-side suites assemble the
+// wess/core/scanner/probe_assets.py strips that line and inlines the
+// declarations the probe source references at each probe's
+// __PROBE_HELPERS__ marker — inside the probe's arrow-function scope — so
+// one fix (a byte cap, a preview truncation, a cancel-on-overflow) reaches
+// every probe at once instead of living in three-to-seven near-identical
+// copies.  The node-side suites assemble the
 // same artifact through tests/node/load_asset.js, the JS twin of the
 // contract.
 //

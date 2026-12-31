@@ -3,8 +3,9 @@
 The contract the walker and every spliced storage probe share: each
 asset's export line is stripped and its body inlined at its marker — the
 matcher at ``__MATCHER_BODY__``, the shared helpers at
-``__PROBE_HELPERS__`` — with fail-fast errors naming the asset when any
-half of the contract is broken.
+``__PROBE_HELPERS__`` (narrowed to the declarations the probe source
+references, so no bundle ships an unreachable helper) — with fail-fast
+errors naming the asset when any half of the contract is broken.
 """
 
 from __future__ import annotations
@@ -65,7 +66,9 @@ class TestSplice:
             probe_assets.splice("const m = {};", asset="test asset")
 
     def test_helpers_are_spliced_at_their_marker(self) -> None:
-        out = probe_assets.splice("__MATCHER_BODY__;\n__PROBE_HELPERS__;", asset="test asset", helpers=True)
+        out = probe_assets.splice(
+            "__MATCHER_BODY__;\n__PROBE_HELPERS__;\npushAt(findings, [], 'loc');", asset="test asset", helpers=True
+        )
         # The marker as a statement is gone; the inlined header comment may
         # still name it (the assertion checks the leftover-identifier form).
         assert "__PROBE_HELPERS__;" not in out
@@ -83,3 +86,44 @@ class TestSplice:
         # not splice the helpers would ship the marker as a bare identifier.
         with pytest.raises(ConfigError, match="test asset"):
             probe_assets.splice("__MATCHER_BODY__;\n__PROBE_HELPERS__;", asset="test asset")
+
+
+class TestPruneHelpers:
+    def test_only_referenced_declarations_are_spliced(self) -> None:
+        # A probe calling pushAt and envelope ships neither compilePattern
+        # nor the blob/body readers — the dead declarations the whole-body
+        # splice used to carry into every value-bearing bundle.
+        out = probe_assets.splice(
+            "__MATCHER_BODY__;\n__PROBE_HELPERS__;\npushAt(findings, [], 'loc');\nreturn envelope(findings, stats, false);",
+            asset="test asset",
+            helpers=True,
+        )
+        assert "function pushAt" in out
+        assert "function envelope" in out
+        assert "function compilePattern" not in out
+        assert "function readBlobSlice" not in out
+        assert "function readBodyExcerpt" not in out
+
+    def test_a_kept_helper_never_loses_a_callee(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Transitive closure: the probe references only pushAt, but the
+        # synthetic pushAt body calls readBlobSlice — both must ship.
+        monkeypatch.setattr(
+            probe_assets,
+            "helpers_body",
+            lambda: (
+                "function pushAt(findings, list, location) { return readBlobSlice(list, location); }\n"
+                "function readBlobSlice(blob, maxBytes) { return null; }"
+            ),
+        )
+        out = probe_assets.splice(
+            "__MATCHER_BODY__;\n__PROBE_HELPERS__;\npushAt(findings, [], 'loc');", asset="test asset", helpers=True
+        )
+        assert "function pushAt" in out
+        assert "function readBlobSlice" in out
+
+    def test_an_asset_without_declarations_splices_verbatim(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Defensive: a helpers body with no top-level declaration has
+        # nothing to prune and is spliced as-is rather than dropped.
+        monkeypatch.setattr(probe_assets, "helpers_body", lambda: "// header only\n")
+        out = probe_assets.splice("__MATCHER_BODY__;\n__PROBE_HELPERS__;", asset="test asset", helpers=True)
+        assert "// header only" in out

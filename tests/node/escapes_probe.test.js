@@ -34,6 +34,18 @@ const initSrc = loadSource('escapes_init.js')
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
 const SK = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz';
 const GHP = 'ghp_aB3dE5gH7iJ9kL1mN4pQ6rS8tU0vW2xY4z6B'; // gitleaks:allow
+// 48 distinct alphanumerics: Shannon H ≈ 5.585, past threshold + strong
+// margin (4.0 + 1.5), so the gated entropy tier reports its ceiling.
+const H48 = 'A1B2C3D4E5F6G7H8I9J0KLMNOPQRSTUVWXYZabcdefghijkl';
+// JWT fixtures mirror the other probe suites': base64url segments.
+const b64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+const b64raw = (text) => Buffer.from(text).toString('base64url');
+const JWT_ALG_NONE = b64url({ alg: 'none' }) + '.' + b64url({ sub: '1234567890' }) + '.';
+const JWT_EXPIRED = b64url({ alg: 'HS256' }) + '.' + b64url({ exp: 1000000000, sub: 'user' }) + '.sig';
+const JWT_SENSITIVE = b64url({ alg: 'HS256' }) + '.' + b64url({ api_key: 'v' }) + '.sig';
+// The AKIA key base64-encoded: raw recordings carry no literal secret, so
+// a finding can only come from a collected/decoded view.
+const AKIA_B64 = Buffer.from(AKIA).toString('base64');
 
 const patterns = {
     keyPatterns: ['(?i)(password|passwd|pwd|api[_-]?key|secret|token|auth)'],
@@ -567,6 +579,411 @@ async function main() {
         const rec = globalThis.window.__wessEscapes;
         assert.strictEqual(rec.postMessages.length, 64);
         assert.strictEqual(rec.truncated.postMessages, true);
+    });
+
+    await test('missing pattern config fails loudly', async () => {
+        await assert.rejects(
+            () =>
+                probe({
+                    maxBlobBytes: 8192,
+                    scanBeacon: true,
+                    scanCrossTab: false,
+                    scanPostMessage: false,
+                    patterns: undefined,
+                }),
+            /config is missing/
+        );
+    });
+
+    await test('invalid matcher pattern is skipped with a warning', async () => {
+        const origErr = console.error;
+        const errs = [];
+        console.error = (...args) => errs.push(args.join(' '));
+        let result;
+        try {
+            runInit();
+            navigator.sendBeacon('/collect?api_key=' + AKIA);
+            result = await probe({
+                maxBlobBytes: 8192,
+                scanBeacon: true,
+                scanCrossTab: false,
+                scanPostMessage: false,
+                patterns: { ...patterns, valuePatterns: ['[bad(', ...patterns.valuePatterns] },
+            });
+        } finally {
+            console.error = origErr;
+        }
+        assert.strictEqual(errs.length, 1, 'one warning for the one invalid pattern');
+        assert.ok(errs[0].includes('Skipping invalid pattern'), 'the warning names the pattern');
+        assert.ok(
+            result.findings.some((f) => f.finding_type === 'beacon_exposure' && f.severity === 'high'),
+            'the valid patterns still match'
+        );
+    });
+
+    await test('gated entropy tier under a credential-shaped parameter', async () => {
+        runInit();
+        // H48 under api_key: the key tier fires on the name, and the
+        // high-entropy value under it reports the gated ceiling (0.8).
+        navigator.sendBeacon('/g?api_key=' + H48);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const hits = result.findings.filter((f) => f.location === 'beacon:' + ORIGIN + '/g?api_key');
+        const keyHit = hits.find((f) => f.finding_type === 'beacon_exposure' && f.severity === 'medium');
+        assert.ok(keyHit, 'expected the key tier on the parameter name');
+        const entHit = hits.find((f) => f.matched_pattern === 'entropy');
+        assert.ok(entHit, 'expected the gated entropy tier');
+        assert.strictEqual(entHit.severity, 'high');
+        assert.strictEqual(entHit.confidence, 0.8);
+    });
+
+    await test('percent-encoded beacon parameters decode; malformed escapes fall back to raw', async () => {
+        runInit();
+        // '%41' decodes to 'A'; the secret rides along in the decoded view.
+        // '%ZZ' invalidates percent-decoding; the raw view still matches.
+        navigator.sendBeacon(
+            '/collect?p=' + encodeURIComponent('%41' + AKIA) + '&q=' + encodeURIComponent('%ZZ' + AKIA)
+        );
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const base = 'beacon:' + ORIGIN + '/collect';
+        for (const suffix of ['p', 'q']) {
+            const hits = result.findings.filter(
+                (f) => f.location === base + '?' + suffix && f.matched_pattern.includes('AKIA')
+            );
+            assert.strictEqual(hits.length, 1, 'one value-tier hit for ' + suffix);
+        }
+    });
+
+    await test('the view expansion is capped at MAX_VIEWS', async () => {
+        runInit();
+        // A percent-escape chain one link deeper than the view cap: the
+        // secret only becomes reachable past the cap.  It is base64-encoded
+        // so the mid-chain views cannot fire the raw tier; the control
+        // payload proves the beacon was walked.
+        const chain = '%25'.repeat(12) + '41' + AKIA_B64;
+        navigator.sendBeacon('/v', chain);
+        navigator.sendBeacon('/k', AKIA_B64);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.strictEqual(
+            result.findings.filter((f) => f.location === 'beacon:' + ORIGIN + '/v/payload').length,
+            0,
+            'the past-cap chain contributes nothing'
+        );
+        assert.strictEqual(
+            result.findings.filter(
+                (f) => f.location === 'beacon:' + ORIGIN + '/k/payload' && f.matched_pattern.includes('AKIA')
+            ).length,
+            1,
+            'the control payload proves the beacon was walked'
+        );
+    });
+
+    await test('JSON payload leaves are walked: object, array, quoted string', async () => {
+        runInit();
+        navigator.sendBeacon('/j1', JSON.stringify({ a: AKIA_B64 }));
+        navigator.sendBeacon('/j2', JSON.stringify(['filler', AKIA_B64]));
+        navigator.sendBeacon('/j3', '"' + AKIA_B64 + '"');
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        for (const p of ['j1', 'j2', 'j3']) {
+            const hits = result.findings.filter(
+                (f) => f.location === 'beacon:' + ORIGIN + '/' + p + '/payload' && f.matched_pattern.includes('AKIA')
+            );
+            assert.strictEqual(hits.length, 1, 'the leaf of ' + p + ' fires the value tier');
+        }
+    });
+
+    await test('invalid JSON payloads are skipped; leaf cap and depth bound drop inner secrets', async () => {
+        runInit();
+        const leaves65 = {};
+        for (let i = 0; i < 65; i++) leaves65['k' + i] = 'filler value ' + i;
+        leaves65.k64 = AKIA_B64; // the 65th leaf — past MAX_JSON_LEAVES
+        const deep = { a: { b: { c: { d: { e: AKIA_B64 } } } } }; // e sits at depth 4
+        navigator.sendBeacon('/x1', '{"bad');
+        navigator.sendBeacon('/x2', JSON.stringify(leaves65));
+        navigator.sendBeacon('/x3', JSON.stringify(deep));
+        navigator.sendBeacon('/x4', JSON.stringify({ a: { b: { c: AKIA_B64 } } }));
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const hits = result.findings.filter((f) => f.matched_pattern.includes('AKIA'));
+        assert.strictEqual(hits.length, 1, 'only the depth-3 control leaf fires');
+        assert.strictEqual(hits[0].location, 'beacon:' + ORIGIN + '/x4/payload');
+    });
+
+    await test('JWT beacon parameters: alg=none, expired, sensitive claims', async () => {
+        runInit();
+        navigator.sendBeacon('/jwt?a=' + JWT_ALG_NONE + '&b=' + JWT_EXPIRED + '&c=' + JWT_SENSITIVE);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const base = 'beacon:' + ORIGIN + '/jwt';
+        const cases = [
+            ['a', 'jwt_alg_none', 'high', 0.9],
+            ['b', 'jwt_expired', 'medium', 0.7],
+            ['c', 'jwt_sensitive_claims', 'medium', 0.7],
+        ];
+        for (const [suffix, pattern, severity, confidence] of cases) {
+            const hit = result.findings.find((f) => f.location === base + '?' + suffix);
+            assert.ok(hit, 'expected the ' + pattern + ' finding');
+            // The JWT semantics outrank the channel it rode: the type is kept.
+            assert.strictEqual(hit.finding_type, 'token_analysis');
+            assert.strictEqual(hit.matched_pattern, pattern);
+            assert.strictEqual(hit.severity, severity);
+            assert.strictEqual(hit.confidence, confidence);
+        }
+    });
+
+    await test('malformed JWT payload text is skipped', async () => {
+        runInit();
+        const script = [
+            // Header is not valid UTF-8 once decoded.
+            'abcdefgh.' + b64url({ sub: 'user' }) + '.sig',
+            // Header decodes to text that is not JSON.
+            b64raw('not json') + '.' + b64url({ sub: 'user' }) + '.sig',
+            // Header parses to null.
+            b64raw('   null   ') + '.' + b64url({ sub: 'user' }) + '.sig',
+            // Payload parses to a string.
+            b64url({ alg: 'HS256' }) + '.' + b64raw('"string"') + '.sig',
+            // Payload is not valid UTF-8 once decoded.
+            b64url({ alg: 'HS256' }) + '.abcdefgh.sig',
+            // Header carries no alg claim.
+            b64url({ typ: 'JWT' }) + '.' + b64url({ sub: 'user' }) + '.sig',
+            // A valid, signed, signal-less token.
+            b64url({ alg: 'HS256' }) + '.' + b64url({ sub: 'user' }) + '.sig',
+        ].join(' ');
+        navigator.sendBeacon('/jwtbad', script);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.deepStrictEqual(result.findings, []);
+    });
+
+    await test('repeated JWTs are deduped and the scan cap breaks', async () => {
+        runInit();
+        // 33 occurrences: the first yields the finding, the rest hit the
+        // dedup set, and the 33rd trips the MAX_JWT_CANDIDATES break.
+        navigator.sendBeacon('/jwtrep', Array(33).fill(JWT_ALG_NONE).join(' '));
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const hits = result.findings.filter((f) => f.finding_type === 'token_analysis');
+        assert.strictEqual(hits.length, 1, 'one finding for 33 identical tokens');
+        assert.strictEqual(hits[0].matched_pattern, 'jwt_alg_none');
+    });
+
+    await test('exclusion suppresses the matcher and the JWT pass alike', async () => {
+        runInit();
+        // The parameter carries the exclusion word AND a JWT AND a secret:
+        // with the exclusion rule on, both passes bail out.
+        navigator.sendBeacon('/e?x=' + encodeURIComponent('placeholder ' + JWT_ALG_NONE + ' ' + AKIA));
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns: { ...patterns, exclusions: ['placeholder'] },
+        });
+        assert.deepStrictEqual(result.findings, []);
+        assert.strictEqual(result.stats.beacons, 1);
+    });
+
+    await test('without a frame base URL, relative beacons are unresolvable and absolute ones stand', async () => {
+        runInit();
+        globalThis.location = {}; // no href: the base is undefined
+        navigator.sendBeacon('/rel?api_key=' + AKIA);
+        navigator.sendBeacon(ORIGIN + '/abs?api_key=' + AKIA);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.strictEqual(
+            result.findings.filter((f) => f.location.startsWith('beacon:' + ORIGIN + '/abs')).length,
+            2,
+            'the absolute beacon matched (key + value tiers)'
+        );
+        assert.strictEqual(result.stats.beacons, 1, 'only the absolute beacon was walkable');
+    });
+
+    await test('malformed recording entries are skipped without dying', async () => {
+        runInit();
+        navigator.sendBeacon('/valid?api_key=' + AKIA);
+        const rec = globalThis.window.__wessEscapes;
+        // A null entry, a non-string URL, and a blob without slice().
+        rec.beacons.unshift(null);
+        rec.beacons.push({ url: 123 });
+        rec.beacons.push({ url: ORIGIN + '/noslice', blob: {} });
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.strictEqual(result.stats.beacons, 2, 'the valid and the sliceless blob beacons count');
+        assert.ok(
+            result.findings.some((f) => f.location === 'beacon:' + ORIGIN + '/valid?api_key'),
+            'the valid beacon matched'
+        );
+        assert.ok(
+            !result.findings.some((f) => f.location.includes('/noslice')),
+            'the sliceless blob contributes nothing'
+        );
+    });
+
+    await test('a non-http(s) beacon never went out and is skipped', async () => {
+        runInit();
+        navigator.sendBeacon('ftp://' + ORIGIN.replace('https://', '') + '/x?api_key=' + AKIA);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.deepStrictEqual(result.findings, []);
+        assert.strictEqual(result.stats.beacons, 0);
+    });
+
+    await test('unreadable blob payloads read as null and are skipped', async () => {
+        runInit();
+        // Binary that is not valid UTF-8: the fatal decode fails.
+        navigator.sendBeacon('/bin', new Blob([new Uint8Array([0xff, 0xfe, 0xfd])]));
+        // A detached blob: slice() throws.
+        navigator.sendBeacon('/det', 'detached-payload');
+        const rec = globalThis.window.__wessEscapes;
+        rec.beacons[1].blob = {
+            slice: () => {
+                throw new Error('detached');
+            },
+        };
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.deepStrictEqual(result.findings, [], 'neither blob payload is reportable');
+        assert.strictEqual(result.stats.beacons, 2);
+    });
+
+    await test('form entries with a falsy name or a non-string value are handled', async () => {
+        runInit();
+        const fd = new FormData();
+        // An empty field name records as ''; a non-string value records as
+        // null — the key tier can still fire on a credential-shaped name.
+        fd.entries = function* () {
+            yield ['', 'x'];
+            yield ['api_key', null];
+            yield ['note', 42];
+        };
+        navigator.sendBeacon('/form', fd);
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: true,
+            scanCrossTab: false,
+            scanPostMessage: false,
+            patterns,
+        });
+        const field = result.findings.filter((f) => f.location === 'beacon:' + ORIGIN + '/form/payload/api_key');
+        // The null value records as '': the key tier fires on the field
+        // name, and the empty value feeds no other tier.
+        assert.strictEqual(field.length, 1, 'the key tier fires on the api_key field name');
+        assert.strictEqual(field[0].severity, 'medium');
+        assert.ok(
+            !result.findings.some((f) => f.location.endsWith('/payload/note')),
+            'the inert field records nothing'
+        );
+        assert.ok(
+            !result.findings.some((f) => f.location === 'beacon:' + ORIGIN + '/form/payload/'),
+            'the nameless field records nothing'
+        );
+    });
+
+    await test('malformed channel messages are skipped; nameless and textless ones contribute nothing', async () => {
+        runInit();
+        const rec = globalThis.window.__wessEscapes;
+        rec.channels = [
+            null, // a null message is skipped
+            { name: 42, text: 'x' + AKIA }, // a non-string name falls back to ''
+            { name: 'c', text: 42 }, // a non-string text records as ''
+            { name: 'c', text: '' }, // an empty text is skipped
+        ];
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: false,
+            scanCrossTab: true,
+            scanPostMessage: false,
+            patterns,
+        });
+        assert.strictEqual(result.stats.channels, 2, 'the empty name and "c" are two channels');
+        assert.strictEqual(result.stats.messages, 3, 'the null message is not counted');
+        const hit = result.findings.find((f) => f.location === 'broadcast:' && f.matched_pattern.includes('AKIA'));
+        assert.ok(hit, 'the nameless channel still carries the message match');
+        const obs = result.findings.filter((f) => f.matched_pattern === 'channel');
+        assert.strictEqual(obs.length, 2, 'one observation per channel');
+    });
+
+    await test('the postMessage surface reports the truncation flag and skips malformed texts', async () => {
+        runInit();
+        for (let i = 0; i < 70; i++) window.postMessage('msg-' + i, '*');
+        const rec = globalThis.window.__wessEscapes;
+        rec.postMessages.push({ text: 42 }, { text: '' }, { text: SK });
+        const result = await probe({
+            maxBlobBytes: 8192,
+            scanBeacon: false,
+            scanCrossTab: false,
+            scanPostMessage: true,
+            patterns,
+        });
+        const obs = result.findings.find((f) => f.matched_pattern === 'wildcard');
+        assert.ok(obs, 'expected the wildcard observation');
+        assert.ok(obs.detail.includes('at least 67'), 'the truncated flag prefixes the count');
+        assert.strictEqual(result.stats.postMessages, 67);
+        const hit = result.findings.filter((f) => f.location === 'postmessage:*' && f.matched_pattern.includes('sk-'));
+        assert.strictEqual(hit.length, 1, 'only the well-formed text matches');
     });
 
     console.log(`\n${passed.value} test(s) passed${failed.value ? `, ${failed.value} FAILED` : ''}`);

@@ -9,9 +9,10 @@ Two assets are spliced, both plain modules ending in their export line:
   ``__MATCHER_BODY__`` marker.
 * ``probe_helpers.js`` — the shared privacy-critical reading, stamping,
   and envelope code.  Every value-bearing probe splices the helpers in
-  the same way, at its ``__PROBE_HELPERS__`` marker; the walker (which
-  matches but does not read bodies or attach finding lists) splices the
-  matcher only.
+  the same way, at its ``__PROBE_HELPERS__`` marker — narrowed to the
+  declarations the probe source references, so no bundle ships an
+  unreachable helper; the walker (which matches but does not read bodies
+  or attach finding lists) splices the matcher only.
 
 The consumers — :func:`wess.core.walker.build_walker_script` and
 :func:`wess.core.scanner.storage.assets._splice_probe` — take the export
@@ -27,6 +28,7 @@ or export-line change fails in both languages' tests at once.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from wess.config.defaults import ConfigError, read_text
@@ -50,6 +52,11 @@ _HELPERS_EXPORT_LINE = "module.exports = { compilePattern, envelope, pushAt, rea
 
 #: The marker every value-bearing probe carries, replaced by the helpers body.
 _HELPERS_MARKER = "__PROBE_HELPERS__"
+
+#: A top-level helper declaration in the helpers asset — optionally with
+#: its ``//`` doc comment directly above — the unit that usage-based
+#: pruning keeps or drops.
+_HELPER_DECL_RE = re.compile(r"(?m)^((?://[^\n]*\n)+)?^((?:async\s+)?function\s+(\w+)\s*\()")
 
 
 def matcher_body() -> str:
@@ -86,12 +93,46 @@ def helpers_body() -> str:
     return helpers_js.replace(_HELPERS_EXPORT_LINE, "").strip()
 
 
+def prune_helpers(probe_js: str) -> str:
+    """The helpers body narrowed to the declarations *probe_js* references.
+
+    Splicing the whole helpers asset into every value-bearing probe ships
+    dead declarations into each browser bundle: a probe that calls only
+    ``pushAt`` and ``envelope`` would carry ``compilePattern`` and the
+    blob/body readers as unreachable weight.  Keeps, in source order, the
+    declarations whose names appear in *probe_js*, plus any helper they
+    reference in turn (transitively — a kept helper never loses a callee),
+    ahead of the asset's header comment, which is kept verbatim.
+    """
+    body = helpers_body()
+    matches = list(_HELPER_DECL_RE.finditer(body))
+    if not matches:
+        return body
+    header = body[: matches[0].start()]
+    names = [match.group(3) for match in matches]
+    ends = [match.start() for match in matches[1:]] + [len(body)]
+    segments = {name: body[match.start() : end] for name, match, end in zip(names, matches, ends, strict=True)}
+    words = {name: re.compile(rf"\b{name}\b") for name in names}
+    kept = {name for name in names if words[name].search(probe_js)}
+    changed = True
+    while changed:
+        changed = False
+        for name in list(kept):
+            for other in names:
+                if other not in kept and words[other].search(segments[name]):
+                    kept.add(other)
+                    changed = True
+    return header + "".join(segment for name, segment in segments.items() if name in kept)
+
+
 def splice(probe_js: str, *, asset: str, helpers: bool = False) -> str:
     """Inline the matcher body into *probe_js* at its ``__MATCHER_BODY__`` marker.
 
-    With *helpers* set, the helpers body is inlined at the asset's
-    ``__PROBE_HELPERS__`` marker too — every value-bearing probe asks for
-    it, the walker does not.  *asset* names the asset in the fail-fast
+    With *helpers* set, the helpers body — narrowed by :func:`prune_helpers`
+    to the declarations *probe_js* references — is inlined at the asset's
+    ``__PROBE_HELPERS__`` marker too: every value-bearing probe asks for
+    it, the walker does not, and each bundle ships only the helpers it
+    calls.  *asset* names the asset in the fail-fast
     errors: an asset that carries no marker would otherwise ship with the
     marker line left in place and no ``buildMatcher`` (or no
     ``pushAt``/``readBodyExcerpt``) to call, and an asset that carries a
@@ -104,10 +145,10 @@ def splice(probe_js: str, *, asset: str, helpers: bool = False) -> str:
     if helpers:
         if _HELPERS_MARKER not in out:
             raise ConfigError(f"{asset} has no {_HELPERS_MARKER} marker; the helpers splice contract is broken")
-        out = out.replace(_HELPERS_MARKER, helpers_body())
+        out = out.replace(_HELPERS_MARKER, prune_helpers(probe_js))
     elif _HELPERS_MARKER in out:
         raise ConfigError(f"{asset} carries a {_HELPERS_MARKER} marker but its builder does not splice the helpers")
     return out
 
 
-__all__ = ["helpers_body", "matcher_body", "splice"]
+__all__ = ["helpers_body", "matcher_body", "prune_helpers", "splice"]

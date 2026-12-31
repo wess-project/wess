@@ -22,15 +22,19 @@
   },
   "c8": {
     "check-coverage": true,
-    "lines": 80,
-    "branches": 85,
-    "functions": 85,
-    "all": true,
+    "lines": 98,
+    "branches": 98,
+    "functions": 98,
+    "statements": 98,
+    "all": false,
     "clean": false,
     "temp-directory": "coverage/tmp",
     "include": [
-      "wess/core/scanner/*.js"
+      "coverage/assembled/*.js",
+      "wess/core/scanner/secret_matcher.js",
+      "wess/core/scanner/probe_helpers.js"
     ],
+    "exclude": [],
     "reporter": [
       "text"
     ],

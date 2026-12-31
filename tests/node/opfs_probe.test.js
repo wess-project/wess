@@ -33,6 +33,17 @@ const patterns = {
 
 const DECODED_SECRET = 'sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz'; // gitleaks:allow
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
+// Derived, not a literal: the base64 form of an sk- secret trips the
+// gitleaks entropy rule on its own.
+const B64_SECRET = Buffer.from(DECODED_SECRET).toString('base64');
+// 48 distinct alphanumerics: H ≈ 5.58, above the 4.0 + 1.5 strong margin.
+const H48 = 'A1B2C3D4E5F6G7H8I9J0KLMNOPQRSTUVWXYZabcdefghijkl';
+// JWT fixtures are built at runtime so no long high-entropy base64
+// literal trips the gitleaks scan.
+const b64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+const JWT_ALG_NONE = b64url({ alg: 'none' }) + '.' + b64url({ sub: '1234567890' }) + '.';
+const JWT_EXPIRED = b64url({ alg: 'HS256' }) + '.' + b64url({ exp: 1000000000, sub: 'user' }) + '.sig';
+const JWT_SENSITIVE = b64url({ alg: 'HS256' }) + '.' + b64url({ api_key: 'v' }) + '.sig';
 
 // Fake OPFS: the handles mirror the FileSystem API shape the probe uses —
 // directory handles expose an async entries() iterator yielding [name,
@@ -225,6 +236,227 @@ async function main() {
         setOPFS({ 'password.txt': fileHandle('Just prose about nothing in particular.') });
         const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
         assert.strictEqual(result.findings.length, 0);
+    });
+
+    await test('encoded and structured content is matched in decoded views', async () => {
+        const many = {};
+        for (let i = 0; i < 64; i++) many['k' + i] = 'safe value ' + i;
+        many.last = B64_SECRET; // 65th leaf: beyond the cap, never collected
+        setOPFS({
+            'pct.txt': fileHandle('%41' + AKIA),
+            'badpct.txt': fileHandle('%ZZ'), // malformed escape: no decoded view
+            'b64.txt': fileHandle(B64_SECRET),
+            'json.txt': fileHandle('{"note":"' + AKIA + '","n":42}'),
+            'quoted.txt': fileHandle('"' + AKIA + '"'),
+            'arr.txt': fileHandle('["' + AKIA + '"]'),
+            'broken.txt': fileHandle('{"broken":'), // invalid JSON: no views
+            'capped.txt': fileHandle(JSON.stringify(many)),
+            'tiny.txt': fileHandle('AKIA'), // under entropyMinLength: H = 0
+        });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        const byLocation = {};
+        for (const f of result.findings) {
+            assert.strictEqual(f.finding_type, 'secret_value');
+            byLocation[f.location] = (byLocation[f.location] || 0) + 1;
+        }
+        // b64.txt fires twice: the value tier on the decoded secret and the
+        // opaque entropy tier on the raw blob.
+        assert.deepStrictEqual(byLocation, {
+            'opfs:pct.txt': 1,
+            'opfs:b64.txt': 2,
+            'opfs:json.txt': 1,
+            'opfs:quoted.txt': 1,
+            'opfs:arr.txt': 1,
+        });
+        assert.ok(result.findings.some((f) => f.matched_pattern === 'entropy_opaque'));
+    });
+
+    await test('base64 views decoding to control characters are dropped', async () => {
+        // SOH and DEL are control characters; tab, CR and LF are the
+        // tolerated exceptions and decode to harmless short views.
+        setOPFS({
+            'soh.txt': fileHandle('QQFC'),
+            'del.txt': fileHandle('QX8='),
+            'tab.txt': fileHandle('QQlC'),
+            'cr.txt': fileHandle('QQ1C'),
+            'lf.txt': fileHandle('QQpC'),
+        });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        assert.deepStrictEqual(result.findings, []);
+    });
+
+    await test('high-entropy content fires the opaque tier at ceiling confidence', async () => {
+        // H ≈ 5.58 clears the 4.0 + 1.5 strong margin: the opaque tier
+        // lands on the ceiling bucket of its confidence pair.
+        setOPFS({ 'h48.txt': fileHandle(H48) });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        assert.strictEqual(result.findings.length, 1);
+        assert.strictEqual(result.findings[0].location, 'opfs:h48.txt');
+        assert.strictEqual(result.findings[0].matched_pattern, 'entropy_opaque');
+        assert.strictEqual(result.findings[0].confidence, 0.6);
+        assert.strictEqual(result.findings[0].severity, 'medium');
+    });
+
+    await test('placeholder patterns demote content instead of firing the value tier', async () => {
+        const withPlaceholders = { ...patterns, placeholderPatterns: ['AKIAIOSFODNN7EXAMPLE'] };
+        setOPFS({ 'ph.txt': fileHandle(AKIA) });
+        const demoted = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns: withPlaceholders });
+        assert.strictEqual(demoted.findings.length, 1);
+        assert.strictEqual(demoted.findings[0].finding_type, 'secret_placeholder');
+        assert.strictEqual(demoted.findings[0].severity, 'info');
+        assert.strictEqual(demoted.findings[0].confidence, 0.3);
+
+        // A placeholder-demoted raw value still entropy-scans its decoded
+        // views: the entropy shortcut must recompute on the decoded view.
+        const pctPlaceholder = { ...patterns, placeholderPatterns: ['^%41'] };
+        setOPFS({ 'pctph.txt': fileHandle('%41' + DECODED_SECRET) });
+        const decoded = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns: pctPlaceholder });
+        assert.deepStrictEqual(
+            decoded.findings.map((f) => [f.finding_type, f.matched_pattern]),
+            [
+                ['secret_placeholder', '^%41'],
+                ['secret_value', 'sk-[A-Za-z0-9]{32,}'],
+                ['secret_value', 'entropy_opaque'],
+            ]
+        );
+    });
+
+    await test('decoded JWTs fire alg=none, expiry and sensitive-claim signals', async () => {
+        setOPFS({
+            'jwt-none.txt': fileHandle(JWT_ALG_NONE),
+            'jwt-exp.txt': fileHandle(JWT_EXPIRED),
+            'jwt-claim.txt': fileHandle(JWT_SENSITIVE),
+        });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        const byLocation = Object.fromEntries(result.findings.map((f) => [f.location, f]));
+        assert.strictEqual(result.findings.length, 3);
+        assert.strictEqual(byLocation['opfs:jwt-none.txt'].matched_pattern, 'jwt_alg_none');
+        assert.strictEqual(byLocation['opfs:jwt-none.txt'].severity, 'high');
+        assert.strictEqual(byLocation['opfs:jwt-none.txt'].confidence, 0.9);
+        assert.strictEqual(byLocation['opfs:jwt-exp.txt'].matched_pattern, 'jwt_expired');
+        assert.strictEqual(byLocation['opfs:jwt-exp.txt'].severity, 'medium');
+        assert.strictEqual(byLocation['opfs:jwt-exp.txt'].confidence, 0.7);
+        assert.strictEqual(byLocation['opfs:jwt-claim.txt'].matched_pattern, 'jwt_sensitive_claims');
+        assert.strictEqual(byLocation['opfs:jwt-claim.txt'].severity, 'medium');
+    });
+
+    await test('malformed and signal-less JWTs are skipped; exclusions win first', async () => {
+        const raw = (text) => Buffer.from(text).toString('base64url');
+        const hdr = b64url({ alg: 'HS256' });
+        setOPFS({
+            // Header is not valid UTF-8 once decoded.
+            'badbin.txt': fileHandle('abcdefgh.' + b64url({ sub: 'user' }) + '.sig'),
+            // Header decodes to text that is not JSON.
+            'badjson.txt': fileHandle(
+                Buffer.from('not json').toString('base64url') + '.' + b64url({ sub: 'user' }) + '.sig'
+            ),
+            'noalg.txt': fileHandle(b64url({ typ: 'JWT' }) + '.' + b64url({ sub: 'user' }) + '.sig'),
+            'quiet.txt': fileHandle(b64url({ alg: 'HS256' }) + '.' + b64url({ sub: 'user' }) + '.sig'),
+            // The header parses, but is not an object.
+            'hdrnull.txt': fileHandle(raw('   null   ') + '.' + hdr + '.sig'),
+            'paystr.txt': fileHandle(hdr + '.' + raw('"string"') + '.sig'),
+            // 33 occurrences: deduped to one finding, then the cap breaks.
+            'rep.txt': fileHandle(Array(33).fill(JWT_ALG_NONE).join(' ')),
+            // Exclusions win before any analysis, in both passes.
+            'excl.txt': fileHandle('placeholder ' + JWT_ALG_NONE),
+        });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        assert.strictEqual(result.findings.length, 1);
+        assert.strictEqual(result.findings[0].location, 'opfs:rep.txt');
+        assert.strictEqual(result.findings[0].matched_pattern, 'jwt_alg_none');
+    });
+
+    await test('a failed slice read is skipped, siblings still scanned', async () => {
+        const brokenRead = {
+            kind: 'file',
+            getFile: async () => ({
+                slice: () => ({
+                    arrayBuffer: async () => {
+                        throw new Error('read failed');
+                    },
+                }),
+            }),
+        };
+        setOPFS({ 'broken-read.txt': brokenRead, 'good.txt': fileHandle('api_key=' + AKIA) });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        const hit = result.findings.find((f) => f.location === 'opfs:good.txt');
+        assert.ok(hit, 'the sibling file must still be scanned');
+        assert.strictEqual(result.stats.files, 2); // both entries are visited
+    });
+
+    await test('a directory that throws mid-walk keeps the entries it yielded', async () => {
+        setNavigator({
+            storage: {
+                getDirectory: async () => ({
+                    kind: 'directory',
+                    entries() {
+                        return (async function* () {
+                            yield ['a.txt', fileHandle('api_key=' + AKIA)];
+                            throw new Error('engine edge');
+                        })();
+                    },
+                }),
+            },
+        });
+        const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        const hit = result.findings.find((f) => f.location === 'opfs:a.txt');
+        assert.ok(hit, 'the entry yielded before the throw must be scanned');
+        assert.strictEqual(result.stats.files, 1);
+    });
+
+    await test('a nested budget exhaustion stops the parent walk', async () => {
+        // Budget 2: the nested dir spends both units (f1 scanned, f2 trips
+        // the cap), so the parent must break before reaching after.txt.
+        setOPFS({
+            sub: dirHandle({ 'f1.txt': fileHandle('api_key=' + AKIA + '\n'), 'f2.txt': fileHandle('clean') }),
+            'after.txt': fileHandle('api_key=' + AKIA + '\n'),
+        });
+        const result = await probe({ maxEntries: 2, maxDepth: 4, maxFileBytes: 8192, patterns });
+        assert.strictEqual(result.stats.files, 1);
+        assert.strictEqual(result.stats.directories, 1);
+        assert.strictEqual(result.truncated.entries, true);
+        assert.deepStrictEqual(
+            result.findings.map((f) => f.location),
+            ['opfs:sub/f1.txt']
+        );
+    });
+
+    await test('a navigator without a usable storage API contributes nothing', async () => {
+        setNavigator(undefined);
+        const noNav = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        assert.deepStrictEqual(noNav.findings, []);
+
+        setNavigator({ storage: { getDirectory: 'not a function' } });
+        const notFn = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns });
+        assert.deepStrictEqual(notFn.findings, []);
+        assert.strictEqual(notFn.stats.files, 0);
+    });
+
+    await test('an invalid pattern is skipped with a warning, the probe continues', async () => {
+        const badPatterns = { ...patterns, keyPatterns: ['[bad(', ...patterns.keyPatterns] };
+        const errors = [];
+        const origError = console.error;
+        console.error = (...args) => errors.push(args);
+        try {
+            setOPFS({ 'good.txt': fileHandle('api_key=' + AKIA + '\n') });
+            const result = await probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns: badPatterns });
+            assert.deepStrictEqual(
+                result.findings.map((f) => f.location),
+                ['opfs:good.txt']
+            );
+        } finally {
+            console.error = origError;
+        }
+        assert.strictEqual(errors.length, 1);
+        assert.match(String(errors[0][0]), /Skipping invalid pattern/);
+    });
+
+    await test('an incomplete pattern config fails loudly', async () => {
+        setOPFS({});
+        await assert.rejects(
+            probe({ maxEntries: 256, maxDepth: 4, maxFileBytes: 8192, patterns: undefined }),
+            /config is missing/
+        );
     });
 
     console.log(`\n${passed} test(s) passed${failed ? `, ${failed} FAILED` : ''}`);
