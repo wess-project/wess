@@ -68,6 +68,24 @@ class TestNormalizeName:
     def test_alias_sortable(self) -> None:
         assert normalize_name("Sortable.js", LIBRARIES) == "sortablejs"
 
+    def test_alias_p5_dot_form(self) -> None:
+        assert normalize_name("p5.js", LIBRARIES) == "p5"
+
+    def test_alias_socket_io(self) -> None:
+        assert normalize_name("Socket.IO", LIBRARIES) == "socket.io-client"
+
+    def test_alias_underscore_dot_form(self) -> None:
+        assert normalize_name("underscore.js", LIBRARIES) == "underscore"
+
+    def test_alias_velocity(self) -> None:
+        assert normalize_name("Velocity", LIBRARIES) == "velocity-animate"
+
+    def test_alias_anime_dot_js(self) -> None:
+        assert normalize_name("anime.js", LIBRARIES) == "animejs"
+
+    def test_alias_jquery_validation_plugin(self) -> None:
+        assert normalize_name("jQuery Validation Plugin", LIBRARIES) == "jquery-validation"
+
 
 class TestIsVersion:
     def test_dotted_versions_pass(self) -> None:
@@ -94,6 +112,14 @@ class TestTable:
         names = [sig.name for sig in global_signatures(LIBRARIES) if sig.global_path == "_"]
         assert names == ["lodash"]
 
+    def test_velocity_covers_string_and_composed_versions(self) -> None:
+        # 1.5.x keeps its version as {major, minor, patch}; 2.x as a string
+        sigs = [sig for sig in global_signatures(LIBRARIES) if sig.name == "velocity-animate"]
+        assert [sig.version_parts for sig in sigs] == [
+            ("version",),
+            ("version.major", "version.minor", "version.patch"),
+        ]
+
 
 class TestRenderProbeScript:
     def test_function_expression_shape(self) -> None:
@@ -112,6 +138,8 @@ class TestRenderProbeScript:
         assert '["fn", "jquery"]' in script
         assert '["majorVersion"]' in script
         assert '["minorVersion"]' in script
+        assert '["migrateVersion"]' in script
+        assert '["bodymovin"]' in script
         assert 'parts.join(".")' in script
 
     def test_composed_and_called_paths(self) -> None:

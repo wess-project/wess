@@ -115,7 +115,7 @@ Every string, number and boolean value that appears is run through the secret ma
 
 1. **CDN URL paths** — the URL pattern popular CDNs use: `/ajax/libs/<name>/<version>/` (cdnjs, Google Hosted Libraries, BootstrapCDN), `/npm/<name>@<version>/` on jsDelivr's multi-CDN hosts (plus unpkg, esm.sh, esm.run, Skypack), and Microsoft's `/ajax/<name>/<version>/` on aspnetcdn.
 2. **Versioned filenames** — self-hosted `<name>-<version>...js` files whose name one of the curated tables knows (e.g. `jquery-3.6.0.min.js`).
-3. **License banners** — `/*! <name> vX.Y.Z ... */` headers at the top of shipped JavaScript files.
+3. **License banners** — `/*! <name> vX.Y.Z ... */`-style headers at the top of shipped JavaScript files (`/*`, `/**` and `/*!` openers; `@scope/name` and multi-word names).
 4. **Runtime globals** — the curated signature probe reads well-known global properties (`jQuery.fn.jquery`, `React.version`, …) — the only detection source that cannot be fooled by a rewritten URL.
 
 Names are folded onto canonical npm package names through a curated alias table (`Vue.js` → `vue`, `Popper.js` → `@popperjs/core`); names the table does not know pass through lowercased. Versions must look like dotted versions (`3.6.0`, `5.0.0-beta.1` — never `latest`). The same library + version seen on several records is reported once (first source wins), and the list is sorted by name, then version.

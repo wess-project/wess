@@ -8,6 +8,7 @@ libraries:
   aliases:
     a-frame: aframe
     angular.js: angular
+    anime.js: animejs
     babylon.js: babylonjs
     bootstrap.js: bootstrap
     ember: ember-source
@@ -17,18 +18,23 @@ libraries:
     handlebars.js: handlebars
     howler.js: howler
     interact.js: interactjs
+    jquery validation plugin: jquery-validation
     jquery.js: jquery
     jquery.ui: jquery-ui
     lodash.js: lodash
     moment.js: moment
+    p5.js: p5
     paper.js: paper
     pixi: pixi.js
     popper: '@popperjs/core'
     popper.js: '@popperjs/core'
     react.js: react
+    socket.io: socket.io-client
     sortable.js: sortablejs
     three.js: three
     tone.js: tone
+    velocity: velocity-animate
+    underscore.js: underscore
     vue.js: vue
     vuejs: vue
   signatures:
@@ -46,6 +52,10 @@ libraries:
     - version
   - name: alpinejs
     global_path: Alpine
+    version_parts:
+    - version
+  - name: animejs
+    global_path: anime
     version_parts:
     - version
   - name: angular
@@ -98,6 +108,10 @@ libraries:
     global_path: echarts
     version_parts:
     - version
+  - name: ejs
+    global_path: ejs
+    version_parts:
+    - VERSION
   - name: ember-source
     global_path: Ember
     version_parts:
@@ -150,12 +164,24 @@ libraries:
     global_path: jQuery
     version_parts:
     - fn.jquery
+  - name: jquery-migrate
+    global_path: jQuery
+    version_parts:
+    - migrateVersion
   - name: jquery-mobile
     global_path: jQuery
     version_parts:
     - mobile.version
   - name: jquery-ui
     global_path: jQuery.ui
+    version_parts:
+    - version
+  - name: jsencrypt
+    global_path: JSEncrypt
+    version_parts:
+    - version
+  - name: jszip
+    global_path: JSZip
     version_parts:
     - version
   - name: katex
@@ -170,8 +196,16 @@ libraries:
     global_path: L
     version_parts:
     - version
+  - name: lottie-web
+    global_path: bodymovin
+    version_parts:
+    - version
   - name: lodash
     global_path: _
+    version_parts:
+    - VERSION
+  - name: luxon
+    global_path: luxon
     version_parts:
     - VERSION
   - name: marionette
@@ -180,6 +214,14 @@ libraries:
     - VERSION
   - name: mathjax
     global_path: MathJax
+    version_parts:
+    - version
+  - name: mathjs
+    global_path: math
+    version_parts:
+    - version
+  - name: matter-js
+    global_path: Matter
     version_parts:
     - version
   - name: modernizr
@@ -194,10 +236,22 @@ libraries:
     global_path: MooTools
     version_parts:
     - version
+  - name: mustache
+    global_path: Mustache
+    version_parts:
+    - version
   - name: numbro
     global_path: numbro
     version_parts:
     - version
+  - name: numeral
+    global_path: numeral
+    version_parts:
+    - version
+  - name: p5
+    global_path: p5
+    version_parts:
+    - VERSION
   - name: paper
     global_path: paper
     version_parts:
@@ -242,8 +296,16 @@ libraries:
     global_path: Snap
     version_parts:
     - version
+  - name: sockjs-client
+    global_path: SockJS
+    version_parts:
+    - version
   - name: sortablejs
     global_path: Sortable
+    version_parts:
+    - version
+  - name: sweetalert2
+    global_path: Swal
     version_parts:
     - version
   - name: tinymce
@@ -255,6 +317,24 @@ libraries:
     global_path: Tone
     version_parts:
     - version
+  - name: validator
+    global_path: validator
+    version_parts:
+    - version
+  - name: vega
+    global_path: vega
+    version_parts:
+    - version
+  - name: velocity-animate
+    global_path: Velocity
+    version_parts:
+    - version
+  - name: velocity-animate
+    global_path: Velocity
+    version_parts:
+    - version.major
+    - version.minor
+    - version.patch
   - name: video.js
     global_path: videojs
     version_parts:

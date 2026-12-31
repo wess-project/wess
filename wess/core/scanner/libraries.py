@@ -15,8 +15,9 @@ captured:
 - **Versioned filenames** on script records: self-hosted
   ``<name>-<version>...js`` files whose name one of the curated tables
   knows (``jquery-3.6.0.min.js``).
-- **License banners** in JS bodies: ``/*! <name> vX.Y.Z ... */`` — the
-  banner popular libraries ship at the top of their distributed files.
+- **License banners** in JS bodies: ``/*! <name> vX.Y.Z ... */``-style headers
+  (``/*``, ``/**`` and ``/*!`` openers; ``@scope/name`` and multi-word names) —
+  the banner popular libraries ship at the top of their distributed files.
 - **Runtime globals**, read by the curated signature probe
   (``library_signatures``): ``jQuery.fn.jquery``, ``React.version``, ...
 
@@ -50,8 +51,20 @@ _JSDelivr_RE = re.compile(rf"(?:cdn|fastly|gcore|testingcf)\.jsdelivr\.net/npm/(
 _UNPKG_RE = re.compile(rf"(?:unpkg\.com|esm\.sh|esm\.run|cdn\.skypack\.dev)/((?:@[\w.-]+/)?[\w.-]+)@({VERSION})(?:[/?]|$)")
 #: Microsoft Ajax CDN: ``/ajax/<name>/<version>/`` (legacy, still widely referenced).
 _ASPNETCDN_RE = re.compile(rf"ajax\.aspnetcdn\.com/ajax/([\w.-]+)/({VERSION})(?:[/?]|$)")
-#: License banner: ``/*!`` + optional ``*``/``@marker`` noise + name + ``v<version>``.
-_BANNER_RE = re.compile(rf"/\*![*\s]*(?:@[\w-]+\s+)?[*\s]*([\w][\w.-]*)\s+v?({VERSION})")
+#: License banner: ``/*``, ``/**`` or ``/*!`` opener + optional ``*``/``@marker``
+#: noise + name + version.  A single-word name (optionally ``@scope/``-prefixed,
+#: as in ``@popperjs/core``) may drop the ``v``; a multi-word name (2-4 words,
+#: as in ``jQuery Validation Plugin``) must carry it, so prose comments like
+#: ``/* deprecated since 1.2.3 */`` are never read as banners.  A `` - ``
+#: between name and version is optional in both shapes.
+_BANNER_RE = re.compile(
+    rf"/\*[!*]?[*\s]*(?:@[\w-]+\s+)?[*\s]*"
+    rf"(?:"
+    rf"((?:@[\w.-]+/)?[\w][\w.-]*)\s+(?:-\s+)?v?({VERSION})"
+    rf"|"
+    rf"((?:[\w][\w.-]*)(?:\s+[\w][\w.-]*){{1,3}})\s+(?:-\s+)?v({VERSION})"
+    rf")"
+)
 
 #: URL patterns tried in order on script records; the first match wins.
 _URL_PATTERNS: tuple[re.Pattern[str], ...] = (_AJAX_LIBS_RE, _JSDelivr_RE, _UNPKG_RE, _ASPNETCDN_RE)
@@ -117,7 +130,11 @@ def _scan_body(found: dict[tuple[str, str], str], record: NetworkRecord, librari
     if not body or body.startswith("[binary:"):
         return
     for match in _BANNER_RE.finditer(body):
-        _add(found, match.group(1), match.group(2), record.url, libraries)
+        # the single-word branch captures (name, version) in groups 1-2, the
+        # multi-word branch in groups 3-4
+        name = match.group(1) or match.group(3)
+        version = match.group(2) or match.group(4)
+        _add(found, name, version, record.url, libraries)
 
 
 def _add(found: dict[tuple[str, str], str], name: str, version: str, source_url: str, libraries: LibrariesEngine) -> None:

@@ -151,6 +151,30 @@ class TestBannerSniffing:
         rec = make_record(body="var a = 1;\n/*! Handlebars v4.7.7 */\nvar b = 2;")
         assert identify_libraries([rec], LIBRARIES) == [Library("handlebars", "4.7.7", rec.url)]
 
+    def test_double_star_opener(self) -> None:
+        rec = make_record(body="/** Swiper 11.2.10 * Most modern mobile touch slider */")
+        assert identify_libraries([rec], LIBRARIES) == [Library("swiper", "11.2.10", rec.url)]
+
+    def test_plain_block_opener(self) -> None:
+        rec = make_record(body="/* flatpickr v4.6.13,, @license MIT */")
+        assert identify_libraries([rec], LIBRARIES) == [Library("flatpickr", "4.6.13", rec.url)]
+
+    def test_scoped_name(self) -> None:
+        rec = make_record(body="/** @popperjs/core v2.11.8 - MIT License */")
+        assert identify_libraries([rec], LIBRARIES) == [Library("@popperjs/core", "2.11.8", rec.url)]
+
+    def test_multiword_name_with_dash_separator(self) -> None:
+        rec = make_record(body="/*! jQuery Validation Plugin - v1.23.0 - 12/25/2026 */")
+        assert identify_libraries([rec], LIBRARIES) == [Library("jquery-validation", "1.23.0", rec.url)]
+
+    def test_multiword_name_without_dash_separator(self) -> None:
+        rec = make_record(body="/*!  * jQuery Validation Plugin v1.23.0  *  * https://jqueryvalidation.org/ */")
+        assert identify_libraries([rec], LIBRARIES) == [Library("jquery-validation", "1.23.0", rec.url)]
+
+    def test_prose_comment_without_v_is_not_a_banner(self) -> None:
+        rec = make_record(body="/* deprecated since 1.2.3 */\nvoid 0;")
+        assert identify_libraries([rec], LIBRARIES) == []
+
     def test_binary_placeholder_is_ignored(self) -> None:
         rec = make_record(body="[binary: 12345 bytes]")
         assert identify_libraries([rec], LIBRARIES) == []
