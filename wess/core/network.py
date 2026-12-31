@@ -14,6 +14,13 @@ Design decisions:
   ``capture_body_preview_bytes`` of the decoded text. Binary responses
   (images, PDFs, ...) are stored as a ``"[binary: N bytes]"`` placeholder
   instead of a decoded preview.
+- **Request bodies** - ``requestfinished`` -> ``request.post_data`` -> the
+  whole body when it is text and fits ``capture_body_preview_bytes``,
+  ``""`` otherwise. Whole-or-nothing: the body consumers parse key/value
+  pairs, and a truncated body is either unparseable or a misleading
+  partial parse. Binary Content-Types — ``multipart/form-data`` file
+  uploads included — are never captured. Bodies of requests that never
+  complete are invisible (records pair requests with responses).
 - **Redirect chains** - Playwright fires events for every hop; all hops
   are recorded. Path matching later uses each record's own URL.
 - **WebSocket** - out of scope; detected requests are logged at debug level.
@@ -54,6 +61,7 @@ class NetworkRecord:
     url: str
     resource_type: str  # "document" | "script" | "stylesheet" | "xhr" | "fetch" | ...
     request_headers: dict[str, str]
+    request_body_preview: str  # whole body or "" (binary/oversized) — text only
     response_status: int
     response_headers: dict[str, str]
     response_header_list: list[Header]
@@ -115,7 +123,9 @@ class NetworkInterceptor:
         Handlers are registered on the *page*, not ``page.main_frame``:
         Playwright's ``Frame.on`` overloads do not accept these event
         names at runtime (the call is silently dropped), while
-        ``Page.on`` accepts them and fires for the main frame's traffic.
+        ``Page.on`` accepts them and fires for the page's whole traffic —
+        every frame's requests included (probed: a cross-origin iframe's
+        document and its fetches are captured too).
         """
         page.on("request", self._on_request)
         page.on("response", self._on_response)
@@ -180,6 +190,7 @@ class NetworkInterceptor:
                 url=pending.url,
                 resource_type=pending.resource_type,
                 request_headers=pending.request_headers,
+                request_body_preview=self._capture_request_body(request),
                 response_status=pending.response_status,
                 response_headers=pending.response_headers,
                 response_header_list=pending.response_header_list,
@@ -203,6 +214,32 @@ class NetworkInterceptor:
         if _is_binary(content_type, self._binary_prefixes, self._binary_exact):
             return f"[binary: {len(body)} bytes]"
         return body.decode("utf-8", errors="replace")[:limit]
+
+    def _capture_request_body(self, request: Request) -> str:
+        """The request body preview: the whole body, or ``""`` when it is
+        not capturable.
+
+        Whole-or-nothing by design: the body consumers parse key/value
+        pairs (the IDOR pass reads JSON and form-encoded bodies), and a
+        truncated body is either unparseable or a misleading partial
+        parse.  Gated like the response side — binary Content-Types
+        (``multipart/form-data`` file uploads included) never become text
+        — plus a size gate at the capture cap: a body over
+        ``capture_body_preview_bytes``, whether declared by
+        ``Content-Length`` or measured after the fact, is not captured.
+        """
+        limit = self._network.capture_body_preview_bytes
+        content_type = request.headers.get("content-type", "")
+        if _is_binary(content_type, self._binary_prefixes, self._binary_exact):
+            return ""
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            log.debug("request body over the capture cap, not captured: %s", request.url)
+            return ""
+        body = request.post_data
+        if not body or len(body) > limit:
+            return ""
+        return body
 
     # -- helpers ---------------------------------------------------------------
 

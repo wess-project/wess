@@ -2,7 +2,7 @@
 <html>
 <head><meta charset="utf-8"><title>IDOR Surface Fixture</title></head>
 <body>
-  <p>IDOR fixture: direct object references in request URLs.</p>
+  <p>IDOR fixture: direct object references in request URLs and bodies.</p>
   <!-- Numeric path segment: an idor_reference finding. -->
   <img src="/api/users/1001" alt="" width="1" height="1" />
   <script>
@@ -16,6 +16,19 @@
     fetch("/page/2").catch(() => {});
     // ...and a credential-named parameter (the secret scanner's territory).
     fetch("/api/data?api_key=AKIATESTKEYFORUNITTEST").catch(() => {});
+    // A JSON request body: an identifier-named parameter with a
+    // predictable value — an idor_reference finding in the request body.
+    fetch("/api/invoices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invoice_id: 42 }),
+    }).catch(() => {});
+    // ...and the same unguessable-identifier guard inside a body.
+    fetch("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: "550e8400-e29b-41d4-a716-446655440000" }),
+    }).catch(() => {});
   </script>
 </body>
 </html>

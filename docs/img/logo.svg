@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Wess logo: magnifying glass magnifying binary data">
+  <defs>
+    <linearGradient id="wess-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="wess-handle" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#475569"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <radialGradient id="wess-glass" cx="0.35" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#f0f9ff"/>
+      <stop offset="1" stop-color="#bae6fd"/>
+    </radialGradient>
+    <clipPath id="wess-lens">
+      <circle cx="110" cy="110" r="52"/>
+    </clipPath>
+  </defs>
+
+  <!-- lens glass -->
+  <circle cx="110" cy="110" r="62" fill="url(#wess-glass)"/>
+
+  <!-- binary stream under the lens -->
+  <g clip-path="url(#wess-lens)" text-anchor="middle"
+     font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+     font-size="13" letter-spacing="1" fill="#3b82f6" opacity="0.45">
+    <text x="110" y="80">01001010011010010101</text>
+    <text x="110" y="97">11010010101101001011</text>
+    <text x="110" y="114">00101101010010110110</text>
+    <text x="110" y="131">10110100110100101010</text>
+    <text x="110" y="148">01101001101011010111</text>
+  </g>
+
+  <!-- rim -->
+  <circle cx="110" cy="110" r="62" fill="none" stroke="url(#wess-rim)" stroke-width="18"/>
+
+  <!-- glass reflection -->
+  <path d="M 68.7 95 A 44 44 0 0 1 95 68.7" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" opacity="0.85"/>
+
+  <!-- handle -->
+  <line x1="162" y1="162" x2="220" y2="220" stroke="url(#wess-handle)" stroke-width="26" stroke-linecap="round"/>
+</svg>

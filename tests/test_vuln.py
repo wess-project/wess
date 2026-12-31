@@ -65,10 +65,14 @@ def make_record(
     url: str = "http://example.com/",
     response_headers: dict[str, str] | None = None,
     status: int = 200,
+    method: str = "GET",
+    request_body_preview: str = "",
 ) -> NetworkRecord:
     headers = {k.lower(): v for k, v in (response_headers or {}).items()}
     return make_record_base(
         url=url,
+        method=method,
+        request_body_preview=request_body_preview,
         response_status=status,
         response_headers=headers,
         response_header_list=[{"name": k, "value": v} for k, v in headers.items()],
@@ -1257,9 +1261,9 @@ class TestSuspiciousPaths:
 
 
 class TestIdorReferences:
-    """The IDOR surface pass: direct object references in request URLs —
-    numeric path segments and identifier-named query parameters carrying
-    predictable values."""
+    """The IDOR surface pass: direct object references in request URLs and
+    bodies — numeric path segments, identifier-named query parameters, and
+    JSON/form-encoded body parameters carrying predictable values."""
 
     def _idor(self, matcher: VulnMatcher, *urls: str) -> list[Finding]:
         """The idor_reference findings ``matcher`` reports for *urls*."""
@@ -1295,7 +1299,7 @@ class TestIdorReferences:
             assert len(self._idor(matcher, url)) == 1, url
 
     def test_shipped_parameter_names_fire(self) -> None:
-        # A sample of the shipped curated table, one name per group.
+        # A sample of the shipped curated table, across every group.
         matcher = make_matcher(make_config())
         names = (
             "id",
@@ -1312,6 +1316,11 @@ class TestIdorReferences:
             "group_id",
             "sku",
             "profile",
+            "client_id",
+            "subscription",
+            "reference_id",
+            "step_id",
+            "stage",
         )
         for name in names:
             assert len(self._idor(matcher, f"http://example.com/x?{name}=42")) == 1, name
@@ -1397,6 +1406,108 @@ class TestIdorReferences:
         assert len(findings) == 1
         assert findings[0].matched_pattern == "query parameter 'id'"
         assert "query parameter 'id'='1'" in findings[0].detail
+
+    def _idor_body(self, matcher: VulnMatcher, body: str, url: str = "http://example.com/api/invoices") -> list[Finding]:
+        """The idor_reference findings one request body yields (a POST to *url*)."""
+        records = [make_record(method="POST", url=url, request_body_preview=body)]
+        return [f for f in matcher.match(records) if f.finding_type == "idor_reference"]
+
+    def test_json_body_parameter_fires(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor_body(matcher, '{"invoice_id": 42}')
+        assert len(findings) == 1
+        finding = findings[0]
+        assert finding.location == "http://example.com/api/invoices"
+        assert finding.detail == "Direct object reference in request body: body parameter 'invoice_id'='42' (status 200)"
+        assert finding.matched_pattern == "body parameter 'invoice_id'"
+        assert finding.value_preview == "42"
+
+    def test_json_string_value_fires(self) -> None:
+        matcher = make_matcher(make_config())
+        assert len(self._idor_body(matcher, '{"user_id": "abc123"}')) == 1
+
+    def test_nested_json_body_parameter_fires(self) -> None:
+        # The descriptor carries the dotted path to the parameter.
+        matcher = make_matcher(make_config())
+        findings = self._idor_body(matcher, '{"user": {"id": 42}}')
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "body parameter 'user.id'"
+
+    def test_list_json_body_parameter_fires(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor_body(matcher, '{"items": [{"order_id": 7}]}')
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "body parameter 'items.order_id'"
+
+    def test_form_encoded_body_fires(self) -> None:
+        matcher = make_matcher(make_config())
+        findings = self._idor_body(matcher, "invoice_id=42&note=hello")
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "body parameter 'invoice_id'"
+        assert "body parameter 'invoice_id'='42'" in findings[0].detail
+
+    def test_uuid_body_value_is_silent(self) -> None:
+        # The same unguessable-identifier guard as the URL pass.
+        matcher = make_matcher(make_config())
+        assert self._idor_body(matcher, '{"user_id": "550e8400-e29b-41d4-a716-446655440000"}') == []
+
+    def test_boolean_and_null_body_values_are_silent(self) -> None:
+        matcher = make_matcher(make_config())
+        assert self._idor_body(matcher, '{"id": true, "user_id": null}') == []
+
+    def test_malformed_json_is_silent(self) -> None:
+        matcher = make_matcher(make_config())
+        assert self._idor_body(matcher, '{"invoice_id": ') == []
+
+    def test_plain_text_body_is_silent(self) -> None:
+        matcher = make_matcher(make_config())
+        assert self._idor_body(matcher, "hello world") == []
+
+    def test_pathologically_deep_json_is_silent(self) -> None:
+        # json.loads raises RecursionError on deep nesting; the pass
+        # swallows it rather than failing the scan.
+        matcher = make_matcher(make_config())
+        deep = '{"a":' * 2000 + "1" + "}" * 2000
+        assert self._idor_body(matcher, deep) == []
+
+    def test_body_nesting_beyond_the_bound_is_silent(self) -> None:
+        # The walk stops at the depth bound: containers more than
+        # _IDOR_BODY_DEPTH levels below the top are not entered; one level
+        # inside the bound still fires.
+        matcher = make_matcher(make_config())
+        assert self._idor_body(matcher, '{"a": {"b": {"c": {"d": {"invoice_id": 42}}}}}') == []
+        assert len(self._idor_body(matcher, '{"a": {"b": {"invoice_id": 42}}}')) == 1
+
+    def test_url_and_body_references_fold_separately(self) -> None:
+        # A record carrying both a query parameter and a body parameter
+        # reports two findings — the descriptors name their channel, so
+        # the two never merge into one fold.
+        matcher = make_matcher(make_config())
+        records = [
+            make_record(
+                url="http://example.com/x?invoice_id=42",
+                method="POST",
+                request_body_preview='{"user_id": 7}',
+            )
+        ]
+        findings = [f for f in matcher.match(records) if f.finding_type == "idor_reference"]
+        assert len(findings) == 2
+        details = " | ".join(f.detail for f in findings)
+        assert "in request URL: query parameter 'invoice_id'='42'" in details
+        assert "in request body: body parameter 'user_id'='7'" in details
+
+    def test_same_body_shape_folds_into_one_finding(self) -> None:
+        # Two POSTs to the same shape with different reference values are
+        # one reference surface, named with its request count.
+        matcher = make_matcher(make_config())
+        records = [
+            make_record(method="POST", url="http://example.com/api/invoices", request_body_preview='{"invoice_id": 42}'),
+            make_record(method="POST", url="http://example.com/api/invoices", request_body_preview='{"invoice_id": 43}'),
+        ]
+        findings = [f for f in matcher.match(records) if f.finding_type == "idor_reference"]
+        assert len(findings) == 1
+        assert "2 captured requests share this endpoint shape" in findings[0].detail
+        assert "body parameter 'invoice_id'='42'" in findings[0].detail
 
 
 class TestOpenCveDb:

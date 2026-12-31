@@ -945,6 +945,18 @@ class TestRenderSummary:
         assert self._cell(total, 3) == "1"
         assert "Review object-level authorization" in summary
 
+    def test_header_secret_lands_in_secrets_with_the_rotate_action(self) -> None:
+        summary = self._render([make_finding(finding_type="header_secret", severity="high")])
+        total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
+        assert self._cell(total, 0) == "1"
+        assert "Rotate or revoke the exposed credentials" in summary
+
+    def test_body_secret_lands_in_secrets_with_the_rotate_action(self) -> None:
+        summary = self._render([make_finding(finding_type="body_secret", severity="high")])
+        total = next(ln for ln in summary.splitlines() if ln.startswith("Total"))
+        assert self._cell(total, 0) == "1"
+        assert "Rotate or revoke the exposed credentials" in summary
+
     def test_placeholder_findings_are_footnoted_not_counted(self) -> None:
         summary = self._render(
             [

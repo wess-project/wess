@@ -669,7 +669,7 @@ class TestVulnScan:
 
 class TestIdorScan:
     """The IDOR surface pass end to end: idor_reference findings over the
-    captured request URLs, with the silent guards held."""
+    captured request URLs and bodies, with the silent guards held."""
 
     async def test_idor_references_found_with_guards_held(
         self,
@@ -677,9 +677,10 @@ class TestIdorScan:
         tmp_path: Path,
         make_cfg: Callable[..., ScanConfig],
     ) -> None:
-        """The idor fixture carries a numeric path segment and an
-        identifier-named parameter; UUID values, pagination segments and
-        credential-named parameters stay out of the IDOR report."""
+        """The idor fixture carries a numeric path segment, an
+        identifier-named parameter and a JSON body parameter; UUID values
+        (path, query and body), pagination segments and credential-named
+        parameters stay out of the IDOR report."""
         cfg = make_cfg(
             f"{fixture_server.base_url}/idor.html",
             output_format="json",
@@ -692,16 +693,85 @@ class TestIdorScan:
         assert len(reports) == 1
         data = json.loads(reports[0].read_text())
         idor = [f for f in data["findings"] if f["finding_type"] == "idor_reference"]
-        assert len(idor) == 2
+        assert len(idor) == 3
         details = " | ".join(f["detail"] for f in idor)
         assert "numeric path segment '1001'" in details
         assert "query parameter 'invoice_id'='42'" in details
+        assert "in request body: body parameter 'invoice_id'='42'" in details
         locations = " | ".join(f["location"] for f in idor)
         # The silent guards: unguessable identifiers, pagination segments
         # and credential-named parameters are not IDOR references.
         assert "550e8400" not in locations
         assert "/page/2" not in locations
         assert "api_key" not in locations
+        # The unguessable-identifier guard holds inside request bodies too:
+        # the UUID body posts to /api/users and stays silent.
+        assert not any(location.endswith("/api/users") for location in locations.split(" | "))
+
+
+class TestBodySecretScan:
+    """The request-body secret pass end to end: a secret-format value in a
+    JSON body field is reported; a plain-text body stays out."""
+
+    async def test_body_secret_found_plain_text_silent(
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+    ) -> None:
+        """The body fixture carries a secret-format value in a JSON field;
+        the plain-text POST carries no secret shape."""
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/body_secrets.html",
+            output_format="json",
+            output_dir=str(tmp_path),
+        )
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0, console.export_text()
+        reports = sorted(tmp_path.glob("*-scan-report.json"))  # noqa: ASYNC240 — tiny test directory
+        assert len(reports) == 1
+        data = json.loads(reports[0].read_text())
+        body = [f for f in data["findings"] if f["finding_type"] == "body_secret"]
+        assert len(body) == 1
+        assert body[0]["location"] == "network:body:notify_key"
+        assert body[0]["severity"] == "high"
+        assert body[0]["detail"] == "Value matches known secret format"
+
+
+class TestHeaderSecretScan:
+    """The request-header secret pass end to end: a secret-format value in
+    a custom request header is reported; a JWT-shaped value is left to the
+    token tier."""
+
+    async def test_header_secret_found_jwt_left_to_token_tier(
+        self,
+        fixture_server: FixtureServer,
+        tmp_path: Path,
+        make_cfg: Callable[..., ScanConfig],
+    ) -> None:
+        """The header fixture carries a secret-format value in a custom
+        header and a JWT in Authorization; only the former is a
+        header_secret."""
+        cfg = make_cfg(
+            f"{fixture_server.base_url}/header_secrets.html",
+            output_format="json",
+            output_dir=str(tmp_path),
+        )
+        console = make_console()
+        code = await run_scan(cfg, console)
+        assert code == 0, console.export_text()
+        reports = sorted(tmp_path.glob("*-scan-report.json"))  # noqa: ASYNC240 — tiny test directory
+        assert len(reports) == 1
+        data = json.loads(reports[0].read_text())
+        hdr = [f for f in data["findings"] if f["finding_type"] == "header_secret"]
+        assert len(hdr) == 1
+        assert hdr[0]["location"] == "network:x-notify-key"
+        assert hdr[0]["severity"] == "high"
+        assert hdr[0]["detail"] == "Value matches known secret format"
+        # The JWT-shaped Authorization value is left to the token-analysis
+        # tier: no header_secret rides it.
+        assert all(f["location"] != "network:authorization" for f in hdr)
 
 
 class TestParallelSyncScan:

@@ -1,9 +1,10 @@
 # Network detection and body-capture config (wess/core/network.py,
-# wess/core/scanner/vuln.py, wess/core/scanner/storage/): the response
-# header names fingerprinted for product/version leaks, the sensitive-path
-# regexes a request URL is matched against, the IDOR surface tables a
-# request URL is checked against, the body-preview byte cap, and the
-# Content-Type gating that records a binary response as a placeholder
+# wess/core/scanner/vuln.py, wess/core/scanner/postprocess.py,
+# wess/core/scanner/storage/): the response header names fingerprinted for
+# product/version leaks, the sensitive-path regexes a request URL is matched
+# against, the IDOR surface tables a request URL is checked against, the
+# request-header names the secret scan skips, the body-preview byte cap,
+# and the Content-Type gating that records a binary response as a placeholder
 # instead of decoding it as text.  Engine data, not user knobs.
 network:
   fingerprint_headers:
@@ -141,12 +142,14 @@ network:
     - "/backup\\.(sql|tar\\.gz|tar\\.bz2|zip|7z)"
     - "/dump\\.sql"
   # IDOR surface detection (wess/core/scanner/vuln.py): direct object
-  # references in captured request URLs.  A query parameter whose name is
-  # listed here — matched case-insensitively with "_" and "-" separators
-  # ignored, so "UserId" and "user_id" are the same name — and whose value
-  # looks predictable (digits, or a short opaque token no longer than
-  # idor_max_reference_length) yields an idor_reference finding; so does a
-  # purely numeric path segment (1-9 digits) that no entry of
+  # references in captured request URLs and bodies.  A query parameter
+  # whose name is listed here — matched case-insensitively with "_" and
+  # "-" separators ignored, so "UserId" and "user_id" are the same name —
+  # and whose value looks predictable (digits, or a short opaque token no
+  # longer than idor_max_reference_length) yields an idor_reference
+  # finding; so does a body parameter carrying such a value in a JSON or
+  # form-encoded request body (nested JSON objects and arrays included);
+  # so does a purely numeric path segment (1-9 digits) that no entry of
   # idor_path_segment_exclusions precedes.  Unguessable identifiers
   # (UUIDs, hashes, long blobs) never fire — an application that keys its
   # objects on them has already removed the enumeration surface.  Tracking
@@ -253,11 +256,48 @@ network:
   # or a short opaque token.  Longer values (UUIDs, hashes, blobs) are
   # unguessable by design and never fire.
   idor_max_reference_length: 16  # must be > 0
+  # Request-header names the secret scan skips (scan_request_headers in
+  # wess/core/scanner/postprocess.py): matched case-insensitively against
+  # the lowercased names Playwright reports.  The cookie header is excluded
+  # because the cookie surface owns cookie values — every cookie rides its
+  # own Cookie header, so presence there is not a signal (the correlate
+  # pass's rule).  The rest are browser-generated protocol headers that
+  # never carry application secrets.  Every other header value is
+  # secret-matched.
+  request_header_scan_exclusions:
+    - cookie
+    - accept
+    - accept-encoding
+    - accept-language
+    - connection
+    - content-length
+    - content-type
+    - dnt
+    - host
+    - origin
+    - pragma
+    - priority
+    - referer
+    - save-data
+    - sec-ch-ua
+    - sec-ch-ua-mobile
+    - sec-ch-ua-platform
+    - sec-fetch-dest
+    - sec-fetch-mode
+    - sec-fetch-site
+    - sec-fetch-user
+    - upgrade-insecure-requests
+    - user-agent
+    - viewport-width
+  # The body-preview cap: response previews truncate at it; request bodies
+  # are captured whole only when they fit (a truncated body is
+  # unparseable).
   capture_body_preview_bytes: 4096  # must be > 0
   # Body-capture content-type gating: a response whose Content-Type matches
   # these is recorded as a binary placeholder, never decoded as a text
-  # preview.  Prefixes match on the type before any ";" parameter; exact
-  # matches are the whole type.
+  # preview; a request body whose type matches is not captured at all
+  # (multipart/form-data file uploads included).  Prefixes match on the
+  # type before any ";" parameter; exact matches are the whole type.
   binary_content_type_prefixes:
     - image/
     - video/
@@ -269,3 +309,4 @@ network:
     - application/zip
     - application/gzip
     - application/wasm
+    - multipart/form-data

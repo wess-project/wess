@@ -3,8 +3,10 @@
 Covers value-hash dedup across storage surfaces (``dedup_findings``),
 storage↔network header correlation (``correlate_findings``), JWT analysis of
 captured request headers (``analyze_network_tokens``), request-URL query
-parameter matching (``scan_url_query_params``), and the persistence severity
-elevation (``elevate_persistent_storage_secrets``).
+parameter matching (``scan_url_query_params``), request-header secret
+matching (``scan_request_headers``), request-body secret matching
+(``scan_request_bodies``), and the persistence severity elevation
+(``elevate_persistent_storage_secrets``).
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ from wess.core.scanner.postprocess import (
     dedup_findings,
     elevate_persistent_storage_secrets,
     mark_third_party_findings,
+    scan_request_bodies,
+    scan_request_headers,
     scan_url_query_params,
 )
 from wess.core.scanner.secret_match import RawFinding, SecretMatcher
@@ -54,8 +58,10 @@ def make_finding(**overrides: Any) -> Finding:
     return make_finding_base(**fields)
 
 
-def make_record(request_headers: dict[str, str], url: str = "http://example.com/") -> NetworkRecord:
-    return make_record_base(url=url, request_headers=request_headers)
+def make_record(
+    request_headers: dict[str, str], url: str = "http://example.com/", request_body_preview: str = ""
+) -> NetworkRecord:
+    return make_record_base(url=url, request_headers=request_headers, request_body_preview=request_body_preview)
 
 
 class TestDedupFindings:
@@ -366,6 +372,216 @@ class TestScanUrlQueryParams:
         records = [make_record({"authorization": "Bearer " + self.AKIA})]
         out = correlate_findings([finding], records)
         assert out[0].detail.endswith(" (value also observed in a captured authorization request header)")
+
+
+class TestScanRequestHeaders:
+    """Captured request header values run through the secret matcher."""
+
+    AKIA = "AKIATESTKEYFORUNITTEST"  # not the demoted AWS example value
+    SK = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
+    OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
+    EXCLUSIONS = ("cookie", "user-agent", "accept")
+
+    def scan(self, headers: list[dict[str, str]]) -> list[RawFinding]:
+        records = [make_record(h) for h in headers]
+        return scan_request_headers(records, SecretMatcher(make_secrets()), self.EXCLUSIONS)
+
+    def test_value_tier_fires_on_a_custom_header(self) -> None:
+        out = self.scan([{"x-notify-key": self.AKIA}])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "header_secret"
+        assert out[0]["severity"] == "high"
+        assert out[0]["confidence"] == 0.9
+        assert out[0]["location"] == "network:x-notify-key"
+        assert out[0]["detail"] == "Value matches known secret format"
+        assert out[0]["source"] == "network"
+
+    def test_key_and_value_tiers_fire_on_one_credential_named_header(self) -> None:
+        out = self.scan([{"x-api-key": self.AKIA}])
+        # Key tier (x-api-key) + value tier (AKIA shape), both the header
+        # type — dedup folds the pair later, like the URL scan's.
+        assert len(out) == 2
+        assert all(f["finding_type"] == "header_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
+        assert all(f["location"] == "network:x-api-key" for f in out)
+
+    def test_gated_entropy_tier_fires_under_a_credential_named_header(self) -> None:
+        out = self.scan([{"x-api-key": self.OPAQUE}])
+        # Key tier + the gated entropy tier (the key is credential-like).
+        assert len(out) == 2
+        hi = [f for f in out if f["severity"] == "high"]
+        assert len(hi) == 1
+        assert hi[0]["detail"].startswith("High-entropy value")
+
+    def test_opaque_tier_fires_under_a_plain_header(self) -> None:
+        out = self.scan([{"x-request-id": self.OPAQUE}])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "header_secret"
+        assert out[0]["matched_pattern"] == "entropy_opaque"
+
+    def test_cookie_header_is_excluded(self) -> None:
+        # The cookie surface owns cookie values — every cookie rides its
+        # own Cookie header, so presence there is not a signal.
+        assert self.scan([{"cookie": "session_id=" + self.AKIA}]) == []
+
+    def test_exclusions_apply_case_insensitively(self) -> None:
+        assert self.scan([{"Cookie": "session_id=" + self.AKIA}]) == []
+
+    def test_browser_noise_headers_are_excluded(self) -> None:
+        assert self.scan([{"user-agent": self.AKIA, "accept": self.AKIA}]) == []
+
+    def test_custom_exclusion_list_is_honored(self) -> None:
+        records = [make_record({"x-notify-key": self.AKIA})]
+        assert scan_request_headers(records, SecretMatcher(make_secrets()), ["x-notify-key"]) == []
+
+    def test_jwt_shaped_value_is_left_to_the_token_tier(self) -> None:
+        # The generic tiers' entropy reading of a JWT would double-report
+        # the token — analyze_network_tokens owns JWT semantics.
+        assert self.scan([{"authorization": "Bearer " + EXPIRED_TOKEN}]) == []
+
+    def test_placeholder_header_keeps_the_placeholder_type(self) -> None:
+        out = self.scan([{"x-api-key": "AKIAIOSFODNN7EXAMPLE"}])
+        by_type: dict[str, list[RawFinding]] = {}
+        for f in out:
+            by_type.setdefault(f["finding_type"], []).append(f)
+        # The key tier still rewrites to the header type; the demoted
+        # placeholder keeps secret_placeholder — the semantics outrank
+        # the channel it rode.
+        assert len(by_type["header_secret"]) == 1
+        assert by_type["header_secret"][0]["severity"] == "medium"
+        ph = by_type["secret_placeholder"][0]
+        assert (ph["severity"], ph["confidence"]) == ("info", 0.3)
+
+    def test_same_header_and_value_across_records_is_one_observation(self) -> None:
+        headers = {"x-notify-key": self.AKIA}
+        assert len(self.scan([headers, headers])) == 1
+
+    def test_same_header_different_values_fire_per_value(self) -> None:
+        out = self.scan([{"x-notify-key": self.AKIA}, {"x-notify-key": self.SK}])
+        # The SK value also trips the opaque entropy tier (a near-unique
+        # charset reads H ≥ 4.0) — the value-tier findings are one per
+        # distinct value, like the URL scan's duplicate-parameter case.
+        cap = make_secrets().preview_limit
+        values = {f["value_preview"] for f in out if f["severity"] == "high"}
+        assert values == {self.AKIA[:cap], self.SK[:cap]}
+
+    def test_dedup_and_correlate_leave_header_findings_untouched(self, risk_mapping: RiskMapping) -> None:
+        # header_secret is deliberately not a VALUE_TYPES member: its
+        # location names the header the value was observed in, so folding
+        # or correlating it against request headers would annotate a
+        # finding with its own observation.  Each (header, value) pair
+        # stands as reported, with its risk text.
+        raw = self.scan([{"x-notify-key": self.AKIA}, {"x-other-key": self.AKIA}])
+        out = dedup_findings(SecretScanner(risk_mapping).scan(raw))
+        assert len(out) == 2
+        assert {f.location for f in out} == {"network:x-notify-key", "network:x-other-key"}
+        assert all(f.risk == risk_mapping.describe("header_secret") for f in out)
+        annotated = correlate_findings(out, [make_record({"x-other-key": self.AKIA})])
+        assert all("also observed" not in f.detail for f in annotated)
+
+
+class TestScanRequestBodies:
+    """Captured request body parameters run through the secret matcher."""
+
+    AKIA = "AKIATESTKEYFORUNITTEST"  # not the demoted AWS example value
+    OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
+
+    def scan(self, bodies: list[str]) -> list[RawFinding]:
+        records = [make_record({}, request_body_preview=body) for body in bodies]
+        return scan_request_bodies(records, SecretMatcher(make_secrets()))
+
+    def test_json_value_tier_fires(self) -> None:
+        out = self.scan(['{"notify_key": "' + self.AKIA + '"}'])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "body_secret"
+        assert out[0]["severity"] == "high"
+        assert out[0]["confidence"] == 0.9
+        assert out[0]["location"] == "network:body:notify_key"
+        assert out[0]["detail"] == "Value matches known secret format"
+        assert out[0]["source"] == "network"
+
+    def test_form_body_value_tier_fires(self) -> None:
+        out = self.scan(["notify_key=" + self.AKIA])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "body_secret"
+        assert out[0]["location"] == "network:body:notify_key"
+
+    def test_key_and_value_tiers_fire_on_one_field(self) -> None:
+        out = self.scan(['{"api_key": "' + self.AKIA + '"}'])
+        # Key tier (api_key) + value tier (AKIA shape), both the body type
+        # — dedup folds the pair later, like the URL and header scans'.
+        assert len(out) == 2
+        assert all(f["finding_type"] == "body_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
+
+    def test_nested_json_path_reaches_the_location(self) -> None:
+        out = self.scan(['{"data": {"notify_key": "' + self.AKIA + '"}}'])
+        assert len(out) == 1
+        assert out[0]["location"] == "network:body:data.notify_key"
+
+    def test_gated_entropy_fires_under_a_credential_name(self) -> None:
+        out = self.scan(['{"api_key": "' + self.OPAQUE + '"}'])
+        assert any(f["finding_type"] == "body_secret" and f["severity"] == "high" for f in out)
+
+    def test_opaque_entropy_fires_under_a_plain_name(self) -> None:
+        out = self.scan(['{"note": "' + self.OPAQUE + '"}'])
+        assert any(f["finding_type"] == "body_secret" and f["severity"] == "medium" for f in out)
+
+    def test_jwt_body_parameter_keeps_token_analysis(self) -> None:
+        out = self.scan(['{"jwt": "' + EXPIRED_TOKEN + '"}'])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "token_analysis"
+        assert out[0]["location"] == "network:body:jwt"
+
+    def test_jwt_under_a_credential_name_is_not_entropy_reported(self) -> None:
+        # The header scan's double-report guard: a JWT-shaped value skips
+        # the generic tiers — their entropy reading of the same string
+        # would fire on the token the token tier owns.
+        out = self.scan(['{"api_key": "' + EXPIRED_TOKEN + '"}'])
+        assert all(f["finding_type"] != "body_secret" for f in out)
+        assert any(f["finding_type"] == "token_analysis" for f in out)
+
+    def test_placeholder_keeps_its_own_type(self) -> None:
+        out = self.scan(['{"notify_key": "AKIAIOSFODNN7EXAMPLE"}'])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "secret_placeholder"
+
+    def test_same_pair_across_records_is_one_observation(self) -> None:
+        body = '{"notify_key": "' + self.AKIA + '"}'
+        assert len(self.scan([body, body])) == 1
+
+    def test_same_value_in_different_parameters_fires_per_pair(self) -> None:
+        out = self.scan(['{"a_notify": "' + self.AKIA + '", "b_notify": "' + self.AKIA + '"}'])
+        assert {f["location"] for f in out} == {"network:body:a_notify", "network:body:b_notify"}
+
+    def test_bodyless_and_malformed_bodies_are_silent(self) -> None:
+        assert self.scan(["", "   ", '{"notify_key": ']) == []
+
+    def test_dedup_folds_the_same_value_across_parameters(self, risk_mapping: RiskMapping) -> None:
+        # body_secret IS a VALUE_TYPES member: the same value under two
+        # parameters is one secret, folded with cross-references (unlike
+        # header_secret, whose location would make the fold self-referential).
+        raw = self.scan(['{"a_notify": "' + self.AKIA + '", "b_notify": "' + self.AKIA + '"}'])
+        out = dedup_findings(SecretScanner(risk_mapping).scan(raw))
+        assert len(out) == 1
+        assert out[0].finding_type == "body_secret"
+        assert out[0].severity == "high"
+        # The keeper stands at the first parameter; the fold names the rest.
+        assert out[0].location == "network:body:a_notify"
+        assert "network:body:b_notify" in out[0].detail
+
+    def test_correlate_annotates_a_body_secret_riding_a_header(self) -> None:
+        # The VALUE_TYPES membership's payoff: a body value that also
+        # rides a request header is a genuine cross-surface signal.
+        finding = make_finding(
+            finding_type="body_secret",
+            value_preview=self.AKIA,
+            location="network:body:notify_key",
+            detail="Value matches known secret format",
+        )
+        records = [make_record({"x-notify-key": self.AKIA})]
+        out = correlate_findings([finding], records)
+        assert out[0].detail.endswith(" (value also observed in a captured x-notify-key request header)")
 
 
 class TestMarkThirdPartyFindings:

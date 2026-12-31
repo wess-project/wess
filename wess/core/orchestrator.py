@@ -10,7 +10,8 @@ inventory the library CVE pass resolves against the same source).
 
 The client-side storage audit runs the posture probe and the
 post-processing passes — network-side JWT analysis, request-URL
-query-parameter secret matching, cross-surface dedup by value preview,
+query-parameter secret matching, request-header secret matching,
+request-body secret matching, cross-surface dedup by value preview,
 persistent-storage elevation, and storage↔network correlation
 (wess.core.scanner.postprocess).
 
@@ -74,6 +75,8 @@ from wess.core.scanner.postprocess import (
     dedup_findings,
     elevate_persistent_storage_secrets,
     mark_third_party_findings,
+    scan_request_bodies,
+    scan_request_headers,
     scan_url_query_params,
 )
 from wess.core.scanner.posture import PostureFinding, build_posture_findings
@@ -392,9 +395,13 @@ def _postprocess(
     matcher = SecretMatcher(engine.secrets)
     net_raw = analyze_network_tokens(interceptor.records, matcher)
     url_raw = scan_url_query_params(interceptor.records, matcher)
+    hdr_raw = scan_request_headers(interceptor.records, matcher, engine.network.request_header_scan_exclusions)
+    body_raw = scan_request_bodies(interceptor.records, matcher)
     scanner = SecretScanner(engine.risk_mapping)
     findings.extend(scanner.scan(net_raw))
     findings.extend(scanner.scan(url_raw))
+    findings.extend(scanner.scan(hdr_raw))
+    findings.extend(scanner.scan(body_raw))
     findings = dedup_findings(findings)
     return correlate_findings(findings, interceptor.records)
 

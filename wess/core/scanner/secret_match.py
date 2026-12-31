@@ -428,6 +428,16 @@ class SecretMatcher:
             # looking — a decoded view may be token-shaped.
         return matches
 
+    def contains_jwt(self, value: str) -> bool:
+        """Whether *value* carries a JWT-shaped token — the shape
+        :meth:`analyze_jwt` scans for.  Consumers that run :meth:`match`
+        and :meth:`analyze_jwt` side by side use this to leave JWT-shaped
+        values to the token tier: its decoded semantics outrank the generic
+        tiers' entropy reading of the same string, which would
+        double-report the token.
+        """
+        return _JWT_SHAPE.search(value) is not None
+
     def analyze_jwt(self, value: str, now: float | None = None) -> list[SecretMatch]:
         """Decode JWT-shaped values; mirrors ``analyzeJwt`` in ``secret_matcher.js``.
 

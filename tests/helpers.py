@@ -108,6 +108,7 @@ def make_record(**overrides: Any) -> NetworkRecord:
         "url": "http://example.com/",
         "resource_type": "document",
         "request_headers": {},
+        "request_body_preview": "",
         "response_status": 200,
         "response_headers": {},
         "response_header_list": [],

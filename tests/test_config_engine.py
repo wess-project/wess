@@ -31,9 +31,15 @@ class TestEngineConfig:
         assert engine.network.fingerprint_headers
         assert engine.network.header_products
         assert engine.network.suspicious_paths
+        # The cookie exclusion is semantic: the cookie surface owns cookie
+        # values, so the header secret scan must skip the Cookie header.
+        assert "cookie" in engine.network.request_header_scan_exclusions
         assert engine.network.capture_body_preview_bytes > 0
         assert engine.network.binary_content_type_prefixes
         assert engine.network.binary_content_type_exact
+        # File uploads gate out of request-body capture too (the same
+        # Content-Type list serves both body sides).
+        assert "multipart/form-data" in engine.network.binary_content_type_exact
         assert engine.posture.permissions
         assert engine.posture.features
         assert engine.libraries.signatures

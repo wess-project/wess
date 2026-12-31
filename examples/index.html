@@ -137,22 +137,31 @@
     </section>
 
     <section>
-        <h2>6. url_secret + vuln_path + idor_reference — request URLs</h2>
+        <h2>6. url_secret + vuln_path + idor_reference + header_secret — request URLs, headers and bodies</h2>
         <p>
             The network layer scans every captured request URL's query parameters
             (credential-named, secret-shaped values become <code>url_secret</code>), and
             flags requests to suspicious paths: the image below hits
             <code>/wp-admin</code>, which the example server answers with 200.
-            The two fetches below carry direct object references — a numeric path
-            segment (<code>/api/users/1001</code>) and an identifier-named query
-            parameter (<code>invoice_id=42</code>) — the <code>idor_reference</code>
+            The fetches to <code>/api/users/1001</code> and <code>/invoices</code>
+            carry direct object references — a numeric path segment and an
+            identifier-named query parameter — the <code>idor_reference</code>
             surface; the example server answers both with 200.
+            The fetch to <code>/api/notify</code> carries a secret-format value
+            in a custom request header (<code>X-Notify-Key</code>) — the
+            <code>header_secret</code> surface — and the last one posts a JSON
+            body carrying an object reference (<code>invoice_id</code>) and
+            the same notification key in a body field: the
+            <code>idor_reference</code> and <code>body_secret</code> surfaces —
+            the correlation pass notes the body secret also rides the header.
         </p>
         <img src="/wp-admin" alt="admin path probe" width="1" height="1">
         <script>
             fetch('/search?q=wess-example&api_key=AKIAURL9QUERY4TEST01').catch(() => {}); // gitleaks:allow
             fetch('/api/users/1001').catch(() => {});
             fetch('/invoices?invoice_id=42').catch(() => {});
+            fetch('/api/notify', { headers: { 'X-Notify-Key': 'AKIAD5EMODEMOKEY1234' } }).catch(() => {}); // gitleaks:allow
+            fetch('/api/invoices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ invoice_id: 42, notify_key: 'AKIAD5EMODEMOKEY1234' }) }).catch(() => {}); // gitleaks:allow
         </script>
     </section>
 

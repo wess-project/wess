@@ -175,14 +175,17 @@ class NetworkEngine(BaseModel):
     header-name→product map for headers whose name — not their value —
     picks the product (``header_products``), the case-insensitive
     sensitive-path regexes a request URL is matched against (``vuln_path``
-    findings), the IDOR surface tables a request URL is checked against
-    (``idor_parameter_names`` / ``idor_path_segment_exclusions`` /
+    findings), the IDOR surface tables a request URL and body are checked
+    against (``idor_parameter_names`` / ``idor_path_segment_exclusions`` /
     ``idor_max_reference_length`` — ``idor_reference`` findings), the
-    body-preview byte cap, and the Content-Type gating that records a
-    captured response whose type matches as a binary placeholder instead of
-    decoding it as text (prefixes match the type before any ``;`` parameter;
-    exact matches are the whole type).  Maintainer-managed data, not user
-    knobs.
+    request-header names the secret scan skips
+    (``request_header_scan_exclusions``), the body-preview byte cap (a
+    response preview truncates at it; a request body is captured whole
+    only when it fits), and the Content-Type gating that keeps binary
+    types out of text captures — a matching response is recorded as a
+    binary placeholder, a matching request body is not captured at all
+    (prefixes match the type before any ``;`` parameter; exact matches are
+    the whole type).  Maintainer-managed data, not user knobs.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -193,6 +196,7 @@ class NetworkEngine(BaseModel):
     idor_parameter_names: list[str]
     idor_path_segment_exclusions: list[str]
     idor_max_reference_length: int = Field(gt=0)
+    request_header_scan_exclusions: list[str]
     capture_body_preview_bytes: int = Field(gt=0)
     binary_content_type_prefixes: list[str]
     binary_content_type_exact: list[str]
@@ -269,6 +273,8 @@ class RiskMapping(BaseModel):
     cross_tab_leak: str = Field(min_length=1)
     wildcard_postmessage: str = Field(min_length=1)
     url_secret: str = Field(min_length=1)
+    header_secret: str = Field(min_length=1)
+    body_secret: str = Field(min_length=1)
     default: str = Field(min_length=1)
 
     def describe(self, finding_type: str) -> str:

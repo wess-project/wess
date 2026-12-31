@@ -35,13 +35,20 @@ def make_config(**overrides: Any) -> NetworkEngine:
     return NetworkEngine(**{**_NETWORK_ENGINE.model_dump(), **fixture, **overrides})
 
 
-def make_request(url: str = "http://example.com/", method: str = "GET", resource_type: str = "document") -> Any:
+def make_request(
+    url: str = "http://example.com/",
+    method: str = "GET",
+    resource_type: str = "document",
+    post_data: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> Any:
     return SimpleNamespace(
         url=url,
         method=method,
         resource_type=resource_type,
-        headers={"user-agent": "test"},
+        headers=headers if headers is not None else {"user-agent": "test"},
         initiator="parser",
+        post_data=post_data,
         response=AsyncMock(return_value=None),
     )
 
@@ -290,6 +297,67 @@ class TestBodyCapture:
         await _drive(interceptor, request, response)
 
         assert "\ufffd" in interceptor.records[0].response_body_preview
+
+
+class TestRequestBodyCapture:
+    """Request-body capture: the whole text body when it fits the cap,
+    nothing when it is binary, a file upload, or oversized."""
+
+    async def _capture(self, request: Any) -> str:
+        """Drive one request/response pair; return the captured body preview."""
+        interceptor = NetworkInterceptor(make_config())
+        response = make_response(request, status=200, body=b"{}")
+        await _drive(interceptor, request, response)
+        return interceptor.records[0].request_body_preview
+
+    async def test_text_body_captured_whole(self) -> None:
+        body = '{"invoice_id": 42}'
+        request = make_request(
+            url="http://example.com/api/invoices",
+            method="POST",
+            post_data=body,
+            headers={"content-type": "application/json", "content-length": str(len(body))},
+        )
+        assert await self._capture(request) == body
+
+    async def test_body_at_limit_is_captured(self) -> None:
+        # make_config pins capture_body_preview_bytes at 64: the boundary
+        # between captured and skipped.
+        request = make_request(method="POST", post_data="x" * 64, headers={"content-type": "text/plain"})
+        assert await self._capture(request) == "x" * 64
+
+    async def test_body_over_declared_limit_is_skipped(self) -> None:
+        request = make_request(
+            method="POST",
+            post_data='{"invoice_id": 42}',
+            headers={"content-type": "application/json", "content-length": "99999"},
+        )
+        assert await self._capture(request) == ""
+
+    async def test_body_over_measured_limit_is_skipped(self) -> None:
+        # No Content-Length (chunked): the measured body decides.
+        request = make_request(method="POST", post_data="x" * 65, headers={"content-type": "text/plain"})
+        assert await self._capture(request) == ""
+
+    async def test_binary_body_is_skipped(self) -> None:
+        request = make_request(method="POST", post_data="binary-ish", headers={"content-type": "application/pdf"})
+        assert await self._capture(request) == ""
+
+    async def test_multipart_upload_is_skipped(self) -> None:
+        # The shipped binary list gates file uploads out of capture.
+        request = make_request(
+            method="POST",
+            post_data="file-bytes",
+            headers={"content-type": "multipart/form-data; boundary=x"},
+        )
+        assert await self._capture(request) == ""
+
+    async def test_bodyless_request_has_empty_preview(self) -> None:
+        assert await self._capture(make_request()) == ""
+
+    async def test_empty_body_is_skipped(self) -> None:
+        request = make_request(method="POST", post_data="", headers={"content-type": "text/plain"})
+        assert await self._capture(request) == ""
 
 
 class TestIsBinary:

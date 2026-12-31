@@ -155,4 +155,6 @@ ignore_names = [
     "cross_tab_leak",
     "wildcard_postmessage",
     "url_secret",
+    "header_secret",
+    "body_secret",
 ]

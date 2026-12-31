@@ -76,9 +76,10 @@ wess/
 │   │   └── scanner/
 │   │       ├── __init__.py
 │   │       ├── adapter.py    # SecretScanner adapter: raw in-browser finding dicts -> Finding (detection lives in secret_match*)
+│   │       ├── body_params.py # Shared request-body parser: (parameter path, value) pairs from JSON + form-encoded bodies
 │   │       ├── library_signatures.py # Curated signatures: name aliases + probe specs + versioned filenames
 │   │       ├── libraries.py  # JS library fingerprinting: name + version inventory (CDN URLs, filenames, banners, globals)
-│   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, persistence severity elevation
+│   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, request-URL/header/body secret scanning, persistence severity elevation
 │   │       ├── posture.py   # Posture probe finding model: PostureFinding + build_posture_findings
 │   │       ├── probe_assets.py # Shared splice contract: secret_matcher.js + probe_helpers.js inlined into the walker script and the probe assets
 │   │       ├── probe_helpers.js # JS: shared probe helpers (pushAt, readBodyExcerpt, readBlobSlice, compilePattern, envelope) spliced into the value-bearing probes
@@ -91,7 +92,7 @@ wess/
 │   │       │   ├── inventory.py     # Quota/persistence inventory probe
 │   │       │   ├── lazy.py          # Lazy/SPA second-probe pass + snapshot diff
 │   │       │   └── runners.py       # Per-frame probe runner + probe entry points + escape-surface gating + value-bearing surface set
-│   │       ├── vuln.py     # Header fingerprinting, suspicious paths, CVE lookup (online/offline), JS library CVE matching (v0.2)
+│   │       ├── vuln.py     # Header fingerprinting, suspicious paths, CVE lookup (online/offline), JS library CVE matching (v0.2), object-reference (IDOR) detection in request URLs and bodies
 │   │       ├── storage_probe.js    # Web Storage probe asset
 │   │       ├── indexeddb_probe.js  # IndexedDB probe asset
 │   │       ├── cache_probe.js      # Cache API probe asset
@@ -151,6 +152,9 @@ wess/
     │       ├── static/js/        # Filename-shaped library assets
     │       │   └── jquery-3.7.1.js # Version-in-filename: jquery 3.7.1 (library inventory)
     │       ├── url_secrets.html  # Secrets riding record URLs (query-parameter pass)
+    │       ├── header_secrets.html # Secrets riding request headers (header pass)
+    │       ├── body_secrets.html # Secrets riding request-body parameters (body pass)
+    │       ├── idor.html          # Object references in request URLs and bodies (IDOR pass)
     │       ├── posture_frame.html  # Cross-origin iframe parent (posture probe)
     │       ├── posture_child.html  # Iframe child: camera/microphone blocked (posture probe)
     │       ├── iframe_secret.html   # Same-origin iframe parent (walker follow_iframes)
@@ -195,7 +199,8 @@ wess/
     ├── test_storage.py     # Storage scanner conversion + JWT analysis tests
     ├── test_storage_cookies.py # Cookie audit + cookie JWT/token tests
     ├── test_storage_probes.py # Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota / Escape-surface probes
-    ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, persistence elevation tests
+    ├── test_body_params.py # Shared request-body parser tests (JSON nesting, depth bounds, form fields)
+    ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, request-body secret scan tests, persistence elevation tests
     ├── test_posture.py     # Slim posture model tests (posture.py)
     ├── test_libraries.py   # JS library fingerprinting tests (CDN URLs, banners, dedup, inventory)
     ├── test_library_signatures.py # Shipped signature table + runtime-global probe tests

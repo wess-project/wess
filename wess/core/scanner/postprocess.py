@@ -1,6 +1,7 @@
 """Cross-surface post-processing for the storage audit: value-preview dedup,
 persistent-storage elevation, storage↔network correlation, network-side JWT
-analysis, request-URL query scanning, and third-party domain marking.
+analysis, request-URL query scanning, request-header secret scanning,
+request-body secret scanning, and third-party domain marking.
 
 The probes and the cookie audit
 each report findings with their own location; the same secret can surface on
@@ -31,6 +32,20 @@ cookie, the same token riding an Authorization header).  This module folds
   query matching: the key/value/opaque tiers are rewritten to ``url_secret``
   (a secret riding a URL is not storage), a JWT keeps ``token_analysis``, and
   a demoted placeholder keeps ``secret_placeholder``.
+- :func:`scan_request_headers` — every captured request header value runs
+  through the same tiers: the key/value/opaque tiers are rewritten to
+  ``header_secret`` (a secret riding a request header is not storage), a
+  JWT-shaped value is left to the token-analysis tier, and a demoted
+  placeholder keeps ``secret_placeholder``.  The excluded header names — the
+  ``cookie`` header and browser-generated noise — are skipped.
+- :func:`scan_request_bodies` — every captured request body's parameters
+  (JSON scalars, nested included; form fields) run through the same tiers:
+  the key/value/opaque tiers are rewritten to ``body_secret`` (a secret
+  riding a request body is not storage), a JWT keeps ``token_analysis`` —
+  the body scan runs the token tier itself, no separate pass covers
+  bodies — and a demoted placeholder keeps ``secret_placeholder``.  A
+  ``(parameter path, value)`` pair seen once is not re-scanned: the same
+  value in the same parameter across records is one observation.
 - :func:`mark_third_party_findings` — sets each finding's ``third_party``
   flag from its location: a finding located at another domain's URL (the
   network findings) or carrying a cross-origin frame's ``@<origin>`` suffix
@@ -52,6 +67,7 @@ from urllib.parse import parse_qsl, urlparse
 from wess.core.findings import Finding, severity_rank
 from wess.core.locations import finding_origin, host_of, is_durable_bucket, is_third_party
 from wess.core.network import NetworkRecord
+from wess.core.scanner.body_params import iter_body_params
 from wess.core.scanner.secret_match import RawFinding, SecretMatch, SecretMatcher
 
 #: Finding types whose value preview identifies the value they carry: dedup
@@ -60,9 +76,25 @@ from wess.core.scanner.secret_match import RawFinding, SecretMatch, SecretMatche
 #: (beacon, cross-tab, wildcard postMessage) and the request-URL query scan
 #: (``url_secret``) join: a beacon payload, a broadcast message, or a URL
 #: parameter carrying the same value is the same secret leaving by a
-#: different route — folded, not re-reported.
+#: different route — folded, not re-reported.  ``body_secret`` joins too:
+#: its location names the body parameter, but correlation searches request
+#: headers — a body value found in a header also rides one, a genuine
+#: cross-surface signal, not the finding's own observation.  ``header_secret``
+#: stays out: its location names the header the value was observed in, so
+#: folding or correlating it against request headers would annotate a
+#: finding with its own observation (the cookie-skip rule's logic, one step
+#: earlier); the scan's seen-set already reports each (header, value) pair
+#: once.
 VALUE_TYPES = frozenset(
-    {"storage_secret", "token_analysis", "beacon_exposure", "cross_tab_leak", "wildcard_postmessage", "url_secret"}
+    {
+        "storage_secret",
+        "token_analysis",
+        "beacon_exposure",
+        "cross_tab_leak",
+        "wildcard_postmessage",
+        "url_secret",
+        "body_secret",
+    }
 )
 
 
@@ -254,6 +286,108 @@ def scan_url_query_params(records: Iterable[NetworkRecord], matcher: SecretMatch
                 # channel it rode.
                 keep = match.finding_type == "secret_placeholder"
                 emit(match, location, None if keep else "url_secret")
+            for match in matcher.analyze_jwt(value, now):
+                emit(match, location)
+    return findings
+
+
+def scan_request_headers(
+    records: Iterable[NetworkRecord], matcher: SecretMatcher, exclusions: Collection[str]
+) -> list[RawFinding]:
+    """Secret-match every captured record's request header values.
+
+    Each header value runs through the same tiers as the in-browser probes'
+    value matching (as :func:`scan_url_query_params` does for URL query
+    strings): the key/value/opaque tiers are rewritten to the
+    ``header_secret`` type — a secret riding a request header is not
+    storage — and a demoted placeholder keeps ``secret_placeholder``.  A
+    value carrying a JWT-shaped token is skipped: the token-analysis tier
+    (:func:`analyze_network_tokens`) owns JWT semantics, and the generic
+    tiers' entropy reading of the same string would double-report it.
+    *exclusions* (``network.request_header_scan_exclusions``: the cookie
+    header — the cookie surface owns cookie values — plus browser-generated
+    headers) are skipped case-insensitively.  Locations are
+    ``network:<header>`` (Playwright lowercases header names); a
+    ``(header name, value)`` pair seen in one record is not re-scanned for
+    another — the same value in the same header across records is one
+    observation.
+    """
+    excluded = {name.lower() for name in exclusions}
+    findings: list[RawFinding] = []
+    seen: set[tuple[str, str]] = set()
+    for record in records:
+        for name, value in record.request_headers.items():
+            if name.lower() in excluded or (name, value) in seen:
+                continue
+            if matcher.contains_jwt(value):
+                continue
+            seen.add((name, value))
+            for match in matcher.match(name, value):
+                # A placeholder keeps its own type (the URL-scan rule): the
+                # demotion is the finding's semantics, not the channel.
+                keep = match.finding_type == "secret_placeholder"
+                findings.append(
+                    {
+                        "finding_type": match.finding_type if keep else "header_secret",
+                        "severity": match.severity,
+                        "confidence": match.confidence,
+                        "location": f"network:{name}",
+                        "detail": match.detail,
+                        "value_preview": match.value_preview,
+                        "matched_pattern": match.matched_pattern,
+                        "source": "network",
+                    }
+                )
+    return findings
+
+
+def scan_request_bodies(records: Iterable[NetworkRecord], matcher: SecretMatcher, now: float | None = None) -> list[RawFinding]:
+    """Secret-match every captured request body's parameters.
+
+    Each body's scalar parameters — JSON leaves, nested objects and arrays
+    included (the parameter path is dotted, ``user.id``); form fields —
+    run through the same tiers as :func:`scan_request_headers`: the
+    key/value/opaque tiers are rewritten to the ``body_secret`` type (a
+    secret riding a request body is not storage), a JWT keeps
+    ``token_analysis`` — the body scan runs the token tier itself, no
+    separate pass covers bodies — and a demoted placeholder keeps
+    ``secret_placeholder``.  A JWT-shaped value skips the generic tiers
+    (the header scan's rule): their entropy reading of the same string
+    would double-report the token.  Locations are ``network:body:<param>``
+    — the parameter path, never the value; a ``(parameter path, value)``
+    pair seen once is not re-scanned — the same value in the same
+    parameter across records is one observation.  *now* overrides the JWT
+    expiry clock (tests).
+    """
+    findings: list[RawFinding] = []
+
+    def emit(match: SecretMatch, location: str, finding_type: str | None = None) -> None:
+        findings.append(
+            {
+                "finding_type": finding_type or match.finding_type,
+                "severity": match.severity,
+                "confidence": match.confidence,
+                "location": location,
+                "detail": match.detail,
+                "value_preview": match.value_preview,
+                "matched_pattern": match.matched_pattern,
+                "source": "network",
+            }
+        )
+
+    seen: set[tuple[str, str]] = set()
+    for record in records:
+        for path, value in iter_body_params(record.request_body_preview):
+            if (path, value) in seen:
+                continue
+            seen.add((path, value))
+            location = f"network:body:{path}"
+            if not matcher.contains_jwt(value):
+                for match in matcher.match(path, value):
+                    # A placeholder keeps its own type (the URL-scan rule):
+                    # the demotion is the finding's semantics, not the channel.
+                    keep = match.finding_type == "secret_placeholder"
+                    emit(match, location, None if keep else "body_secret")
             for match in matcher.analyze_jwt(value, now):
                 emit(match, location)
     return findings

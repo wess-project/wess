@@ -740,7 +740,7 @@ _SUMMARY_COMPONENTS_CLASS = "Components"
 #: placeholder type is lifted out before classification — demoted examples
 #: are footnoted, never counted in the verdict.
 _SUMMARY_CLASSES: tuple[tuple[str, frozenset[str]], ...] = (
-    ("Secrets", frozenset({"secret_value", "secret_key", "storage_secret", "url_secret"})),
+    ("Secrets", frozenset({"secret_value", "secret_key", "storage_secret", "url_secret", "header_secret", "body_secret"})),
     (_SUMMARY_COMPONENTS_CLASS, frozenset({"cve_match", "vuln_path", "vuln_header"})),
     (
         "Browser",

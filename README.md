@@ -19,14 +19,14 @@ Each scan looks for:
 - **Exposed secrets:** API keys, tokens and credentials in scripts, storage, URLs and outgoing requests
 - **Known CVEs:** server and JavaScript library versions fingerprinted from network activity, matched against NVD, GitHub Advisory and OSV
 - **Weak security configurations:** cookie flag hygiene, wildcard postMessage, cross-tab and beacon data leaks
-- **Direct object references (IDOR surface):** request URLs that reference backend objects by predictable identifiers — the precondition insecure direct object reference (CWE-639) exploits
+- **Direct object references (IDOR surface):** request URLs and bodies that reference backend objects by predictable identifiers — the precondition insecure direct object reference (CWE-639) exploits
 
 Results arrive as a color-coded report (console, CSV, JSON or a self-contained HTML file) and a paste-ready plain-text executive summary for stakeholders.
 
 ### Coverage
 
 - In-browser JavaScript object graph
-- HTTP network activity (e.g. response headers, direct object references in request URLs)
+- HTTP network activity (e.g. response headers, request headers, request bodies, direct object references in request URLs and bodies)
 - Cookies, Web Storage, IndexedDB, Cache API, OPFS, Service Workers, Push subscriptions
 - Posture, quota and persistence inventory
 - Escape surfaces: sendBeacon endpoints, BroadcastChannel / storage-event cross-tab propagation, wildcard postMessage
@@ -115,7 +115,7 @@ Wess scanning http://localhost:8000
 
   ✓ Summary written: reports/2026-12-18-17-19-26-scan-summary.txt
 
-Scan complete — 21 high, 32 medium, 2 info
+Scan complete — 23 high, 33 medium, 2 info
 Note: 1 placeholder/example value(s) detected and excluded from the counts above — demoted, not actionable (see the full report).
 ```
 
@@ -197,16 +197,16 @@ WESS EXECUTIVE SUMMARY
 Target: http://localhost:8000
 Scan:   2026-12-18 16:32 UTC
 
-VERDICT: 55 finding(s) — 21 high, 32 medium, 2 info
+VERDICT: 58 finding(s) — 23 high, 33 medium, 2 info
 
 COUNTS
             Secrets  Components  Browser  Access  Other  Total
-high             16           1        4       0      0     21
-medium            8           7       15       2      0     32
+high             18           1        4       0      0     23
+medium            8           7       15       3      0     33
 info              0           1        1       0      0      2
-Total            24           9       20       2      0     55
+Total            26           9       20       3      0     58
 
-TOP FINDINGS (showing 5 of 55)
+TOP FINDINGS (showing 5 of 58)
 1. [HIGH] secret_value at localStorage.apiKey
    Value matches known secret format (confidence high)
 2. [HIGH] secret_value at sessionStorage.session_ref

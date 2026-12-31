@@ -258,6 +258,8 @@ class _Handler(BaseHTTPRequestHandler):
     - ``/cookies.html``: adds ``Set-Cookie`` headers (HttpOnly + explicit
       SameSite, plain + explicit SameSite, plain + no SameSite) so the
       cookie audit has server-set cookies to classify.
+    - ``POST`` (any path): drains the request body and answers 200 — the
+      fixture pages' POST fetches carry the request bodies under test.
     """
 
     def do_GET(self) -> None:
@@ -307,6 +309,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "legacy_pref=on; Path=/")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self) -> None:
+        # The fixture pages' POST fetches carry the request bodies under
+        # test (the IDOR body surface); drain the body and answer 200 —
+        # the response content is irrelevant.
+        length = self.headers.get("Content-Length", "")
+        if length.isdigit():
+            self.rfile.read(int(length))
+        self._send_html(b"")
 
     def _send_html(self, body: bytes) -> None:
         self.send_response(200)

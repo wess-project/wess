@@ -26,9 +26,11 @@ list:
    references: a purely numeric path segment (unless a pagination word
    precedes it) or a query parameter with a configured reference name
    carrying a predictable value (digits or a short opaque token —
-   unguessable identifiers such as UUIDs and hashes never fire). A hit
-   yields an ``idor_reference`` finding; requests sharing an endpoint
-   shape fold into one finding.
+   unguessable identifiers such as UUIDs and hashes never fire); request
+   bodies are checked the same way - a JSON body (nested objects and
+   arrays included) or a form-encoded body contributes its
+   identifier-named parameters. A hit yields an ``idor_reference``
+   finding; requests sharing an endpoint shape fold into one finding.
 
 A fifth pass, :meth:`VulnMatcher.match_libraries`, runs over the JS
 library inventory instead of network records: every entry is resolved
@@ -56,6 +58,7 @@ from wess.config.engine_models import FindingScoring, NetworkEngine, RiskMapping
 from wess.core.cve import CveDetail
 from wess.core.findings import Finding, normalize_severity, severity_rank
 from wess.core.network import NetworkRecord
+from wess.core.scanner.body_params import iter_body_params
 from wess.core.scanner.libraries import Library
 from wess.db.models import CveDatabase, CveRow
 from wess.utils.logging import get_logger
@@ -72,6 +75,10 @@ _PAREN_RE = re.compile(r"([A-Za-z][\w.-]*)\((\d+\.\d+[\w.]*)\)")
 _VERSION_RE = re.compile(r"\d+\.\d+[\w.]*")
 #: A purely numeric path segment: a direct object reference (``/users/1001``).
 _IDOR_NUMERIC_SEGMENT_RE = re.compile(r"^\d{1,9}$")
+#: Nesting bound for JSON request bodies: objects and arrays below the top
+#: level are walked this many levels deep — the JS walker's JSON leaf
+#: bound (``adapter.py``) applied to captured bodies.
+_IDOR_BODY_DEPTH = 3
 
 
 def _normalize_idor_name(name: str) -> str:
@@ -609,32 +616,62 @@ class VulnMatcher:
                 references.setdefault(f"query parameter '{name}'", value)
         return list(references.items())
 
+    def _idor_body_references(self, body: str) -> list[tuple[str, str]]:
+        """The direct object references in a request body: ``(descriptor,
+        value)`` pairs.
+
+        The shared body parser (:func:`~wess.core.scanner.body_params.iter_body_params`)
+        contributes the body's scalar parameters — nested JSON objects
+        and arrays included (the descriptor carries the dotted path,
+        ``user.id``) — and the same guards as the URL pass apply: an
+        identifier-named parameter with a predictable value fires, an
+        unguessable one never does.  Anything else — malformed JSON, a
+        plain-text body, an empty one — returns nothing.
+        """
+        references: dict[str, str] = {}
+        for path, value in iter_body_params(body, _IDOR_BODY_DEPTH):
+            leaf = path.rsplit(".", 1)[-1]
+            if _normalize_idor_name(leaf) not in self._idor_names:
+                continue
+            if self._idor_value_re.fullmatch(value):
+                references.setdefault(f"body parameter '{path}'", value)
+        return list(references.items())
+
     def _match_idor(self, records: list[NetworkRecord]) -> list[Finding]:
-        """Report the direct object references in the captured request URLs.
+        """Report the direct object references in the captured requests.
 
         One finding per endpoint shape: the references of every record
         sharing a shape — the path with numeric segments folded to ``{id}``
         plus the same set of reference descriptors — fold into the first
         record's finding, which names how many captured requests carried
         them: a page fetching ``/users/1001`` … ``/users/1050`` reports one
-        reference surface, not fifty.  The finding's location is the first
+        reference surface, not fifty.  URL references (numeric path
+        segments, query parameters) and body references (JSON or
+        form-encoded parameters) fold separately — the descriptors name
+        their channel, so the two never merge — and the detail says which
+        channel the references ride.  The finding's location is the first
         record's URL; the detail names each descriptor with the first value
         seen for it and the record's status code.
         """
         folds: dict[tuple[str, tuple[str, ...]], _IdorFold] = {}
         for record in records:
-            references = self._idor_references(record.url)
-            if not references:
-                continue
-            key = (self._idor_path_shape(record.url), tuple(sorted(descriptor for descriptor, _ in references)))
-            if key in folds:
-                folds[key] = replace(folds[key], count=folds[key].count + 1)
-            else:
-                folds[key] = _IdorFold(record=record, references=references, count=1)
+            for references in (self._idor_references(record.url), self._idor_body_references(record.request_body_preview)):
+                if not references:
+                    continue
+                key = (self._idor_path_shape(record.url), tuple(sorted(descriptor for descriptor, _ in references)))
+                if key in folds:
+                    folds[key] = replace(folds[key], count=folds[key].count + 1)
+                else:
+                    folds[key] = _IdorFold(record=record, references=references, count=1)
         findings: list[Finding] = []
         for fold in folds.values():
-            detail = "Direct object reference in request URL: " + ", ".join(
-                f"{descriptor}='{value}'" if descriptor.startswith("query parameter") else f"{descriptor} '{value}'"
+            # Descriptors name their channel ("query parameter …" / "body
+            # parameter …"), so a fold never mixes URL and body references.
+            channel = "request body" if fold.references[0][0].startswith("body parameter") else "request URL"
+            detail = f"Direct object reference in {channel}: " + ", ".join(
+                f"{descriptor}='{value}'"
+                if descriptor.startswith(("query parameter", "body parameter"))
+                else f"{descriptor} '{value}'"
                 for descriptor, value in fold.references
             )
             detail += f" (status {fold.record.response_status})"
