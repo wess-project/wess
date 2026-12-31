@@ -40,6 +40,32 @@ class TestSecretMatcher:
         assert ("secret_value", "high", 0.9) in [(m.finding_type, m.severity, m.confidence) for m in matches]
         assert "AKIA[A-Z0-9]{16}" in [m.matched_pattern for m in matches]
 
+    def test_vendor_value_patterns_are_detected(self) -> None:
+        # Representative fakes for the shipped vendor value patterns, built
+        # programmatically so no literal secret-looking string lands in the
+        # source (gitleaks-clean, like the shadow.html fixture).  The key is
+        # not credential-shaped and the values are low-entropy (repeated
+        # filler), so only the value-format tier fires — each on its own
+        # pattern.  The GitHub cases pin the ghp_/gho_/... family generalisation
+        # and the fine-grained github_pat_ addition.
+        matcher = SecretMatcher(make_secrets())
+        samples = [
+            ("AIza" + "K" * 35, "AIza[0-9A-Za-z_-]{35}"),  # Google API key
+            ("sk_live_" + "K" * 24, "(?:sk|rk)_live_[A-Za-z0-9]{24,}"),  # Stripe live secret
+            ("rk_live_" + "K" * 24, "(?:sk|rk)_live_[A-Za-z0-9]{24,}"),  # Stripe live restricted
+            ("sk-ant-api03-" + "K" * 93, "sk-ant-[A-Za-z0-9_-]{80,}"),  # Anthropic
+            ("ghp_" + "K" * 36, "gh[pousr]_[A-Za-z0-9]{36}"),  # GitHub classic PAT
+            ("gho_" + "K" * 36, "gh[pousr]_[A-Za-z0-9]{36}"),  # GitHub OAuth token
+            ("github_pat_" + "K" * 82, "github_pat_[0-9A-Za-z_]{82}"),  # GitHub fine-grained
+            ("glpat-" + "K" * 20, "glpat-[0-9A-Za-z_-]{20}"),  # GitLab PAT
+            ("xoxb-" + "K" * 12, "xox[abopres]-[0-9A-Za-z-]{10,}"),  # Slack bot token
+        ]
+        for value, pattern in samples:
+            matches = matcher.match("data", value)
+            tiers = [(m.finding_type, m.severity, m.confidence) for m in matches]
+            assert ("secret_value", "high", 0.9) in tiers, f"value tier did not fire for {pattern!r}"
+            assert pattern in [m.matched_pattern for m in matches], f"{value[:10]!r}... reported the wrong pattern"
+
     def test_placeholder_value_is_demoted(self) -> None:
         # The shipped AWS example key: demoted to secret_placeholder
         # (info, 0.3) — the value tier never fires on it.
