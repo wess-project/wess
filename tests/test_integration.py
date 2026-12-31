@@ -711,7 +711,8 @@ class TestIdorScan:
 
 class TestBodySecretScan:
     """The request-body secret pass end to end: a secret-format value in a
-    JSON body field is reported; a plain-text body stays out."""
+    JSON body field, a multipart form field and an XML element are
+    reported; a plain-text body stays out."""
 
     async def test_body_secret_found_plain_text_silent(
         self,
@@ -719,8 +720,9 @@ class TestBodySecretScan:
         tmp_path: Path,
         make_cfg: Callable[..., ScanConfig],
     ) -> None:
-        """The body fixture carries a secret-format value in a JSON field;
-        the plain-text POST carries no secret shape."""
+        """The body fixture carries a secret-format value in a JSON field,
+        a multipart form field and an XML element; the plain-text POST
+        carries no secret shape."""
         cfg = make_cfg(
             f"{fixture_server.base_url}/body_secrets.html",
             output_format="json",
@@ -733,10 +735,13 @@ class TestBodySecretScan:
         assert len(reports) == 1
         data = json.loads(reports[0].read_text())
         body = [f for f in data["findings"] if f["finding_type"] == "body_secret"]
-        assert len(body) == 1
-        assert body[0]["location"] == "network:body:notify_key"
-        assert body[0]["severity"] == "high"
-        assert body[0]["detail"] == "Value matches known secret format"
+        assert len(body) == 3
+        assert {f["location"] for f in body} == {
+            "network:body:notify_key",
+            "network:body:upload_ref",
+            "network:body:req.notify_key",
+        }
+        assert all(f["severity"] == "high" and f["detail"] == "Value matches known secret format" for f in body)
 
 
 class TestHeaderSecretScan:

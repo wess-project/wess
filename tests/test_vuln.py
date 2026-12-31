@@ -67,12 +67,14 @@ def make_record(
     status: int = 200,
     method: str = "GET",
     request_body_preview: str = "",
+    request_headers: dict[str, str] | None = None,
 ) -> NetworkRecord:
     headers = {k.lower(): v for k, v in (response_headers or {}).items()}
     return make_record_base(
         url=url,
         method=method,
         request_body_preview=request_body_preview,
+        request_headers=request_headers or {},
         response_status=status,
         response_headers=headers,
         response_header_list=[{"name": k, "value": v} for k, v in headers.items()],
@@ -1425,6 +1427,32 @@ class TestIdorReferences:
     def test_json_string_value_fires(self) -> None:
         matcher = make_matcher(make_config())
         assert len(self._idor_body(matcher, '{"user_id": "abc123"}')) == 1
+
+    def test_multipart_body_parameter_fires(self) -> None:
+        # The shared parser reads multipart fields when the request's
+        # Content-Type names the boundary.
+        matcher = make_matcher(make_config())
+        body = '--B\r\nContent-Disposition: form-data; name="invoice_id"\r\n\r\n42\r\n--B--\r\n'
+        records = [
+            make_record(
+                method="POST",
+                request_body_preview=body,
+                request_headers={"content-type": "multipart/form-data; boundary=B"},
+            )
+        ]
+        findings = [f for f in matcher.match(records) if f.finding_type == "idor_reference"]
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "body parameter 'invoice_id'"
+        assert findings[0].value_preview == "42"
+
+    def test_xml_body_parameter_fires(self) -> None:
+        # The shared parser reads XML leaf elements by body sniff — the
+        # path carries the root element.
+        matcher = make_matcher(make_config())
+        findings = self._idor_body(matcher, "<req><invoice_id>42</invoice_id></req>")
+        assert len(findings) == 1
+        assert findings[0].matched_pattern == "body parameter 'req.invoice_id'"
+        assert findings[0].value_preview == "42"
 
     def test_nested_json_body_parameter_fires(self) -> None:
         # The descriptor carries the dotted path to the parameter.

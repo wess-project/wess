@@ -11,7 +11,7 @@ import base64
 import json
 
 import pytest
-from helpers import AKIA, ENCODED_SECRET, HIGH_ENTROPY, make_secrets
+from helpers import AKIA, ENCODED_SECRET, EXPIRED_TOKEN, HIGH_ENTROPY, NONE_TOKEN, b64url, make_secrets
 
 from wess.core.scanner.secret_match import (
     MAX_VIEWS,
@@ -256,3 +256,29 @@ class TestDecodePaths:
         value = '["dup", "dup"]'
         views = _normalized_views(value)
         assert views == [value, "dup"]
+
+
+class TestContainsDecodableJwt:
+    """The decode-gate predicate the request scans skip on."""
+
+    CLEAN = b64url({"alg": "HS256", "typ": "JWT"}) + "." + b64url({"sub": "1", "exp": 4102444800}) + ".sig"
+
+    def test_decodable_tokens_are_owned_by_the_token_tier(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        assert matcher.contains_decodable_jwt(EXPIRED_TOKEN)
+        assert matcher.contains_decodable_jwt(NONE_TOKEN)
+        # A clean token carries no signal — the gate still passes, so the
+        # token tier owns it and the generic tiers stay suppressed.
+        assert matcher.contains_decodable_jwt(self.CLEAN)
+        assert matcher.contains_decodable_jwt("Bearer " + EXPIRED_TOKEN)
+
+    def test_malformed_lookalikes_are_not_owned(self) -> None:
+        matcher = SecretMatcher(make_secrets())
+        # Payload that doesn't decode to JSON.
+        assert not matcher.contains_decodable_jwt(b64url({"alg": "HS256"}) + ".not-json.sig")
+        # Header that doesn't decode to JSON at all — never a JWT.
+        assert not matcher.contains_decodable_jwt("AAAAAAAA.BBBBBBBB.CCCCCCCC")
+        # Header without alg.
+        assert not matcher.contains_decodable_jwt(b64url({"typ": "JWT"}) + "." + b64url({"sub": "1"}) + ".sig")
+        # Not JWT-shaped.
+        assert not matcher.contains_decodable_jwt("sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz")

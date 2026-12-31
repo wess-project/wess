@@ -18,9 +18,11 @@ Design decisions:
   whole body when it is text and fits ``capture_body_preview_bytes``,
   ``""`` otherwise. Whole-or-nothing: the body consumers parse key/value
   pairs, and a truncated body is either unparseable or a misleading
-  partial parse. Binary Content-Types — ``multipart/form-data`` file
-  uploads included — are never captured. Bodies of requests that never
-  complete are invisible (records pair requests with responses).
+  partial parse. Binary Content-Types are never captured;
+  ``multipart/form-data`` is not one — the envelope is text the body
+  parser reads its fields from, and an upload stays out by the size cap.
+  Bodies of requests that never complete are invisible (records pair
+  requests with responses).
 - **Redirect chains** - Playwright fires events for every hop; all hops
   are recorded. Path matching later uses each record's own URL.
 - **WebSocket** - out of scope; detected requests are logged at debug level.
@@ -220,13 +222,16 @@ class NetworkInterceptor:
         not capturable.
 
         Whole-or-nothing by design: the body consumers parse key/value
-        pairs (the IDOR pass reads JSON and form-encoded bodies), and a
-        truncated body is either unparseable or a misleading partial
-        parse.  Gated like the response side — binary Content-Types
-        (``multipart/form-data`` file uploads included) never become text
-        — plus a size gate at the capture cap: a body over
-        ``capture_body_preview_bytes``, whether declared by
-        ``Content-Length`` or measured after the fact, is not captured.
+        pairs (the IDOR pass reads JSON, form-encoded and multipart
+        bodies), and a truncated body is either unparseable or a
+        misleading partial parse.  Gated like the response side — binary
+        Content-Types never become text — plus a size gate at the capture
+        cap: a body over ``capture_body_preview_bytes``, whether declared
+        by ``Content-Length`` or measured after the fact, is not captured.
+        ``multipart/form-data`` is captured: the envelope is text the body
+        parser reads its fields from, a file upload stays out by the size
+        gate, and binary part content decodes to replacement characters
+        that match no secret pattern.
         """
         limit = self._network.capture_body_preview_bytes
         content_type = request.headers.get("content-type", "")

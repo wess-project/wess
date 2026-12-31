@@ -20,6 +20,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any, NoReturn, TypedDict
 from urllib.parse import unquote
 
@@ -199,6 +200,32 @@ def _base64_decode(view: str) -> str | None:
     except UnicodeDecodeError:
         return None
     return text if _is_textual(text) else None
+
+
+def _decode_jwt_token(token: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The ``(header, payload)`` JSON pair of one JWT-shaped token, or
+    ``None`` when it fails the decode gate: a segment that doesn't
+    base64url-decode to text, either segment that isn't a JSON object, or
+    a header without ``alg``.  The acceptance test
+    :meth:`SecretMatcher.analyze_jwt` applies before it reports;
+    :meth:`SecretMatcher.contains_decodable_jwt` asks the same question
+    without the signals.
+    """
+    parts = token.split(".")
+    header_text = _base64_decode(parts[0])
+    payload_text = None if header_text is None else _base64_decode(parts[1])
+    if header_text is None or payload_text is None:
+        return None
+    try:
+        header = json.loads(header_text)
+        payload = json.loads(payload_text)
+    except ValueError:
+        return None
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        return None
+    if "alg" not in header:
+        return None
+    return header, payload
 
 
 def _decode_views(view: str) -> list[str]:
@@ -428,15 +455,20 @@ class SecretMatcher:
             # looking — a decoded view may be token-shaped.
         return matches
 
-    def contains_jwt(self, value: str) -> bool:
-        """Whether *value* carries a JWT-shaped token — the shape
-        :meth:`analyze_jwt` scans for.  Consumers that run :meth:`match`
-        and :meth:`analyze_jwt` side by side use this to leave JWT-shaped
-        values to the token tier: its decoded semantics outrank the generic
-        tiers' entropy reading of the same string, which would
-        double-report the token.
+    def contains_decodable_jwt(self, value: str) -> bool:
+        """Whether *value* carries a JWT that passes the token tier's decode
+        gate — the acceptance test :meth:`analyze_jwt` applies before it
+        reports.  Consumers that run :meth:`match` and the token tier side
+        by side use this to leave decodable JWTs to the token tier: its
+        decoded semantics outrank the generic tiers' entropy reading of the
+        same string, which would double-report the token.  A JWT-shaped
+        value that fails the gate — truncated, corrupted, or never a JWT —
+        is not owned by the token tier, and the generic tiers run on it.
         """
-        return _JWT_SHAPE.search(value) is not None
+        for match in islice(_JWT_SHAPE.finditer(value), MAX_JWT_CANDIDATES):
+            if _decode_jwt_token(match.group(0)) is not None:
+                return True
+        return False
 
     def analyze_jwt(self, value: str, now: float | None = None) -> list[SecretMatch]:
         """Decode JWT-shaped values; mirrors ``analyzeJwt`` in ``secret_matcher.js``.
@@ -466,20 +498,10 @@ class SecretMatcher:
             if token in seen:
                 continue
             seen.add(token)
-            parts = token.split(".")
-            header_text = _base64_decode(parts[0])
-            payload_text = None if header_text is None else _base64_decode(parts[1])
-            if header_text is None or payload_text is None:
+            decoded = _decode_jwt_token(token)
+            if decoded is None:
                 continue
-            try:
-                header = json.loads(header_text)
-                payload = json.loads(payload_text)
-            except ValueError:
-                continue
-            if not isinstance(header, dict) or not isinstance(payload, dict):
-                continue
-            if "alg" not in header:
-                continue
+            header, payload = decoded
             exp = payload.get("exp")
             alg_none = str(header["alg"]).strip().lower() == "none"
             expired = isinstance(exp, (int, float)) and not isinstance(exp, bool) and exp < clock

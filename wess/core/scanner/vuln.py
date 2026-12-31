@@ -616,20 +616,23 @@ class VulnMatcher:
                 references.setdefault(f"query parameter '{name}'", value)
         return list(references.items())
 
-    def _idor_body_references(self, body: str) -> list[tuple[str, str]]:
+    def _idor_body_references(self, body: str, content_type: str = "") -> list[tuple[str, str]]:
         """The direct object references in a request body: ``(descriptor,
         value)`` pairs.
 
         The shared body parser (:func:`~wess.core.scanner.body_params.iter_body_params`)
         contributes the body's scalar parameters — nested JSON objects
         and arrays included (the descriptor carries the dotted path,
-        ``user.id``) — and the same guards as the URL pass apply: an
-        identifier-named parameter with a predictable value fires, an
-        unguessable one never does.  Anything else — malformed JSON, a
-        plain-text body, an empty one — returns nothing.
+        ``user.id``), XML leaf elements included (the ``<`` sniff, the
+        path carries the root element), ``multipart/form-data`` fields
+        included (the request Content-Type names the boundary) — and the
+        same guards as the URL pass apply: an identifier-named parameter
+        with a predictable value fires, an unguessable one never does.
+        Anything else — malformed JSON or XML, a plain-text body, an
+        empty one — returns nothing.
         """
         references: dict[str, str] = {}
-        for path, value in iter_body_params(body, _IDOR_BODY_DEPTH):
+        for path, value in iter_body_params(body, _IDOR_BODY_DEPTH, content_type):
             leaf = path.rsplit(".", 1)[-1]
             if _normalize_idor_name(leaf) not in self._idor_names:
                 continue
@@ -655,7 +658,8 @@ class VulnMatcher:
         """
         folds: dict[tuple[str, tuple[str, ...]], _IdorFold] = {}
         for record in records:
-            for references in (self._idor_references(record.url), self._idor_body_references(record.request_body_preview)):
+            body_refs = self._idor_body_references(record.request_body_preview, record.request_headers.get("content-type", ""))
+            for references in (self._idor_references(record.url), body_refs):
                 if not references:
                     continue
                 key = (self._idor_path_shape(record.url), tuple(sorted(descriptor for descriptor, _ in references)))

@@ -380,6 +380,7 @@ class TestScanRequestHeaders:
     AKIA = "AKIATESTKEYFORUNITTEST"  # not the demoted AWS example value
     SK = "sk-Zx9Qw7Er4Ty6Ui8Op2As1Df5Gh3Jk9Lz"
     OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
+    MALFORMED = "eyJhbGciOiJIUzI1NiJ9." + OPAQUE + ".sig"  # header decodes, payload doesn't (H ~5.1)
     EXCLUSIONS = ("cookie", "user-agent", "accept")
 
     def scan(self, headers: list[dict[str, str]]) -> list[RawFinding]:
@@ -434,10 +435,25 @@ class TestScanRequestHeaders:
         records = [make_record({"x-notify-key": self.AKIA})]
         assert scan_request_headers(records, SecretMatcher(make_secrets()), ["x-notify-key"]) == []
 
-    def test_jwt_shaped_value_is_left_to_the_token_tier(self) -> None:
-        # The generic tiers' entropy reading of a JWT would double-report
-        # the token — analyze_network_tokens owns JWT semantics.
+    def test_decodable_jwt_is_left_to_the_token_tier(self) -> None:
+        # The generic tiers' entropy reading of a decodable JWT would
+        # double-report the token — analyze_network_tokens owns JWT
+        # semantics.
         assert self.scan([{"authorization": "Bearer " + EXPIRED_TOKEN}]) == []
+
+    def test_malformed_jwt_under_credential_name_fires(self) -> None:
+        # The decode gate's boundary: a JWT-shaped value whose payload
+        # doesn't decode is not owned by the token tier — the generic
+        # tiers run on it (key tier + gated entropy), not silence.
+        out = self.scan([{"x-api-key": self.MALFORMED}])
+        assert len(out) == 2
+        assert all(f["finding_type"] == "header_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
+
+    def test_malformed_jwt_under_plain_name_stays_silent(self) -> None:
+        # The opaque tier's token shape excludes dots — a malformed
+        # look-alike under a plain name has no tier to fire.
+        assert self.scan([{"x-note": self.MALFORMED}]) == []
 
     def test_placeholder_header_keeps_the_placeholder_type(self) -> None:
         out = self.scan([{"x-api-key": "AKIAIOSFODNN7EXAMPLE"}])
@@ -485,6 +501,7 @@ class TestScanRequestBodies:
 
     AKIA = "AKIATESTKEYFORUNITTEST"  # not the demoted AWS example value
     OPAQUE = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0"  # H ~4.8 > 4.0
+    MALFORMED = "eyJhbGciOiJIUzI1NiJ9." + OPAQUE + ".sig"  # header decodes, payload doesn't (H ~5.1)
 
     def scan(self, bodies: list[str]) -> list[RawFinding]:
         records = [make_record({}, request_body_preview=body) for body in bodies]
@@ -534,12 +551,58 @@ class TestScanRequestBodies:
         assert out[0]["location"] == "network:body:jwt"
 
     def test_jwt_under_a_credential_name_is_not_entropy_reported(self) -> None:
-        # The header scan's double-report guard: a JWT-shaped value skips
+        # The header scan's double-report guard: a decodable JWT skips
         # the generic tiers — their entropy reading of the same string
         # would fire on the token the token tier owns.
         out = self.scan(['{"api_key": "' + EXPIRED_TOKEN + '"}'])
         assert all(f["finding_type"] != "body_secret" for f in out)
         assert any(f["finding_type"] == "token_analysis" for f in out)
+
+    def test_malformed_jwt_under_credential_name_fires(self) -> None:
+        # The decode gate's boundary: a JWT-shaped value whose payload
+        # doesn't decode is not owned by the token tier — the generic
+        # tiers run on it (key tier + gated entropy), not silence.
+        out = self.scan(['{"api_key": "' + self.MALFORMED + '"}'])
+        assert len(out) == 2
+        assert all(f["finding_type"] == "body_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
+
+    def test_malformed_jwt_under_plain_name_stays_silent(self) -> None:
+        # The opaque tier's token shape excludes dots — a malformed
+        # look-alike under a plain name has no tier to fire.
+        assert self.scan(['{"note": "' + self.MALFORMED + '"}']) == []
+
+    def test_multipart_field_fires(self) -> None:
+        body = '--B\r\nContent-Disposition: form-data; name="upload_ref"\r\n\r\n' + self.AKIA + "\r\n--B--\r\n"
+        records = [make_record({"content-type": "multipart/form-data; boundary=B"}, request_body_preview=body)]
+        out = scan_request_bodies(records, SecretMatcher(make_secrets()))
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "body_secret"
+        assert out[0]["location"] == "network:body:upload_ref"
+        assert out[0]["severity"] == "high"
+        assert out[0]["detail"] == "Value matches known secret format"
+
+    def test_multipart_credential_field_fires_both_tiers(self) -> None:
+        body = '--B\r\nContent-Disposition: form-data; name="api_key"\r\n\r\n' + self.AKIA + "\r\n--B--\r\n"
+        records = [make_record({"content-type": "multipart/form-data; boundary=B"}, request_body_preview=body)]
+        out = scan_request_bodies(records, SecretMatcher(make_secrets()))
+        assert len(out) == 2
+        assert all(f["finding_type"] == "body_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
+
+    def test_xml_leaf_fires(self) -> None:
+        out = self.scan(["<req><notify_key>" + self.AKIA + "</notify_key></req>"])
+        assert len(out) == 1
+        assert out[0]["finding_type"] == "body_secret"
+        assert out[0]["location"] == "network:body:req.notify_key"
+        assert out[0]["severity"] == "high"
+        assert out[0]["detail"] == "Value matches known secret format"
+
+    def test_xml_credential_field_fires_both_tiers(self) -> None:
+        out = self.scan(["<req><api_key>" + self.AKIA + "</api_key></req>"])
+        assert len(out) == 2
+        assert all(f["finding_type"] == "body_secret" for f in out)
+        assert {f["severity"] for f in out} == {"medium", "high"}
 
     def test_placeholder_keeps_its_own_type(self) -> None:
         out = self.scan(['{"notify_key": "AKIAIOSFODNN7EXAMPLE"}'])

@@ -343,14 +343,16 @@ class TestRequestBodyCapture:
         request = make_request(method="POST", post_data="binary-ish", headers={"content-type": "application/pdf"})
         assert await self._capture(request) == ""
 
-    async def test_multipart_upload_is_skipped(self) -> None:
-        # The shipped binary list gates file uploads out of capture.
+    async def test_multipart_body_is_captured(self) -> None:
+        # multipart/form-data is text the body parser reads its fields
+        # from — not gated; an upload stays out by the size cap instead.
+        body = '--x\r\nContent-Disposition: form-data; name="f"\r\n\r\nv\r\n--x--\r\n'
         request = make_request(
             method="POST",
-            post_data="file-bytes",
+            post_data=body,
             headers={"content-type": "multipart/form-data; boundary=x"},
         )
-        assert await self._capture(request) == ""
+        assert await self._capture(request) == body
 
     async def test_bodyless_request_has_empty_preview(self) -> None:
         assert await self._capture(make_request()) == ""

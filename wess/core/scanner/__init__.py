@@ -22,8 +22,8 @@
   JWT analysis, URL query, request-header and request-body secret scanning
   and third-party marking.
 - ``body_params.py`` — the shared request-body parser: ``(parameter path,
-  value)`` pairs from captured JSON and form-encoded bodies, serving the
-  IDOR pass and the request-body secret scan.
+  value)`` pairs from captured JSON, XML, form-encoded and multipart
+  bodies, serving the IDOR pass and the request-body secret scan.
 - ``vuln.py`` — header fingerprinting, suspicious paths, CVE lookup over
   the captured network records, JS library CVE matching, and
   object-reference (IDOR) detection in request URLs and bodies.

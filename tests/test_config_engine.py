@@ -37,9 +37,9 @@ class TestEngineConfig:
         assert engine.network.capture_body_preview_bytes > 0
         assert engine.network.binary_content_type_prefixes
         assert engine.network.binary_content_type_exact
-        # File uploads gate out of request-body capture too (the same
-        # Content-Type list serves both body sides).
-        assert "multipart/form-data" in engine.network.binary_content_type_exact
+        # multipart/form-data is deliberately NOT gated: the body parser
+        # reads its fields; an upload stays out by the capture size cap.
+        assert "multipart/form-data" not in engine.network.binary_content_type_exact
         assert engine.posture.permissions
         assert engine.posture.features
         assert engine.libraries.signatures

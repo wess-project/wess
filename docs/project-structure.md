@@ -76,7 +76,7 @@ wess/
 │   │   └── scanner/
 │   │       ├── __init__.py
 │   │       ├── adapter.py    # SecretScanner adapter: raw in-browser finding dicts -> Finding (detection lives in secret_match*)
-│   │       ├── body_params.py # Shared request-body parser: (parameter path, value) pairs from JSON + form-encoded bodies
+│   │       ├── body_params.py # Shared request-body parser: (parameter path, value) pairs from JSON + XML + form-encoded + multipart bodies
 │   │       ├── library_signatures.py # Curated signatures: name aliases + probe specs + versioned filenames
 │   │       ├── libraries.py  # JS library fingerprinting: name + version inventory (CDN URLs, filenames, banners, globals)
 │   │       ├── postprocess.py # Cross-surface post-processing: value-hash dedup, storage↔network correlation, network JWT analysis, request-URL/header/body secret scanning, persistence severity elevation
@@ -199,7 +199,7 @@ wess/
     ├── test_storage.py     # Storage scanner conversion + JWT analysis tests
     ├── test_storage_cookies.py # Cookie audit + cookie JWT/token tests
     ├── test_storage_probes.py # Web Storage / IndexedDB / Cache API / OPFS / Service Worker / Push / Posture / Quota / Escape-surface probes
-    ├── test_body_params.py # Shared request-body parser tests (JSON nesting, depth bounds, form fields)
+    ├── test_body_params.py # Shared request-body parser tests (JSON nesting, depth bounds, XML leaves, form + multipart fields)
     ├── test_postprocess.py # Cross-surface dedup, storage↔network correlation, network JWT tests, request-body secret scan tests, persistence elevation tests
     ├── test_posture.py     # Slim posture model tests (posture.py)
     ├── test_libraries.py   # JS library fingerprinting tests (CDN URLs, banners, dedup, inventory)

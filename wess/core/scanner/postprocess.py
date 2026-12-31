@@ -35,11 +35,13 @@ cookie, the same token riding an Authorization header).  This module folds
 - :func:`scan_request_headers` — every captured request header value runs
   through the same tiers: the key/value/opaque tiers are rewritten to
   ``header_secret`` (a secret riding a request header is not storage), a
-  JWT-shaped value is left to the token-analysis tier, and a demoted
-  placeholder keeps ``secret_placeholder``.  The excluded header names — the
-  ``cookie`` header and browser-generated noise — are skipped.
+  decodable JWT is left to the token-analysis tier — a malformed
+  JWT-look-alike runs the generic tiers — and a demoted placeholder keeps
+  ``secret_placeholder``.  The excluded header names — the ``cookie``
+  header and browser-generated noise — are skipped.
 - :func:`scan_request_bodies` — every captured request body's parameters
-  (JSON scalars, nested included; form fields) run through the same tiers:
+  (JSON scalars, nested included; XML leaves; form fields; multipart
+  fields) run through the same tiers:
   the key/value/opaque tiers are rewritten to ``body_secret`` (a secret
   riding a request body is not storage), a JWT keeps ``token_analysis`` —
   the body scan runs the token tier itself, no separate pass covers
@@ -301,9 +303,12 @@ def scan_request_headers(
     strings): the key/value/opaque tiers are rewritten to the
     ``header_secret`` type — a secret riding a request header is not
     storage — and a demoted placeholder keeps ``secret_placeholder``.  A
-    value carrying a JWT-shaped token is skipped: the token-analysis tier
+    value carrying a decodable JWT is skipped: the token-analysis tier
     (:func:`analyze_network_tokens`) owns JWT semantics, and the generic
-    tiers' entropy reading of the same string would double-report it.
+    tiers' entropy reading of the same string would double-report it.  A
+    JWT-shaped value that fails the decode gate — truncated, corrupted, or
+    never a JWT — is not owned by the token tier, and the generic tiers
+    run on it.
     *exclusions* (``network.request_header_scan_exclusions``: the cookie
     header — the cookie surface owns cookie values — plus browser-generated
     headers) are skipped case-insensitively.  Locations are
@@ -319,7 +324,7 @@ def scan_request_headers(
         for name, value in record.request_headers.items():
             if name.lower() in excluded or (name, value) in seen:
                 continue
-            if matcher.contains_jwt(value):
+            if matcher.contains_decodable_jwt(value):
                 continue
             seen.add((name, value))
             for match in matcher.match(name, value):
@@ -345,15 +350,20 @@ def scan_request_bodies(records: Iterable[NetworkRecord], matcher: SecretMatcher
     """Secret-match every captured request body's parameters.
 
     Each body's scalar parameters — JSON leaves, nested objects and arrays
-    included (the parameter path is dotted, ``user.id``); form fields —
-    run through the same tiers as :func:`scan_request_headers`: the
+    included (the parameter path is dotted, ``user.id``); XML leaf
+    elements (the ``<`` sniff, paths dotted, namespace URIs stripped);
+    form fields; ``multipart/form-data`` fields (the request Content-Type
+    names the boundary) — run through the same tiers as
+    :func:`scan_request_headers`: the
     key/value/opaque tiers are rewritten to the ``body_secret`` type (a
     secret riding a request body is not storage), a JWT keeps
     ``token_analysis`` — the body scan runs the token tier itself, no
     separate pass covers bodies — and a demoted placeholder keeps
-    ``secret_placeholder``.  A JWT-shaped value skips the generic tiers
+    ``secret_placeholder``.  A decodable JWT skips the generic tiers
     (the header scan's rule): their entropy reading of the same string
-    would double-report the token.  Locations are ``network:body:<param>``
+    would double-report the token.  A JWT-shaped value that fails the
+    decode gate runs them — the token tier owns decodable tokens, not
+    malformed look-alikes.  Locations are ``network:body:<param>``
     — the parameter path, never the value; a ``(parameter path, value)``
     pair seen once is not re-scanned — the same value in the same
     parameter across records is one observation.  *now* overrides the JWT
@@ -377,12 +387,13 @@ def scan_request_bodies(records: Iterable[NetworkRecord], matcher: SecretMatcher
 
     seen: set[tuple[str, str]] = set()
     for record in records:
-        for path, value in iter_body_params(record.request_body_preview):
+        content_type = record.request_headers.get("content-type", "")
+        for path, value in iter_body_params(record.request_body_preview, content_type=content_type):
             if (path, value) in seen:
                 continue
             seen.add((path, value))
             location = f"network:body:{path}"
-            if not matcher.contains_jwt(value):
+            if not matcher.contains_decodable_jwt(value):
                 for match in matcher.match(path, value):
                     # A placeholder keeps its own type (the URL-scan rule):
                     # the demotion is the finding's semantics, not the channel.

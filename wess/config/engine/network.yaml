@@ -295,9 +295,12 @@ network:
   capture_body_preview_bytes: 4096  # must be > 0
   # Body-capture content-type gating: a response whose Content-Type matches
   # these is recorded as a binary placeholder, never decoded as a text
-  # preview; a request body whose type matches is not captured at all
-  # (multipart/form-data file uploads included).  Prefixes match on the
-  # type before any ";" parameter; exact matches are the whole type.
+  # preview; a request body whose type matches is not captured at all.
+  # Prefixes match on the type before any ";" parameter; exact matches are
+  # the whole type.  multipart/form-data is deliberately not gated: the
+  # envelope is text the body parser reads its fields from, a file upload
+  # stays out by the size cap, and binary part content decodes to
+  # replacement characters that match no secret pattern.
   binary_content_type_prefixes:
     - image/
     - video/
@@ -309,4 +312,3 @@ network:
     - application/zip
     - application/gzip
     - application/wasm
-    - multipart/form-data
