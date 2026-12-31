@@ -304,6 +304,7 @@ class TestIsBinary:
             "font/woff2",
             "application/pdf",
             "application/zip",
+            "application/wasm",
         ],
     )
     def test_binary_types(self, content_type: str) -> None:

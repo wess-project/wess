@@ -173,9 +173,9 @@ class NetworkEngine(BaseModel):
     The passive network layer's engine data: the response header names
     fingerprinted for product/version leaks (``vuln_header`` findings), the
     header-name→product map for headers whose name — not their value —
-    picks the product (``header_products``), the sensitive-path regexes a
-    request URL is matched against (``vuln_path`` findings), the body-preview
-    byte cap, and the Content-Type gating that
+    picks the product (``header_products``), the case-insensitive
+    sensitive-path regexes a request URL is matched against (``vuln_path``
+    findings), the body-preview byte cap, and the Content-Type gating that
     records a captured response whose type matches as a binary placeholder
     instead of decoding it as text (prefixes match the type before any ``;``
     parameter; exact matches are the whole type).  Maintainer-managed data,

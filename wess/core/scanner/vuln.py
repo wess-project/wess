@@ -18,9 +18,9 @@ list:
    canonical scale, falling back to the CVSS score). Versions adjacent to
    the vulnerable range (±1 patch) yield a lower-confidence ``info``
    finding instead.
-3. **Suspicious paths** - every request URL path is matched against the
-   configured ``suspicious_paths`` regex list; a hit yields a
-   ``vuln_path`` finding.
+3. **Suspicious paths** - every request URL path is matched
+   case-insensitively against the configured ``suspicious_paths`` regex
+   list; a hit yields a ``vuln_path`` finding.
 
 A fourth pass, :meth:`VulnMatcher.match_libraries`, runs over the JS
 library inventory instead of network records: every entry is resolved
@@ -286,7 +286,9 @@ class VulnMatcher:
         self._path_patterns: list[tuple[str, re.Pattern[str]]] = []
         for pattern in config.suspicious_paths:
             try:
-                self._path_patterns.append((pattern, re.compile(pattern)))
+                # Case-insensitive by default: case variants ("/phpMyAdmin",
+                # "/.ENV") are a trivial evasion of a case-sensitive list.
+                self._path_patterns.append((pattern, re.compile(pattern, re.IGNORECASE)))
             except re.error as e:
                 log.warning("invalid suspicious_paths pattern %r: %s", pattern, e)
 

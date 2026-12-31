@@ -31,6 +31,10 @@ network:
     microsoftsharepointteamservices: Microsoft-SharePoint
     liferay-portal: Liferay-Portal
     x-cf-powered-by: Adobe ColdFusion
+  # Case-insensitive substring regexes on each request URL's path (scheme
+  # and host stripped, query and fragment removed); a hit yields a vuln_path
+  # finding.  Case is ignored so "/phpMyAdmin" (phpMyAdmin's camelCase
+  # default install directory) matches the "/phpmyadmin" pattern.
   suspicious_paths:
     - "/\\.env"
     - "/\\.git"
@@ -67,6 +71,7 @@ network:
     - "/manager/html"
     - "/host-manager"
     - "/web-console"
+    - "/jmx-console"
     - "/invoker"
     - "/solr"
     - "/jolokia"
@@ -94,6 +99,7 @@ network:
     - "/mysql"
     - "/kibana"
     - "/grafana"
+    - "/geoserver"
     - "/jira"
     - "/confluence"
     - "/axis2"
@@ -111,11 +117,14 @@ network:
     - "/install\\.php"
     - "/wp-json"
     - "/configuration\\.php"
+    - "/wp-config"
     - "/WEB-INF"
     # Information / credential leaks
     - "/composer\\.json"
     - "/package\\.json"
     - "/web\\.config"
+    - "/trace\\.axd"
+    - "/elmah\\.axd"
     - "/vendor/composer"
     - "/phpunit\\.phar"
     - "/\\.bash_history"
@@ -145,3 +154,4 @@ network:
     - application/pdf
     - application/zip
     - application/gzip
+    - application/wasm

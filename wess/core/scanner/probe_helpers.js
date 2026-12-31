@@ -15,8 +15,9 @@
 // marker splice this in; probes that match nothing (posture, quota, the
 // escape instrumentation) neither carry the marker nor splice the helpers.
 //
-//   - compilePattern(pattern): compile one path pattern with the inline
-//     (?i) convention; null when JS cannot compile it.
+//   - compilePattern(pattern): compile one case-insensitive path pattern
+//     (a leading "(?i)" is stripped, now a no-op); null when JS cannot
+//     compile it.
 //   - envelope(findings, stats, truncated): the { findings, stats,
 //     truncated } wire shape every value-bearing probe returns.
 //   - pushAt(findings, list, location): attach one matcher finding list at
@@ -27,16 +28,16 @@
 //     byte cap as fatal-UTF-8 text.
 
 // Compile the configured suspicious-path patterns for in-browser
-// matching, with the matcher's own inline (?i) convention. A pattern
-// JS cannot compile is skipped, never fatal: the Python side validates
-// these patterns for its own engine (the network layer compiles them
-// with re), so a JS-incompatible one is a config edge, not a crash.
+// matching.  Patterns are case-insensitive by default, mirroring the
+// Python side's re.IGNORECASE; a leading "(?i)" is still stripped for
+// backward compatibility (a no-op now).  A pattern JS cannot compile is
+// skipped, never fatal: the Python side validates these patterns for its
+// own engine, so a JS-incompatible one is a config edge, not a crash.
 function compilePattern(pattern) {
     let src = pattern;
-    let flags = 'u';
+    const flags = 'iu';
     if (src.startsWith('(?i)')) {
         src = src.slice(4);
-        flags += 'i';
     }
     try {
         return { re: new RegExp(src, flags), source: pattern };

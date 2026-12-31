@@ -314,6 +314,19 @@ async function main() {
         assert.strictEqual(vulnPaths.length, 1, 'one vuln_path finding per entry, first pattern wins');
     });
 
+    await test('a plain path pattern matches case variants by default', async () => {
+        setCaches({ 'wess-fixture': [entry(ORIGIN + '/phpMyAdmin/index.php', new Response('x'))] });
+        const result = await probe({
+            maxEntriesPerCache: 256,
+            maxBodyBytes: 8192,
+            suspiciousPaths: ['/phpmyadmin'],
+            patterns,
+        });
+        const hit = result.findings.find((f) => f.finding_type === 'vuln_path');
+        assert.ok(hit, 'expected the camelCase path to match the lowercase pattern');
+        assert.strictEqual(hit.matched_pattern, '/phpmyadmin');
+    });
+
     await test('JS-invalid suspicious pattern is skipped, not fatal', async () => {
         setCaches({ 'wess-fixture': [entry(ORIGIN + '/wp-admin', new Response('x'))] });
         const result = await probe({

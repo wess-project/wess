@@ -32,17 +32,17 @@ async function test(name, fn) {
 async function main() {
     // --- compilePattern -------------------------------------------------
 
-    await test('a plain pattern compiles with the unicode flag and keeps its source', () => {
+    await test('a plain pattern compiles case-insensitively by default and keeps its source', () => {
         const compiled = compilePattern('api[_-]?key');
         assert.ok(compiled, 'expected a compiled pattern');
         assert.strictEqual(compiled.source, 'api[_-]?key');
         assert.ok(compiled.re.flags.includes('u'));
-        assert.ok(!compiled.re.flags.includes('i'));
+        assert.ok(compiled.re.flags.includes('i'), 'case-insensitive by default');
         assert.ok(compiled.re.test('api-key'));
-        assert.ok(!compiled.re.test('API-KEY'), 'no (?i) prefix means case-sensitive');
+        assert.ok(compiled.re.test('API-KEY'), 'patterns are case-insensitive by default');
     });
 
-    await test('the (?i) prefix becomes the case-insensitive flag, source kept verbatim', () => {
+    await test('a legacy (?i) prefix is stripped and the source kept verbatim', () => {
         const compiled = compilePattern('(?i)PASSWORD');
         assert.ok(compiled, 'expected a compiled pattern');
         assert.strictEqual(compiled.source, '(?i)PASSWORD');

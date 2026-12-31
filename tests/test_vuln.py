@@ -1206,6 +1206,34 @@ class TestSuspiciousPaths:
             assert len(path_findings) == 1, url
             assert path_findings[0].matched_pattern == expected_pattern, url
 
+    async def test_latest_default_patterns_match(self, db: CveDatabase) -> None:
+        """ASP.NET handler, WordPress config, JBoss console and GeoServer patterns match."""
+        cases = [
+            ("http://example.com/trace.axd", r"/trace\.axd"),
+            ("http://example.com/elmah.axd", r"/elmah\.axd"),
+            ("http://example.com/wp-config.php", r"/wp-config"),
+            ("http://example.com/jmx-console/login.jsp", r"/jmx-console"),
+            ("http://example.com/geoserver/ows", r"/geoserver"),
+        ]
+        for url, expected_pattern in cases:
+            matcher = make_matcher(make_config(suspicious_paths=shipped_paths()), db=db)
+            records = [make_record(url=url)]
+            findings = matcher.match(records)
+            path_findings = [f for f in findings if f.finding_type == "vuln_path"]
+            assert len(path_findings) == 1, url
+            assert path_findings[0].matched_pattern == expected_pattern, url
+
+    async def test_phpmyadmin_pattern_matches_the_camelcase_default_install(self, db: CveDatabase) -> None:
+        # Path matching is case-insensitive by default; phpMyAdmin ships its
+        # default install directory camelCase, so the "/phpmyadmin" pattern
+        # must catch "/phpMyAdmin".
+        matcher = make_matcher(make_config(suspicious_paths=shipped_paths()), db=db)
+        records = [make_record(url="http://example.com/phpMyAdmin/index.php")]
+        findings = matcher.match(records)
+        path_findings = [f for f in findings if f.finding_type == "vuln_path"]
+        assert len(path_findings) == 1
+        assert path_findings[0].matched_pattern == r"/phpmyadmin"
+
     async def test_non_matching_url_yields_no_finding(self, db: CveDatabase) -> None:
         matcher = make_matcher(make_config(), db=db)
         records = [make_record(url="http://example.com/about")]
